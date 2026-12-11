@@ -2,6 +2,7 @@
 
 #include "../gs_iterate.hpp"
 #include "allocator.hpp"
+#include <memory>
 #include <unordered_map>
 #include <vector>
 #include <optional>
@@ -13,30 +14,38 @@ namespace gs {
  * GC-allocated Map implementation.
  * Preserves insertion order like JavaScript Map.
  * Uses a vector to track insertion order and an unordered_map for O(1) lookup.
+ *
+ * The storage is counted here too, unlike an Array's: it lives on the C++ heap,
+ * which nothing else would give back for a map held only by local variables.
  */
 template<typename K, typename V>
 class Map {
 private:
-    std::vector<std::pair<K, V>> items_;  // Insertion-ordered storage
-    std::unordered_map<K, size_t> index_; // Key -> index in items_ for O(1) lookup
+    struct Storage {
+        std::vector<std::pair<K, V>> items;  // Insertion-ordered storage
+        std::unordered_map<K, size_t> index; // Key -> index in items for O(1) lookup
+        Iterations iterations;
+    };
 
-    // Compact the items_ vector by removing tombstones
-    void compact() {
+    std::shared_ptr<Storage> storage_;
+
+    // Compact items by removing tombstones
+    void compact() const {
         std::vector<std::pair<K, V>> new_items;
-        new_items.reserve(index_.size());
+        new_items.reserve(storage_->index.size());
         std::unordered_map<K, size_t> new_index;
-        new_index.reserve(index_.size());
+        new_index.reserve(storage_->index.size());
         
-        for (size_t i = 0; i < items_.size(); ++i) {
+        for (size_t i = 0; i < storage_->items.size(); ++i) {
             // Check if this slot is occupied (not a tombstone)
             if (live(i)) {
-                new_index[items_[i].first] = new_items.size();
-                new_items.push_back(std::move(items_[i]));
+                new_index[storage_->items[i].first] = new_items.size();
+                new_items.push_back(std::move(storage_->items[i]));
             }
         }
         
-        items_ = std::move(new_items);
-        index_ = std::move(new_index);
+        storage_->items = std::move(new_items);
+        storage_->index = std::move(new_index);
     }
 
 public:
@@ -171,48 +180,53 @@ public:
         }
     };
 
-    Map() = default;
+    Map() : storage_(std::make_shared<Storage>()) {}
+
+    // A Map is a handle: copying one shares the entries, as in TypeScript. No
+    // move is declared, so a moved-from Map still has storage
+    Map(const Map& other) = default;
+    Map& operator=(const Map& other) = default;
 
     // Get value by key
     // For pointer types: returns V (pointer) or nullptr
     // For value types: returns V* (pointer to value) or nullptr
     V get(const K& key) const {
-        auto it = index_.find(key);
-        if (it == index_.end()) {
+        auto it = storage_->index.find(key);
+        if (it == storage_->index.end()) {
             // Return default-constructed value (matches JavaScript undefined for primitives)
             return V{};
         }
-        return items_[it->second].second;
+        return storage_->items[it->second].second;
     }
 
     // Set key-value pair
-    void set(const K& key, const V& value) {
-        auto it = index_.find(key);
-        if (it != index_.end()) {
+    void set(const K& key, const V& value) const {
+        auto it = storage_->index.find(key);
+        if (it != storage_->index.end()) {
             // Key exists - update value in place
-            items_[it->second].second = value;
+            storage_->items[it->second].second = value;
         } else {
             // New key - append to items and record index
-            index_[key] = items_.size();
-            items_.emplace_back(key, value);
+            storage_->index[key] = storage_->items.size();
+            storage_->items.emplace_back(key, value);
         }
     }
 
     // Check if key exists
     bool has(const K& key) const {
-        return index_.find(key) != index_.end();
+        return storage_->index.find(key) != storage_->index.end();
     }
 
     // Delete key
-    bool delete_(const K& key) {
-        auto it = index_.find(key);
-        if (it != index_.end()) {
+    bool delete_(const K& key) const {
+        auto it = storage_->index.find(key);
+        if (it != storage_->index.end()) {
             size_t idx = it->second;
-            index_.erase(it);
+            storage_->index.erase(it);
             // Mark as deleted by clearing the pair (tombstone)
-            items_[idx] = {};
+            storage_->items[idx] = {};
             // Periodically compact if too many tombstones
-            if (!iterations_.active() && index_.size() < items_.size() / 2 && items_.size() > 100) {
+            if (!storage_->iterations.active() && storage_->index.size() < storage_->items.size() / 2 && storage_->items.size() > 100) {
                 compact();
             }
             return true;
@@ -221,15 +235,15 @@ public:
     }
 
     // Clear all entries
-    void clear() {
-        if (iterations_.active()) { index_.clear(); return; }
-        items_.clear();
-        index_.clear();
+    void clear() const {
+        if (storage_->iterations.active()) { storage_->index.clear(); return; }
+        storage_->items.clear();
+        storage_->index.clear();
     }
 
     // Get size
     size_t size() const {
-        return index_.size();
+        return storage_->index.size();
     }
 
     // forEach - iterate over entries in insertion order
@@ -250,23 +264,27 @@ public:
     // Get values as array  
     Array<V> values() const;
 
+    // As in TypeScript, === asks whether two values are the same map
+    bool operator==(const Map& other) const { return storage_ == other.storage_; }
+    bool operator!=(const Map& other) const { return storage_ != other.storage_; }
+
     // Iterators for range-based for loops (in insertion order, skip tombstones)
-    iterator begin() { return iterator(items_.begin(), items_.end(), &index_, items_.data()); }
-    iterator end() { return iterator(items_.end(), items_.end(), &index_, items_.data()); }
-    const_iterator begin() const { return const_iterator(items_.begin(), items_.end(), &index_, items_.data()); }
-    const_iterator end() const { return const_iterator(items_.end(), items_.end(), &index_, items_.data()); }
-    const_iterator cbegin() const { return const_iterator(items_.cbegin(), items_.cend(), &index_, items_.data()); }
-    const_iterator cend() const { return const_iterator(items_.cend(), items_.cend(), &index_, items_.data()); }
+    iterator begin() { return iterator(storage_->items.begin(), storage_->items.end(), &storage_->index, storage_->items.data()); }
+    iterator end() { return iterator(storage_->items.end(), storage_->items.end(), &storage_->index, storage_->items.data()); }
+    const_iterator begin() const { return const_iterator(storage_->items.begin(), storage_->items.end(), &storage_->index, storage_->items.data()); }
+    const_iterator end() const { return const_iterator(storage_->items.end(), storage_->items.end(), &storage_->index, storage_->items.data()); }
+    const_iterator cbegin() const { return const_iterator(storage_->items.cbegin(), storage_->items.cend(), &storage_->index, storage_->items.data()); }
+    const_iterator cend() const { return const_iterator(storage_->items.cend(), storage_->items.cend(), &storage_->index, storage_->items.data()); }
 
 public:
     // Walking by position: see gs_iterate.hpp
-    std::size_t slots() const { return items_.size(); }
+    const Iterations& iterations() const { return storage_->iterations; }
+    std::size_t slots() const { return storage_->items.size(); }
     bool live(std::size_t i) const {
-        auto it = index_.find(items_[i].first);
-        return it != index_.end() && it->second == i;
+        auto it = storage_->index.find(storage_->items[i].first);
+        return it != storage_->index.end() && it->second == i;
     }
-    auto slot(std::size_t i) const { return items_[i]; }
-    Iterations iterations_;
+    auto slot(std::size_t i) const { return storage_->items[i]; }
 };
 
 // Include Array for keys()/values() implementations

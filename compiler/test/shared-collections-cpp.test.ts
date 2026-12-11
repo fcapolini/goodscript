@@ -1,5 +1,6 @@
 /**
- * Arrays are shared, as in TypeScript: every name for one sees every change
+ * Arrays and maps are shared, as in TypeScript: every name for one sees every
+ * change
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
@@ -106,7 +107,80 @@ h.items.forEach(x => { h.items = []; h.sum += x; });
 console.log(h.sum);
 console.log(h.items.length);
 `, ['6', '0']],
-  // Guards: these worked while arrays were copied
+  ['let a function set into a map argument', `
+function add(m: Map<string, number>): void { m.set("a", 1); }
+`, `
+const m: Map<string, number> = new Map();
+add(m);
+console.log(m.size);
+`, ['1']],
+  ['see a set and a delete through another name', '', `
+const m: Map<string, number> = new Map();
+const n = m;
+n.set("a", 1);
+console.log(m.get("a"));
+console.log(m.has("a"));
+m.delete("a");
+console.log(n.size);
+`, ['1', 'true', '0']],
+  ['share a map held in a field', `
+class H {
+  table: Map<string, number> = new Map();
+  all(): Map<string, number> { return this.table; }
+}
+`, `
+const h = new H();
+const alias = h.table;
+alias.set("a", 1);
+h.all().set("b", 2);
+console.log(h.table.size);
+`, ['2']],
+  ['compare maps by identity', '', `
+const m: Map<string, number> = new Map();
+const n = m;
+const other: Map<string, number> = new Map();
+console.log(m === n);
+console.log(m === other);
+console.log(m !== other);
+`, ['true', 'false', 'true']],
+  ['change an array held in a map', '', `
+const m: Map<string, number[]> = new Map();
+const row: number[] = [1];
+m.set("a", row);
+row.push(2);
+m.get("a").push(3);
+console.log(m.get("a").length);
+console.log(row.length);
+`, ['3', '3']],
+  ['change a map held in an array', '', `
+const m: Map<string, number> = new Map();
+const maps: Map<string, number>[] = [m];
+const first = maps[0];
+first.set("a", 1);
+console.log(m.size);
+`, ['1']],
+  ['keep walking the same map when the field is replaced', `
+class H { table: Map<string, number> = new Map(); }
+`, `
+const h = new H();
+h.table.set("a", 1);
+h.table.set("b", 2);
+let sum = 0;
+for (const [k, v] of h.table) { h.table = new Map(); sum += v; }
+console.log(sum);
+console.log(h.table.size);
+`, ['3', '0']],
+  ['finish a map forEach when the field is replaced', `
+class H { table: Map<string, number> = new Map(); sum: number = 0; }
+`, `
+const h = new H();
+h.table.set("a", 1);
+h.table.set("b", 2);
+h.table.forEach((v, k) => { h.table = new Map(); h.sum += v; });
+console.log(h.sum);
+console.log(h.table.size);
+`, ['3', '0']],
+  // Guards: these worked while collections were copied
   ['push to an array field', `
 class H { items: number[] = []; }
 `, `
@@ -133,7 +207,7 @@ console.log(items[0].count);
 `, ['5']],
 ];
 
-describe.skipIf(!hasCompiler())('Shared arrays', () => {
+describe.skipIf(!hasCompiler())('Shared arrays and maps', () => {
   const cpp = new CppHarness();
   afterAll(() => cpp.dispose());
 
@@ -147,6 +221,40 @@ describe.skipIf(!hasCompiler())('Shared arrays', () => {
       expect(result.stdout.trim().split('\n')).toEqual(expected);
     }, 60000);
   });
+
+  it('should free a local map in GC mode', () => {
+    // Two hundred maps of 20,000 entries, one at a time: about 200 MB if kept
+    const binary = cpp.build(`
+function fill(): number {
+  const m: Map<number, number> = new Map();
+  for (let i = 0; i < 20000; i++) { m.set(i, i); }
+  return m.size;
+}
+function run(): void {
+  let total = 0;
+  for (let i = 0; i < 200; i++) { total += fill(); }
+  console.log(total);
+}
+run();
+`, 'gc', c => c.replace('int main(', `#include <sys/resource.h>
+#include <cstdio>
+struct PeakMemory {
+  ~PeakMemory() {
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+    // Bytes on macOS, kilobytes elsewhere
+#ifdef __APPLE__
+    std::fprintf(stderr, "%ld", usage.ru_maxrss / 1024 / 1024);
+#else
+    std::fprintf(stderr, "%ld", usage.ru_maxrss / 1024);
+#endif
+  }
+} peakMemory;
+int main(`));
+    const result = cpp.exec(binary);
+    expect(result.stdout.trim()).toBe('4000000');
+    expect(Number(result.stderr)).toBeLessThan(60);
+  }, 60000);
 
   // What generated code cannot show: lifetimes, and comparators that push
   it.each([
@@ -167,6 +275,20 @@ describe.skipIf(!hasCompiler())('Shared arrays', () => {
     std::printf("%d\\n", element.expired() ? 0 : 1);
   }
   std::printf("%d\\n", element.expired() ? 0 : 1);
+
+  std::weak_ptr<int> value;
+  {
+    gs::Map<int, std::shared_ptr<int>> kept;
+    {
+      gs::Map<int, std::shared_ptr<int>> made;
+      made.set(1, std::make_shared<int>(1));
+      value = *made.get(1);
+      kept = std::move(made);
+      std::printf("%d\\n", made.size());
+    }
+    std::printf("%d\\n", value.expired() ? 0 : 1);
+  }
+  std::printf("%d\\n", value.expired() ? 0 : 1);
 `],
   ])('should share storage safely in the %s runtime', (mode, header, lifetimes) => {
     const root = path.resolve(__dirname, '..');
@@ -206,7 +328,7 @@ ${lifetimes}
       '-I', path.join(root, 'vendor/cpp-httplib'), file,
       ...(mode === 'gc' ? [collector] : []), '-o', binary,
     ], { stdio: 'pipe' });
-    const expected = mode === 'gc' ? ['1', '3 7 1'] : ['1', '3 7 1', '1', '1', '0'];
+    const expected = mode === 'gc' ? ['1', '3 7 1'] : ['1', '3 7 1', '1', '1', '0', '1', '1', '0'];
     const output = execFileSync(binary).toString().trim().split('\n');
     expect(output).toEqual(expected);
     fs.rmSync(dir, { recursive: true, force: true });

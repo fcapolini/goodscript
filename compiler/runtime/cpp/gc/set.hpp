@@ -224,6 +224,7 @@ public:
 
 public:
     // Walking by position: see gs_iterate.hpp
+    const Iterations& iterations() const { return iterations_; }
     std::size_t slots() const { return items_.size(); }
     bool live(std::size_t i) const {
         auto it = index_.find(items_[i]);

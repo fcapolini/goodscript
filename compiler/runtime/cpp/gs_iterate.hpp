@@ -20,8 +20,8 @@ template<typename T> class Set;
 
 /**
  * How many loops are walking a map or set. While there are any, deleted
- * entries keep their slots, so that positions stay put. A copy of the
- * collection starts with none.
+ * entries keep their slots, so that positions stay put. A copy of a set starts
+ * with none; handles to a map share one count.
  */
 struct Iterations {
   mutable int count = 0;
@@ -58,12 +58,15 @@ private:
   Array<T> array_;
 };
 
-/** A map or set, by slot, skipping the deleted ones */
+/**
+ * A map or set, by slot, skipping the deleted ones. For a map, C is a handle of
+ * its own; a set is still a value, so C refers to it unless it is a temporary
+ */
 template<typename C>
 class SlotRange {
 public:
-  explicit SlotRange(C&& table) : table_(std::forward<C>(table)) { ++table_.iterations_.count; }
-  ~SlotRange() { --table_.iterations_.count; }
+  explicit SlotRange(C table) : table_(std::forward<C>(table)) { ++table_.iterations().count; }
+  ~SlotRange() { --table_.iterations().count; }
   SlotRange(const SlotRange&) = delete;
   SlotRange& operator=(const SlotRange&) = delete;
 
@@ -95,13 +98,11 @@ template<typename T>
 ArrayRange<T> iterate(Array<T>&& array) { return ArrayRange<T>(array); }
 
 template<typename K, typename V>
-SlotRange<Map<K, V>&> iterate(Map<K, V>& map) { return SlotRange<Map<K, V>&>(map); }
+SlotRange<Map<K, V>> iterate(Map<K, V>& map) { return SlotRange<Map<K, V>>(map); }
 template<typename K, typename V>
-SlotRange<const Map<K, V>&> iterate(const Map<K, V>& map) {
-  return SlotRange<const Map<K, V>&>(map);
-}
+SlotRange<Map<K, V>> iterate(const Map<K, V>& map) { return SlotRange<Map<K, V>>(map); }
 template<typename K, typename V>
-SlotRange<Map<K, V>> iterate(Map<K, V>&& map) { return SlotRange<Map<K, V>>(std::move(map)); }
+SlotRange<Map<K, V>> iterate(Map<K, V>&& map) { return SlotRange<Map<K, V>>(map); }
 
 template<typename T>
 SlotRange<Set<T>&> iterate(Set<T>& set) { return SlotRange<Set<T>&>(set); }

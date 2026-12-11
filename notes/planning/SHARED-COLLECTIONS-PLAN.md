@@ -1,6 +1,6 @@
 # Shared Arrays, Maps and Sets: Plan
 
-**Status**: all four recommendations accepted; steps 1 and 2 done. Comes before `CLOSURE-CAPTURES-PLAN.md`.
+**Status**: all four recommendations accepted; steps 1 to 3 done. Comes before `CLOSURE-CAPTURES-PLAN.md`.
 **Written**: December 11, 2026
 
 ## Where we are
@@ -41,7 +41,7 @@ Program 17 is also a safety problem today: `for ... of` reads the array's start 
 | B | The generator uses pointers (`gs::Array<T>*`, `shared_ptr<gs::Array<T>>`), as for class objects | Consistent with objects, but every place the generator touches a collection changes, and so does every runtime signature. |
 | C | Keep values, and reject programs where a copy could be noticed | Needs alias analysis, and ordinary TypeScript stops compiling. |
 
-With A, the storage is `shared_ptr` in ownership mode and a plain pointer in GC mode, mutating methods become `const` (as with a pointer), and `===` compares which storage, not what is in it.
+With A, the storage is `shared_ptr` in ownership mode and a plain pointer in GC mode (arrays only: see step 3), mutating methods become `const` (as with a pointer), and `===` compares which storage, not what is in it.
 
 ### 2. What does ownership mean for a collection?
 
@@ -67,9 +67,11 @@ Each step ends with its programs running in both modes, and can be committed on 
 1. **Done. Iterate by position.** `for ... of` and the runtime's callback methods must survive the collection growing. Do this first, so sharing never exposes the freed-memory case. Program 17.
    Loops go through `gs::iterate` (`runtime/cpp/gs_iterate.hpp`). Maps and sets keep deleted slots until no loop is walking them. A loop still refers to the variable or field it was given, so replacing or releasing that during the loop is unsafe until step 2, where the loop can hold the handle.
 2. **Done. Arrays become handles.** Change both runtimes. Check each runtime function that copies an array and then changes the copy (`slice`, `concat`, `sort`, the file, JSON and HTTP helpers): a copy must now be asked for. Programs 1-3, 5-7 and 12.
-   No runtime function relied on an implicit copy: `slice`, `concat`, `splice` and the helpers all build a new array. A loop or callback now holds its own handle, so replacing the field it came from is safe for arrays. Maps and sets get the same in step 3. `array-ops` went from about 13 to 14 ms in ownership mode and 19 to 20 ms or more in GC mode.
+   No runtime function relied on an implicit copy: `slice`, `concat`, `splice` and the helpers all build a new array. A loop or callback now holds its own handle, so replacing the field it came from is safe for arrays. Maps and sets get the same in step 3.
    One consequence for ownership mode: `fns.push(() => fns.length)` now makes the array hold itself, so it is never freed. The leak rule in the closure plan should report this too.
-3. **Maps become handles.** Programs 10 and 11.
+3. **Done. Maps become handles.** Programs 10 and 11.
+   Map storage is a `shared_ptr` in GC mode too. It lives on the C++ heap, which GC mode never collects, so a plain pointer would keep every local map: 200 short-lived maps of 20,000 entries peaked at 249 MB, against 6 MB counted. Sets should do the same in step 5.
+   `array-ops` and `map-ops` take no longer than before step 2.
 4. **Element assignment.** Generate `a[i] = v` as a runtime call that grows the array, and allow `a[i] += v` where `i` is safe to read twice. Programs 8 and 9.
 5. **Sets.** The compiler has no set type yet: add it to lowering and the generator, as a handle from the start. Program 15.
 6. **Documents.** State the semantics in `LANGUAGE.md`. In the closure plan, captured collections then need no cells, and its programs 4 and 5 should already work.
