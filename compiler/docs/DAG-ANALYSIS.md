@@ -44,7 +44,7 @@ Known gaps, where a second owner is not reported:
 - A value passed through a generic parameter, such as `box.set(h.n)` on a `Box<own<N>>`.
 - An object literal that copies an owned value into an inline object type: `c.p = { n: h.n }`.
 - Moving an owner under its own descendant: `roots[0].next.next = roots.pop()`.
-- A closure keeps what it captures alive (Rule 1.10), so `h.callback = () => h.id` makes `h` own itself.
+- A closure keeps what it captures alive. Only the direct case of an object holding a closure that holds it is reported (Rule 1.10).
 
 ---
 
@@ -196,23 +196,45 @@ class A {
 
 **Rationale**: Returning a `share<A>` increases the reference count temporarily but doesn't create a persistent ownership relationship stored in a field.
 
-#### Rule 1.10: Closure Captures (Non-Edges)
+#### Rule 1.10: Closure Captures
 
-Closures that capture `this` or other variables **do not create ownership edges**: the analysis does not look at captures.
+Closures add no edges to the type graph: what one captures depends on the code, not on a type. What it captures does keep objects alive, so the direct mistake is checked separately.
+
+**What is captured.** A closure **stays local** if it is written as the argument of a built-in method that does not keep it (`forEach`, `map`, `filter`, `sort` and the like), or is held in a `const` or nested function that is only ever called. It refers to the variables around it and keeps nothing alive.
+
+Any other closure **may escape**. In ownership mode it holds, for as long as it exists:
+
+| It uses | It holds |
+|---|---|
+| a variable that is never reassigned | a copy: a counted reference for an object or collection, a weak one for `use<T>` |
+| a variable that is reassigned | the variable itself, which it shares with the function and its other closures |
+| `this` | a counted reference to the object |
+| a module-level variable | nothing |
+
+A closure that calls itself is handed itself on each call, so it holds no reference to itself.
+
+**What is reported (GS303).** Storing a closure that may escape where it keeps its holder alive: in a field of `x`, or in a collection that is `x` or a field of `x`, when the closure uses `x`. The same applies to `this`.
 
 ```typescript
-class A {
-  value: number;
-  
-  makeCallback(): () => void {
-    return () => {
-      console.log(this.value);  // NO EDGE: captures are not analyzed
-    };
-  }
-}
+h.callback = () => h.id;            // ❌ h holds the closure, the closure holds h
+this.handlers.push(() => this.n);   // ❌
+fns.push(() => fns.length);         // ❌ the list holds itself
+
+const weak: use<H> = h;
+h.callback = () => weak.id;         // ✅ does not keep h alive
+const id = h.id;
+h.callback = () => id;              // ✅ holds only the number
 ```
 
-**Limitation**: This is a gap, not a guarantee. In ownership mode the generated closure holds a copy of each captured variable, so a captured reference keeps its object alive for as long as the closure exists.
+The closure may be written there, or be a local `const` or nested function. It is reported even if the program later removes it from the holder.
+
+**Not reported**, though each can leave objects that are never freed, when the closure ends up held by what it captures:
+
+- a closure stored by something it is passed to: `h.onChange(() => h.id)`
+- a longer chain, through another object or closure: `const read = () => h.id; h.callback = () => read();`
+- a field further down: `h.child.callback = () => h.id`
+- a variable holding the closure that uses it: `let again: () => void; again = () => again();`
+- a closure put into a new object or an object literal: `new Handler(() => h.id)`
 
 #### Rule 1.11: Inheritance
 
@@ -230,7 +252,7 @@ A link from supertype to subtype is not a `share<T>` edge: a tree of `own<Node>`
 
 The check never skips a field it does not understand. Conditional, mapped and indexed access types, recursive aliases, endlessly expanding generics, unresolved names, unfamiliar library generics, and unannotated fields whose type is not evident from the initializer are reported as **GS306** (an error in ownership mode, a warning in GC mode).
 
-**Not covered**: a class that matches an interface only by structure (without `implements`), a generic subclass reached through a generic base reference, class expressions, `any` fields, and variables captured by stored closures.
+**Not covered**: a class that matches an interface only by structure (without `implements`), a generic subclass reached through a generic base reference, class expressions and `any` fields. Closures are covered by Rule 1.10.
 
 ---
 
@@ -258,6 +280,7 @@ A type $T$ must not transitively own an instance of type $T$ through a chain of 
 **Error Codes**:
 - **GS301**: Direct self-reference cycle detected (`A → A`)
 - **GS302**: Cycle through two or more types (`A → B → A`, `A → B → C → A`)
+- **GS303**: A closure is stored where it keeps its own holder alive (Rule 1.10)
 - **GS306**: A field type cannot be analyzed (Rule 1.12)
 
 ---
@@ -360,6 +383,10 @@ Compute the strongly connected components of the graph. A component is a violati
 
 Visit every place a reference is put somewhere (initializers, assignments, returns, container inserts, call arguments) and compare what the value is with what the place accepts, using the table under [Ownership Derivation Rules](#ownership-derivation-rules). Both are read from declarations, because the TypeScript checker erases the wrapper aliases.
 
+#### Step 4: Check Stored Closures
+
+At each place a value is stored in a field or a collection, report a closure that keeps the holder alive (Rule 1.10).
+
 ### Complexity Analysis
 
 - **Graph Construction**: $O(V + E)$ where $V$ = number of types, $E$ = number of owning fields
@@ -394,6 +421,12 @@ Self-referencing share<T> detected: class 'Node' has field 'next' of type 'share
 Cyclic share<T> ownership detected: Child.parent → Parent.children. DAG requirement violated.
 ```
 
+### GS303: Closure Keeps Its Holder Alive
+
+```
+main.ts:12:16: 'h' holds this closure and the closure holds 'h', so neither is ever freed. Capture a use<T> reference instead: const weak: use<H> = h;
+```
+
 ### GS304: Invalid Assignment Derivation
 
 ```
@@ -417,7 +450,7 @@ gsc --gsTarget cpp src/main-gs.ts
 ```
 
 - **DAG and derivation violations**: Emit **warning** (not error)
-- **Runtime behavior**: Garbage collector handles cycles automatically
+- **Runtime behavior**: Cycles do no extra harm, as memory is not yet collected: nothing is freed until the program ends
 - **Use case**: Rapid prototyping, TypeScript-like development
 
 ### Ownership Mode

@@ -199,6 +199,19 @@ A `use<T>` may be stored in a field and returned. In ownership mode, once the ob
 
 No cycle of owning fields may include a `share<T>` (GS301, GS302). A cycle made only of `own<T>` fields, such as a linked list, is allowed. Use `use<T>` for back-references.
 
+#### Closures
+
+A closure that is returned or stored keeps what it captures alive, including `this`. Storing it in the very object or collection it captures means neither is ever freed (GS303):
+
+```typescript
+h.callback = () => h.id;      // ❌ GS303
+
+const weak: use<H> = h;
+h.callback = () => weak.id;   // ✅
+```
+
+Only this direct case is reported.
+
 #### Enforcement
 
 A violation is an error in ownership mode and a warning in GC mode. Ownership mode does not yet catch every second owner, and does not support storing `this` from a constructor. The full rules and the known gaps are in [DAG-ANALYSIS.md](./DAG-ANALYSIS.md).

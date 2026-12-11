@@ -253,6 +253,7 @@ Error GS105: "var" keyword is forbidden - use "const" or "let"
 **Output**: Ownership diagnostics (errors in ownership mode, warnings in GC mode)
 
 **Checks**:
+- GS303: A closure stored where it keeps its own holder alive
 - GS304: Assignments, initializers, returns and container inserts
 - GS305: Call arguments
 

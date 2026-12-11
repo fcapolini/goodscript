@@ -1,5 +1,6 @@
 /**
- * Ownership derivation rules (GS304 assignments, GS305 arguments)
+ * Ownership derivation rules (GS304 assignments, GS305 arguments), and the
+ * closures that keep their own holder alive (GS303)
  *
  * Checks every place a reference is put somewhere:
  *
@@ -19,6 +20,7 @@
 
 import ts from 'typescript';
 import type { OwnershipDiagnostic } from './ownership.js';
+import { isModuleVariable, usesThis } from '../frontend/closures.js';
 
 /** 'fresh' is a value nothing else holds yet */
 type Kind = 'own' | 'share' | 'use' | 'borrow' | 'fresh';
@@ -63,6 +65,7 @@ class RuleChecker {
     sources.forEach(collect);
 
     const visit = (node: ts.Node) => {
+      this.checkStored(node);
       this.visit(node);
       ts.forEachChild(node, visit);
     };
@@ -153,6 +156,110 @@ class RuleChecker {
     if (decl.type && ['share', 'use'].includes(wrapperOf(decl.type) ?? '')) return false;
     const initial = this.shapeOfValue(decl.initializer, new Set());
     return ts.isArrayLiteralExpression(decl.initializer) || isFresh(initial);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Closures that keep their holder alive
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Find what is stored in an object or a collection. Only the direct case is
+   * looked at: `x` holding a closure that holds `x`
+   */
+  private checkStored(node: ts.Node): void {
+    if (ts.isPropertyDeclaration(node) && node.initializer) {
+      this.stored(node.initializer, ts.factory.createThis());
+    } else if (ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind)) {
+      let target: ts.Expression = node.left;
+      while (isTransparent(target)) target = target.expression;
+      if (ts.isPropertyAccessExpression(target)) {
+        this.stored(node.right, target.expression);
+      } else if (ts.isElementAccessExpression(target)) {
+        this.stored(node.right, holderOfCollection(target.expression));
+      }
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const first = INSERTS[node.expression.name.text];
+      const method = this.checker.getResolvedSignature(node)?.declaration;
+      if (first === undefined || !method?.getSourceFile().isDeclarationFile) return;
+      const holder = holderOfCollection(node.expression.expression);
+      node.arguments.slice(first).forEach(arg => this.stored(arg, holder));
+    }
+  }
+
+  private stored(value: ts.Expression, holder: ts.Expression): void {
+    if (isTransparent(value)) {
+      this.stored(value.expression, holder);
+    } else if (ts.isConditionalExpression(value)) {
+      this.stored(value.whenTrue, holder);
+      this.stored(value.whenFalse, holder);
+    } else if (ts.isBinaryExpression(value) && isFallback(value.operatorToken.kind)) {
+      this.stored(value.left, holder);
+      this.stored(value.right, holder);
+    } else if (ts.isArrayLiteralExpression(value)) {
+      value.elements.forEach(element => this.stored(element, holder));
+    } else {
+      const closure = this.closureOf(value);
+      if (closure && this.holds(closure, holder)) this.reportCycle(value, holder);
+    }
+  }
+
+  /** The closure a value is: written there, or a local `const` or function */
+  private closureOf(value: ts.Expression): ts.ArrowFunction | ts.FunctionDeclaration | undefined {
+    if (ts.isArrowFunction(value)) return value;
+    if (!ts.isIdentifier(value)) return undefined;
+    const declaration = this.checker.getSymbolAtLocation(value)?.valueDeclaration;
+    if (!declaration) return undefined;
+    if (ts.isFunctionDeclaration(declaration)) return declaration;
+    if (!ts.isVariableDeclaration(declaration) || !declaration.initializer ||
+        !(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const)) return undefined;
+    let initial = declaration.initializer;
+    while (isTransparent(initial)) initial = initial.expression;
+    return ts.isArrowFunction(initial) ? initial : undefined;
+  }
+
+  /** Does the closure keep the holder alive? */
+  private holds(closure: ts.ArrowFunction | ts.FunctionDeclaration, holder: ts.Expression): boolean {
+    if (holder.kind === ts.SyntaxKind.ThisKeyword) {
+      return ts.isArrowFunction(closure) && usesThis(closure);
+    }
+    if (!ts.isIdentifier(holder)) return false;
+    const symbol = this.checker.getSymbolAtLocation(holder);
+    const declaration = symbol?.valueDeclaration;
+    // A module variable is not captured, and use<T> does not keep alive
+    if (!declaration || isModuleVariable(declaration)) return false;
+    const shape = this.shapeOfName(holder, new Set());
+    if (shape && 'ref' in shape && shape.ref === 'use') return false;
+
+    const refers = (node: ts.Node): boolean =>
+      (ts.isIdentifier(node) &&
+        (ts.isShorthandPropertyAssignment(node.parent)
+          ? this.checker.getShorthandAssignmentValueSymbol(node.parent)
+          : this.checker.getSymbolAtLocation(node)) === symbol) ||
+      !!ts.forEachChild(node, child => refers(child) || undefined);
+    return !!closure.body && refers(closure.body);
+  }
+
+  private reportCycle(node: ts.Node, holder: ts.Expression): void {
+    const self = holder.kind === ts.SyntaxKind.ThisKeyword;
+    const name = self ? 'this' : (holder as ts.Identifier).text;
+    const type = self ? undefined : this.checker.getTypeAtLocation(holder).getSymbol()?.name;
+    const className = self
+      ? ts.findAncestor(node, ts.isClassLike)?.name?.text
+      : type && this.classes.has(type) ? type : undefined;
+    const hint = className
+      ? `Capture a use<T> reference instead: const weak: use<${className}> = ${name};`
+      : 'Take what it needs into its own variable before creating the closure';
+    const sourceFile = node.getSourceFile();
+    const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
+    this.diagnostics.push({
+      code: 'GS303',
+      message: `${sourceFile.fileName}:${line + 1}:${character + 1}: ` +
+        `'${name}' holds this closure and the closure holds '${name}', ` +
+        `so neither is ever freed. ${hint}`,
+      file: sourceFile.fileName,
+      line: line + 1,
+      column: character + 1,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -366,6 +473,12 @@ class RuleChecker {
     const name = type.getSymbol()?.name;
     return !!name && this.classes.has(name);
   }
+}
+
+/** `x.list` is held by `x`; a collection of its own is the holder itself */
+function holderOfCollection(collection: ts.Expression): ts.Expression {
+  while (isTransparent(collection)) collection = collection.expression;
+  return ts.isPropertyAccessExpression(collection) ? collection.expression : collection;
 }
 
 /** Syntax around a value that leaves it the same reference */

@@ -1,6 +1,6 @@
 # Closure Captures: Plan
 
-**Status**: all four recommendations accepted; steps 1 to 4 done. The collection work (decision 4) is done: see `SHARED-COLLECTIONS-PLAN.md`.
+**Status**: all four recommendations accepted; all five steps done. The collection work (decision 4) is done: see `SHARED-COLLECTIONS-PLAN.md`.
 **Written**: December 11, 2026
 
 ## Where we are
@@ -81,7 +81,8 @@ Each step ends with its programs running in both modes, and can be committed on 
 4. **Done. Recursion and stored closures.** Pass a recursive closure to itself as a parameter, which avoids a cell that owns itself. Make function-typed fields callable. Programs 12 and 13.
    The wrapper is `gs::Recursive`, in `runtime/cpp/gs_recursive.hpp`; it covers `const` arrows and nested functions that call themselves. A function that may be absent (`Fn | null`) is now a plain `std::function`, which can be empty, not an `optional` of one. `?.()` is refused with an error.
    Still not working: two nested functions that call each other, and passing a function with fewer parameters than its type takes (`items.forEach(() => count++)`), which TypeScript allows.
-5. **Leak rule and documents.** Implement decision 3, including the same mistake through a collection (`fns.push(() => fns.length)` makes `fns` hold itself), and rewrite Rule 1.10 of `DAG-ANALYSIS.md` to say what is captured and how.
+5. **Done. Leak rule and documents.** Implement decision 3, including the same mistake through a collection (`fns.push(() => fns.length)` makes `fns` hold itself), and rewrite Rule 1.10 of `DAG-ANALYSIS.md` to say what is captured and how.
+   The report is GS303, an error in ownership mode and a warning in GC mode. Rule 1.10 lists the longer chains it does not follow.
 
 ## How to verify
 
