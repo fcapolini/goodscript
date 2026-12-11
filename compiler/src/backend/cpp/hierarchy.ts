@@ -1,0 +1,132 @@
+/**
+ * What extends and implements mean for the generated C++
+ *
+ * - A field is declared once, by the topmost type that has it; subtypes that
+ *   declare it again only assign it
+ * - Interfaces are virtual bases, so reaching one by two paths is harmless
+ * - C++ cannot merge two unrelated members of the same name, as TypeScript
+ *   does for properties, so that case is refused
+ */
+
+import type { IRClassDecl, IRInterfaceDecl, IRModule, IRParam, IRMethodSignature } from '../../ir/types.js';
+
+type TypeDecl = IRClassDecl | IRInterfaceDecl;
+
+export class Hierarchy {
+  private types = new Map<string, TypeDecl>();
+  private extended = new Set<string>();
+
+  constructor(modules: IRModule[]) {
+    for (const module of modules) {
+      for (const decl of module.declarations) {
+        if (decl.kind !== 'class' && decl.kind !== 'interface') continue;
+        this.types.set(decl.name, decl);
+        if (decl.kind === 'class' && decl.extends) this.extended.add(decl.extends);
+      }
+    }
+  }
+
+  /** The names a class or interface directly derives from */
+  bases(decl: TypeDecl): string[] {
+    const names = decl.kind === 'class'
+      ? [...(decl.extends ? [decl.extends] : []), ...(decl.implements ?? [])]
+      : decl.extends ?? [];
+    return names.filter(name => this.types.has(name));
+  }
+
+  /** Does a class take part in any inheritance? */
+  isRelated(cls: IRClassDecl): boolean {
+    return this.bases(cls).length > 0 || this.extended.has(cls.name);
+  }
+
+  isExtended(cls: IRClassDecl): boolean {
+    return this.extended.has(cls.name);
+  }
+
+  /** Fields a type gets from its bases, so must not declare again */
+  inheritedFields(decl: TypeDecl): Set<string> {
+    const inherited = new Set<string>();
+    for (const [field, declarers] of this.fromBases(decl)) {
+      if (declarers.size > 1) {
+        throw new Error(
+          `Cannot compile '${decl.name}' to C++: property '${field}' is inherited from both ${[...declarers].join(' and ')}.`
+        );
+      }
+      inherited.add(field);
+    }
+    return inherited;
+  }
+
+  /** The parameters of the nearest constructor above a class */
+  inheritedConstructorParams(cls: IRClassDecl): IRParam[] {
+    for (let base = this.baseClass(cls); base; base = this.baseClass(base)) {
+      const ctor = constructorOf(base);
+      if (ctor) return ctor.params;
+    }
+    return [];
+  }
+
+  /**
+   * Interface methods that a class satisfies only by inheriting them. C++ does
+   * not connect the two on its own, so the class has to forward the call.
+   */
+  forwardedMethods(cls: IRClassDecl): Array<{ method: IRMethodSignature; from: string }> {
+    const own = new Set(cls.methods.map(m => m.name));
+    const alreadyImplemented = new Set<string>();
+    for (let base = this.baseClass(cls); base; base = this.baseClass(base)) {
+      for (const name of base.implements ?? []) this.ancestors(name, alreadyImplemented);
+    }
+
+    const needed = new Set<string>();
+    for (const name of cls.implements ?? []) this.ancestors(name, needed);
+
+    const forwarded = new Map<string, { method: IRMethodSignature; from: string }>();
+    for (const name of needed) {
+      const iface = this.types.get(name);
+      if (iface?.kind !== 'interface' || alreadyImplemented.has(name)) continue;
+      for (const method of iface.methods) {
+        if (own.has(method.name)) continue;
+        for (let base = this.baseClass(cls); base; base = this.baseClass(base)) {
+          if (base.methods.some(m => m.name === method.name && !m.isStatic)) {
+            forwarded.set(method.name, { method, from: base.name });
+            break;
+          }
+        }
+      }
+    }
+    return [...forwarded.values()];
+  }
+
+  private baseClass(cls: IRClassDecl): IRClassDecl | undefined {
+    const base = cls.extends ? this.types.get(cls.extends) : undefined;
+    return base?.kind === 'class' ? base : undefined;
+  }
+
+  private ancestors(name: string, into: Set<string>): void {
+    const decl = this.types.get(name);
+    if (!decl || into.has(name)) return;
+    into.add(name);
+    this.bases(decl).forEach(base => this.ancestors(base, into));
+  }
+
+  /** Each field reachable through the bases, with the types that declare it */
+  private fromBases(decl: TypeDecl): Map<string, Set<string>> {
+    const merged = new Map<string, Set<string>>();
+    for (const name of this.bases(decl)) {
+      const base = this.types.get(name)!;
+      const fields = this.fromBases(base);
+      for (const field of base.kind === 'class' ? base.fields : base.properties) {
+        if (!fields.has(field.name)) fields.set(field.name, new Set([base.name]));
+      }
+      for (const [field, declarers] of fields) {
+        merged.set(field, new Set([...(merged.get(field) ?? []), ...declarers]));
+      }
+    }
+    return merged;
+  }
+}
+
+/** IR built by hand may omit the property, leaving Object's own constructor */
+export function constructorOf(cls: IRClassDecl): IRClassDecl['constructor'] | undefined {
+  return Object.prototype.hasOwnProperty.call(cls, 'constructor') ? cls.constructor : undefined;
+}

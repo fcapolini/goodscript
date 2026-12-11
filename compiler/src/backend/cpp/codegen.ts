@@ -4,6 +4,7 @@
  * IR → C++ code generation
  */
 
+import { Hierarchy, constructorOf } from './hierarchy.js';
 import * as path from 'path';
 import type {
   IRProgram,
@@ -65,6 +66,8 @@ export class CppCodegen {
   private isAsyncContext = false;  // Track if we're in an async function (for co_return vs return)
   private variableTypes = new Map<string, IRType>();  // Track variable types for identifier resolution
   private currentFunctionReturnType: IRType | null = null;  // Track current function return type for nullopt returns
+  private hierarchy = new Hierarchy([]);
+  private currentBaseClass: string | undefined;  // What 'super' refers to
 
   constructor(mode: MemoryMode = 'gc') {
     this.mode = mode;
@@ -111,6 +114,7 @@ export class CppCodegen {
   generate(program: IRProgram, mode: MemoryMode, sourceMap = false): Map<string, string> {
     this.mode = mode;
     this.sourceMap = sourceMap;
+    this.hierarchy = new Hierarchy(program.modules);
     const files = new Map<string, string>();
 
     for (const module of program.modules) {
@@ -233,11 +237,23 @@ export class CppCodegen {
       this.generateStructDefinitions();
     }
 
-    // Declarations
-    for (const decl of module.declarations) {
+    // Declarations, with base types ahead of the types deriving from them
+    const declared = new Set<IRDeclaration>();
+    const declare = (decl: IRDeclaration) => {
+      if (declared.has(decl)) return;
+      declared.add(decl);
+      if (decl.kind === 'class' || decl.kind === 'interface') {
+        for (const base of this.hierarchy.bases(decl)) {
+          const local = module.declarations.find(
+            d => (d.kind === 'class' || d.kind === 'interface') && d.name === base
+          );
+          if (local) declare(local);
+        }
+      }
       this.generateHeaderDeclaration(decl);
       this.emit('');
-    }
+    };
+    module.declarations.forEach(declare);
 
     // Lambda literal definitions (inline in header since they can't be forward-declared)
     // Only emit lambda literals, not function calls that return lambdas
@@ -322,25 +338,42 @@ export class CppCodegen {
   }
 
   private generateHeaderClass(cls: IRClassDecl): void {
-    const inheritance = cls.extends ? ` : public ${cls.extends}` : '';
+    const bases = this.hierarchy.bases(cls).map(base =>
+      // Interfaces are virtual bases: a class may reach one by several paths
+      `${base === cls.extends ? 'public' : 'public virtual'} ${this.sanitizeIdentifier(base)}`
+    );
+    const inheritance = bases.length > 0 ? ` : ${bases.join(', ')}` : '';
+    const related = this.hierarchy.isRelated(cls);
+    const inherited = this.hierarchy.inheritedFields(cls);
     const className = this.sanitizeIdentifier(cls.name);
     this.emit(`class ${className}${inheritance} {`);
     this.emit('public:');
     this.indent++;
 
     // Constructor
-    if (cls.constructor) {
-      const params = cls.constructor.params.map(p => this.generateCppParam(p)).join(', ');
+    const ctorParams = this.constructorParams(cls);
+    if (ctorParams) {
+      const params = ctorParams.map(p => this.generateCppParam(p)).join(', ');
       this.emit(`${className}(${params});`);
       this.emit('');
+    }
+    if (this.hierarchy.isExtended(cls)) {
+      this.emit(`virtual ~${className}() = default;`);
     }
 
     // Methods
     for (const method of cls.methods) {
-      const staticMod = method.isStatic ? 'static ' : '';
+      const modifier = method.isStatic ? 'static ' : related ? 'virtual ' : '';
       const returnType = this.generateCppType(method.returnType);
       const params = method.params.map(p => this.generateParam(p)).join(', ');
-      this.emit(`${staticMod}${returnType} ${this.sanitizeIdentifier(method.name)}(${params});`);
+      this.emit(`${modifier}${returnType} ${this.sanitizeIdentifier(method.name)}(${params});`);
+    }
+    for (const { method, from } of this.hierarchy.forwardedMethods(cls)) {
+      const returnType = this.generateCppType(method.returnType);
+      const params = method.params.map(p => this.generateParam(p)).join(', ');
+      const args = method.params.map(p => this.sanitizeIdentifier(p.name)).join(', ');
+      const name = this.sanitizeIdentifier(method.name);
+      this.emit(`${returnType} ${name}(${params}) override { return ${this.sanitizeIdentifier(from)}::${name}(${args}); }`);
     }
 
     // Fields (public by default to match TypeScript/JavaScript semantics)
@@ -348,8 +381,11 @@ export class CppCodegen {
       this.emit('');
     }
     for (const field of cls.fields) {
-      const constMod = field.isReadonly ? 'const ' : '';
-      this.emit(`${constMod}${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)}_;`);
+      if (inherited.has(field.name)) continue;
+      // In a hierarchy, fields are assigned by constructors, so cannot be const
+      const constMod = field.isReadonly && !related ? 'const ' : '';
+      const init = related ? '{}' : '';
+      this.emit(`${constMod}${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)}_${init};`);
     }
 
     this.indent--;
@@ -358,12 +394,19 @@ export class CppCodegen {
 
   private generateHeaderInterface(iface: IRInterfaceDecl): void {
     const ifaceName = this.sanitizeIdentifier(iface.name);
-    this.emit(`struct ${ifaceName} {`);
+    const bases = this.hierarchy.bases(iface)
+      .map(base => `public virtual ${this.sanitizeIdentifier(base)}`);
+    const inheritance = bases.length > 0 ? ` : ${bases.join(', ')}` : '';
+    const inherited = this.hierarchy.inheritedFields(iface);
+    this.emit(`struct ${ifaceName}${inheritance} {`);
     this.indent++;
 
-    // Properties (public fields)
+    // Properties (public fields). Implemented interfaces are accessed like
+    // classes, so their fields are named like class fields
     for (const prop of iface.properties) {
-      this.emit(`${this.generateCppType(prop.type)} ${this.sanitizeIdentifier(prop.name)};`);
+      if (inherited.has(prop.name)) continue;
+      const suffix = iface.isNominal ? '_{}' : '';
+      this.emit(`${this.generateCppType(prop.type)} ${this.sanitizeIdentifier(prop.name)}${suffix};`);
     }
 
     // Methods (pure virtual)
@@ -503,9 +546,70 @@ export class CppCodegen {
     this.currentFunctionReturnType = previousReturnType;
   }
 
+  /** The constructor parameters of a class, or null if it needs no constructor */
+  private constructorParams(cls: IRClassDecl): IRParam[] | null {
+    const ctor = constructorOf(cls);
+    if (ctor) return ctor.params;
+    if (!this.hierarchy.isRelated(cls)) return null;
+
+    // Like TypeScript's implicit constructor, pass arguments up to the base
+    const params = this.hierarchy.inheritedConstructorParams(cls);
+    return params.length > 0 || cls.fields.some(f => f.initializer) ? params : null;
+  }
+
+  /**
+   * Constructor of a class in a hierarchy: the base class first, then this
+   * class's field initializers, then the body (TypeScript's order)
+   */
+  private generateDerivedConstructor(cls: IRClassDecl, params: IRParam[]): void {
+    const ctor = constructorOf(cls);
+    const className = this.sanitizeIdentifier(cls.name);
+    const inherited = this.hierarchy.inheritedFields(cls);
+    const inits: string[] = [];
+
+    const superArgs = ctor
+      ? (ctor.superArgs ?? []).map(a => this.generateExpression(a))
+      : this.hierarchy.inheritedConstructorParams(cls).map(p => this.sanitizeIdentifier(p.name));
+    if (cls.extends && superArgs.length > 0) {
+      inits.push(`${this.sanitizeIdentifier(cls.extends)}(${superArgs.join(', ')})`);
+    }
+    for (const field of cls.fields) {
+      if (field.initializer && !inherited.has(field.name)) {
+        inits.push(`${this.sanitizeIdentifier(field.name)}_(${this.generateExpression(field.initializer)})`);
+      }
+    }
+
+    const signature = `${className}::${className}(${params.map(p => this.generateCppParam(p)).join(', ')})`;
+    this.emit(signature);
+    this.indent++;
+    inits.forEach((init, i) => this.emit(`${i === 0 ? ': ' : ', '}${init}`));
+    this.indent--;
+    this.emit('{');
+    this.indent++;
+    // Inherited fields given a new initial value here
+    for (const field of cls.fields) {
+      if (field.initializer && inherited.has(field.name)) {
+        this.emit(`this->${this.sanitizeIdentifier(field.name)}_ = ${this.generateExpression(field.initializer)};`);
+      }
+    }
+    if (ctor) {
+      this.generateFunctionBody(ctor.body);
+    }
+    this.indent--;
+    this.emit('}');
+    this.emit('');
+  }
+
   private generateSourceClass(cls: IRClassDecl): void {
+    this.currentBaseClass = cls.extends;
+    const related = this.hierarchy.isRelated(cls);
+    const derivedParams = related ? this.constructorParams(cls) : null;
+    if (derivedParams) {
+      this.generateDerivedConstructor(cls, derivedParams);
+    }
+
     // Constructor implementation
-    if (cls.constructor) {
+    if (!related && cls.constructor) {
       const className = this.sanitizeIdentifier(cls.name);
       const params = cls.constructor.params.map(p => this.generateCppParam(p)).join(', ');
       
@@ -1216,7 +1320,8 @@ export class CppCodegen {
         }
       
       case 'identifier':
-        return this.sanitizeIdentifier(expr.name);
+        // The C++ 'this' keyword, not a variable that needs renaming
+        return expr.name === 'this' ? 'this' : this.sanitizeIdentifier(expr.name);
       
       case 'binary': {
         // For equality comparisons with null and optional types, handle specially first
@@ -1473,6 +1578,12 @@ export class CppCodegen {
         // Method names don't conflict with stdlib types
         const member = CPP_KEYWORDS.has(expr.member) ? `${expr.member}_` : expr.member;
         
+        // super.member names the base class's version
+        if (expr.object.kind === 'identifier' && expr.object.name === 'super' && this.currentBaseClass) {
+          const suffix = expr.type.kind === 'function' ? '' : '_';
+          return `${this.sanitizeIdentifier(this.currentBaseClass)}::${member}${suffix}`;
+        }
+
         // Special handling for Math static methods
         if (expr.object.kind === 'identifier' && expr.object.name === 'Math') {
           return `gs::Math::${member}`;

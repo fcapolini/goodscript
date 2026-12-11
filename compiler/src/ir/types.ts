@@ -137,6 +137,7 @@ export interface IRInterfaceDecl {
   properties: Array<{ name: string; type: IRType; location?: SourceLocation }>;
   methods: IRMethodSignature[];
   extends?: string[];
+  isNominal?: boolean;  // Part of a hierarchy some class implements: used by reference
   typeParams?: IRTypeParam[];
 }
 
@@ -175,6 +176,7 @@ export interface IRMethodSignature {
 
 export interface IRConstructor {
   params: IRParam[];
+  superArgs?: IRExpression[];  // Arguments of a leading super(...) call
   body: IRFunctionBody;  // AST-level statements (before SSA conversion)
 }
 

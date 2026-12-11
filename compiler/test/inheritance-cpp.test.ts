@@ -1,0 +1,176 @@
+/**
+ * extends and implements in the C++ backend: generate, compile and run
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { Parser } from '../src/frontend/parser.js';
+import { IRLowering } from '../src/frontend/lowering.js';
+import { CppCodegen } from '../src/backend/cpp/codegen.js';
+
+const root = path.resolve(__dirname, '..');
+
+function hasCompiler(): boolean {
+  try {
+    execFileSync('c++', ['--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function generate(source: string, mode: 'gc' | 'ownership') {
+  const program = new Parser().createProgram(new Map([['main-gs.ts', source]]));
+  return new CppCodegen().generate(new IRLowering().lower(program), mode);
+}
+
+describe.skipIf(!hasCompiler())('Inheritance in generated C++', () => {
+  let dir: string;
+  let count = 0;
+
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-inherit-'));
+    // The GC runtime links against the vendored collector
+    execFileSync('cc', ['-w', '-c', path.join(root, 'vendor/mps/src/mps.c'), '-o', path.join(dir, 'mps.o')]);
+  }, 120000);
+  afterAll(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function run(source: string, mode: 'gc' | 'ownership' = 'gc'): string[] {
+    const out = path.join(dir, `case${count++}`);
+    fs.mkdirSync(out);
+    for (const [name, content] of generate(source, mode)) {
+      fs.writeFileSync(path.join(out, path.basename(name)), content);
+    }
+    const binary = path.join(out, 'main');
+    execFileSync('c++', [
+      '-std=c++20', '-w', '-I', root, '-I', out, '-I', path.join(root, 'vendor/mps/src'),
+      '-I', path.join(root, 'vendor/cppcoro/include'),
+      '-I', path.join(root, 'vendor/cpp-httplib'),
+      path.join(out, 'main.cpp'), ...(mode === 'gc' ? [path.join(dir, 'mps.o')] : []), '-o', binary,
+    ], { stdio: 'pipe' });
+    return execFileSync(binary).toString().trim().split('\n');
+  }
+
+  it('should inherit fields and their initial values', () => {
+    expect(run(`
+class Item { id: number = 7; }
+class Entry extends Item { size: number = 2; }
+function read(item: Item): number { return item.id; }
+const e = new Entry();
+console.log(read(e));
+console.log(e.id + e.size);
+`)).toEqual(['7', '9']);
+  });
+
+  it('should dispatch overridden methods and support super', () => {
+    expect(run(`
+class Base {
+  value(): number { return 1; }
+  twice(): number { return this.value() * 2; }
+}
+class Derived extends Base {
+  value(): number { return super.value() + 10; }
+}
+function use_(b: Base): number { return b.twice(); }
+console.log(use_(new Derived()));
+`)).toEqual(['22']);
+  });
+
+  it('should pass constructor arguments up the chain', () => {
+    expect(run(`
+class A {
+  id: number;
+  constructor(id: number) { this.id = id; }
+}
+class B extends A {
+  extra: number = 5;
+  constructor(id: number) { super(id + 1); }
+}
+class C extends B {}
+const c = new C(1);
+console.log(c.id);
+console.log(c.extra);
+`)).toEqual(['2', '5']);
+  });
+
+  it('should read properties and call methods through an interface', () => {
+    expect(run(`
+interface Item { id: number; label(): number; }
+class Entry implements Item {
+  id: number = 7;
+  label(): number { return this.id + 1; }
+}
+function read(item: Item): number { return item.id + item.label(); }
+const e = new Entry();
+console.log(read(e));
+`)).toEqual(['15']);
+  });
+
+  it('should support interfaces that extend interfaces, and shared ancestors', () => {
+    expect(run(`
+interface Named { id: number; }
+interface Sized extends Named { size: number; }
+class Base implements Named { id: number = 3; }
+class Both extends Base implements Sized { size: number = 4; }
+function named(n: Named): number { return n.id; }
+function sized(s: Sized): number { return s.id + s.size; }
+const b = new Both();
+console.log(named(b));
+console.log(sized(b));
+`)).toEqual(['3', '7']);
+  });
+
+  it('should satisfy an interface method with an inherited one', () => {
+    expect(run(`
+interface Greets { greet(): number; }
+class Base { greet(): number { return 4; } }
+class Derived extends Base implements Greets {}
+function call(g: Greets): number { return g.greet(); }
+console.log(call(new Derived()));
+`)).toEqual(['4']);
+  });
+
+  it('should declare a base class before the class that extends it', () => {
+    expect(run(`
+class Derived extends Base {}
+class Base { id: number = 1; }
+const d = new Derived();
+console.log(d.id);
+`)).toEqual(['1']);
+  });
+
+  it('should store a subclass in a field of the base type', () => {
+    expect(run(`
+class Item { id: number = 0; }
+class Entry extends Item {}
+class Box { item: Item | null = null; }
+const b = new Box();
+const e = new Entry();
+b.item = e;
+console.log("ok");
+`)).toEqual(['ok']);
+  });
+
+  it('should compile a hierarchy in ownership mode', () => {
+    expect(run(`
+interface Greets { greet(): number; }
+class Base { greet(): number { return 4; } }
+class Derived extends Base implements Greets {}
+const d = new Derived();
+console.log(d.greet());
+`, 'ownership')).toEqual(['4']);
+  });
+
+  it('should refuse a property inherited from two unrelated sources', () => {
+    expect(() => generate(`
+interface Item { id: number; }
+class Base { id: number = 1; }
+class Entry extends Base implements Item {}
+`, 'gc')).toThrow(/Entry.*id/);
+  });
+});

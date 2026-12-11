@@ -16,9 +16,11 @@ export class IRLowering {
   private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
   private aliasTypeArguments = new Map<string, IRType>();
   private currentFunctionIsAsync = false;
+  private nominalInterfaces = new Set<ts.InterfaceDeclaration>();
 
   lower(program: ts.Program): IRProgram {
     this.typeChecker = program.getTypeChecker();
+    this.findNominalInterfaces(program);
     const modules: IRModule[] = [];
 
     for (const sourceFile of program.getSourceFiles()) {
@@ -28,6 +30,75 @@ export class IRLowering {
     }
 
     return { modules };
+  }
+
+  /**
+   * An interface that a class implements is used by reference, like a class,
+   * and so is every interface connected to it by 'extends'.
+   */
+  private findNominalInterfaces(program: ts.Program): void {
+    const interfaces: ts.InterfaceDeclaration[] = [];
+    const implemented: ts.InterfaceDeclaration[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isInterfaceDeclaration(node)) {
+        interfaces.push(node);
+      } else if (ts.isClassDeclaration(node)) {
+        implemented.push(...this.baseDeclarations(node, ts.SyntaxKind.ImplementsKeyword)
+          .filter(ts.isInterfaceDeclaration));
+      }
+      ts.forEachChild(node, visit);
+    };
+    for (const sourceFile of program.getSourceFiles()) {
+      if (!sourceFile.isDeclarationFile) visit(sourceFile);
+    }
+
+    const linked = new Map<ts.InterfaceDeclaration, ts.InterfaceDeclaration[]>();
+    const link = (a: ts.InterfaceDeclaration, b: ts.InterfaceDeclaration) =>
+      linked.set(a, [...(linked.get(a) ?? []), b]);
+    for (const child of interfaces) {
+      for (const parent of this.baseDeclarations(child, ts.SyntaxKind.ExtendsKeyword)) {
+        if (ts.isInterfaceDeclaration(parent)) {
+          link(child, parent);
+          link(parent, child);
+        }
+      }
+    }
+
+    this.nominalInterfaces = new Set();
+    while (implemented.length > 0) {
+      const next = implemented.pop()!;
+      if (this.nominalInterfaces.has(next)) continue;
+      this.nominalInterfaces.add(next);
+      implemented.push(...(linked.get(next) ?? []));
+    }
+  }
+
+  /** The program's own declarations named in an extends or implements clause */
+  private baseDeclarations(
+    node: ts.ClassDeclaration | ts.InterfaceDeclaration,
+    keyword: ts.SyntaxKind
+  ): Array<ts.ClassDeclaration | ts.InterfaceDeclaration> {
+    const clause = node.heritageClauses?.find(c => c.token === keyword);
+
+    return (clause?.types ?? []).flatMap(({ expression }) => {
+      let symbol = this.typeChecker.getSymbolAtLocation(expression);
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+        symbol = this.typeChecker.getAliasedSymbol(symbol); // follow imports
+      }
+      const base = symbol?.declarations?.find(
+        (d): d is ts.ClassDeclaration | ts.InterfaceDeclaration =>
+          (ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d)) &&
+          !d.getSourceFile().isDeclarationFile
+      );
+      return base ? [base] : [];
+    });
+  }
+
+  private baseNames(
+    node: ts.ClassDeclaration | ts.InterfaceDeclaration,
+    keyword: ts.SyntaxKind
+  ): string[] {
+    return this.baseDeclarations(node, keyword).map(d => d.name!.text);
   }
 
   private lowerModule(sourceFile: ts.SourceFile): IRModule {
@@ -196,7 +267,7 @@ export class IRLowering {
 
     const fields: Array<{ name: string; type: IRType; isReadonly: boolean; initializer?: IRExpression }> = [];
     const methods: Array<{ name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; isStatic: boolean }> = [];
-    let constructor: { params: { name: string; type: IRType }[]; body: IRFunctionBody } | undefined = undefined;
+    let constructor: { params: { name: string; type: IRType }[]; body: IRFunctionBody; superArgs?: IRExpression[] } | undefined = undefined;
 
     for (const member of node.members) {
       if (ts.isPropertyDeclaration(member)) {
@@ -211,7 +282,16 @@ export class IRLowering {
           type: this.lowerTypeNode(p.type, sourceFile),
         }));
         const body = member.body ? this.lowerFunctionBody(member.body, sourceFile) : this.builder.functionBody([]);
-        constructor = { params, body };
+
+        // A leading super(...) becomes the base class initializer
+        let superArgs: IRExpression[] | undefined;
+        const first = member.body?.statements[0];
+        if (first && ts.isExpressionStatement(first) && ts.isCallExpression(first.expression) &&
+            first.expression.expression.kind === ts.SyntaxKind.SuperKeyword) {
+          superArgs = first.expression.arguments.map(a => this.lowerExpression(a, sourceFile));
+          body.statements.shift();
+        }
+        constructor = { params, body, superArgs };
       } else if (ts.isMethodDeclaration(member)) {
         const method = this.lowerMethod(member, sourceFile);
         if (method) methods.push(method);
@@ -224,6 +304,8 @@ export class IRLowering {
       fields,
       methods,
       constructor,
+      extends: this.baseNames(node, ts.SyntaxKind.ExtendsKeyword)[0],
+      implements: this.baseNames(node, ts.SyntaxKind.ImplementsKeyword),
     };
   }
 
@@ -255,6 +337,8 @@ export class IRLowering {
       name,
       properties,
       methods,
+      extends: this.baseNames(node, ts.SyntaxKind.ExtendsKeyword),
+      isNominal: this.nominalInterfaces.has(node),
     };
   }
 
@@ -960,6 +1044,10 @@ export class IRLowering {
       return expr.literal(null, types.void());
     }
 
+    if (node.kind === ts.SyntaxKind.SuperKeyword) {
+      return expr.variable('super', 0, this.inferType(node));
+    }
+
     if (node.kind === ts.SyntaxKind.ThisKeyword) {
       // In C++ class methods, 'this' is a valid keyword (pointer to current instance)
       const type = this.inferType(node);
@@ -1662,7 +1750,8 @@ export class IRLowering {
       const declarations = tsType.symbol.getDeclarations();
       if (declarations && declarations.length > 0) {
         const decl = declarations[0];
-        if (ts.isClassDeclaration(decl)) {
+        if (ts.isClassDeclaration(decl) ||
+            (ts.isInterfaceDeclaration(decl) && this.nominalInterfaces.has(decl))) {
           const className = tsType.symbol.name;
           // Default to 'own' ownership for class instances created with 'new'
           return types.class(className, Ownership.Own);
