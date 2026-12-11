@@ -72,6 +72,7 @@ export class CppCodegen {
   private currentClass: IRClassDecl | undefined;
   private inConstructor = false;
   private sharedThisRoots = new Set<string>();  // Classes deriving enable_shared_from_this
+  private moduleFunctions = new Set<string>();  // Including those the optimizer hoisted
 
   constructor(mode: MemoryMode = 'gc') {
     this.mode = mode;
@@ -130,6 +131,9 @@ export class CppCodegen {
     const files = new Map<string, string>();
 
     for (const module of program.modules) {
+      this.moduleFunctions = new Set(
+        module.declarations.filter(d => d.kind === 'function').map(d => d.name)
+      );
       // Get relative or base filenames for output
       const baseName = path.basename(module.path);
       const relativeHeaderPath = baseName.replace(/-gs\.(tsx?)|\.(gs|js|tsx?)$/, '.hpp');
@@ -1238,29 +1242,23 @@ export class CppCodegen {
       
       case 'functionDecl': {
         // Nested function declaration
-        // Check if function is recursive (calls itself in body)
         const funcName = this.sanitizeIdentifier(stmt.name);
-        const isRecursive = this.isRecursiveFunction(stmt.name, stmt.body);
         
         const params = stmt.params.map(p => this.generateParam(p)).join(', ');
         const captures = stmt.byReference ? [] : stmt.captures ?? [];
         const returnType = this.generateCppType(stmt.returnType);
         
-        if (isRecursive) {
-          // Recursive function: use std::function so it can reference itself
-          // Capture all by reference [&] to include parent scope variables
-          this.emit(`std::function<${returnType}(${stmt.params.map(p => this.generateCppType(p.type)).join(', ')})> ${funcName};`);
-          this.emit(`${funcName} = [&](${params}) -> ${returnType} {`);
-        } else {
-          // Non-recursive: simple lambda
-          const capture = stmt.byReference ? '&' : this.captureList(captures);
-          this.emit(`auto ${funcName} = [${capture}](${params}) -> ${returnType} {`);
-        }
+        const capture = stmt.byReference ? '&' : this.captureList(captures);
+        // One that calls itself is handed itself, under its own name
+        this.emit(stmt.recursive
+          ? `auto ${funcName} = gs::Recursive([${capture}](const auto& ${funcName}` +
+            `${params && ', '}${params}) -> ${returnType} {`
+          : `auto ${funcName} = [${capture}](${params}) -> ${returnType} {`);
         
         this.indent++;
         const outerReturnType = this.currentFunctionReturnType;
         this.currentFunctionReturnType = stmt.returnType;
-        if (!isRecursive) this.emitCellAliases(captures);
+        this.emitCellAliases(captures);
         this.emitCellParams(stmt.params);
         
         // Generate function body statements
@@ -1270,7 +1268,7 @@ export class CppCodegen {
         
         this.currentFunctionReturnType = outerReturnType;
         this.indent--;
-        this.emit('};');
+        this.emit(stmt.recursive ? '});' : '};');
         break;
       }
     }
@@ -1748,7 +1746,7 @@ export class CppCodegen {
         
         // super.member names the base class's version
         if (expr.object.kind === 'identifier' && expr.object.name === 'super' && this.currentBaseClass) {
-          const suffix = expr.type.kind === 'function' ? '' : '_';
+          const suffix = expr.type.kind === 'function' && !expr.field ? '' : '_';
           return `${this.sanitizeIdentifier(this.currentBaseClass)}::${member}${suffix}`;
         }
 
@@ -1826,7 +1824,7 @@ export class CppCodegen {
         if (this.isClassType(objectType) && accessExpr === member) {
           // Check if this is a method by looking at the expression type
           const memberType = expr.type;
-          const isMethod = memberType.kind === 'function';
+          const isMethod = memberType.kind === 'function' && !expr.field;
           if (!isMethod) {
             accessExpr = `${member}_`;
           }
@@ -2293,12 +2291,12 @@ export class CppCodegen {
     const copied = lambda.byReference ? [] : lambda.captures;
     // Counting a reference to the object keeps `this` valid for as long as
     // the closure is
-    const self = !lambda.capturesThis ? []
+    const held = !lambda.capturesThis ? []
       : this.mode === 'ownership' ? [`gs_self = ${this.generateSharedThis()}`, 'this']
       : ['this'];
     const captures = lambda.byReference
       ? '&'
-      : [this.captureList(copied), ...self].filter(Boolean).join(', ');
+      : [this.captureList(copied), ...held].filter(Boolean).join(', ');
     // Without one, C++ deduces the type from what is returned
     const result = lambda.returnType ? ` -> ${this.generateCppType(lambda.returnType)}` : '';
 
@@ -2318,10 +2316,14 @@ export class CppCodegen {
     this.indent = saved.indent;
     this.currentFunctionReturnType = saved.returnType;
 
-    const head = `[${captures}](${params})${result}`;
-    return lines.length === 1
+    // One that calls itself is handed itself, under its own name
+    const self = lambda.selfName
+      ? [`const auto& ${this.sanitizeIdentifier(lambda.selfName)}`] : [];
+    const head = `[${captures}](${[...self, params].filter(Boolean).join(', ')})${result}`;
+    const code = lines.length === 1
       ? `${head} { ${lines[0]} }`
       : `${head} {\n${lines.map(line => '  ' + line).join('\n')}\n}`;
+    return lambda.selfName ? `gs::Recursive(${code})` : code;
   }
 
   private generateTypeof(operand: IRExpr): string {
@@ -2516,6 +2518,7 @@ export class CppCodegen {
   /** What a closure that may escape copies: values, and cells for shared ones */
   private captureList(captures: IRCapture[]): string {
     return captures
+      .filter(c => !(c.nestedFunction && this.moduleFunctions.has(c.name)))
       .map(c => `${c.cell ? 'gs_cell_' : ''}${this.sanitizeIdentifier(c.name)}`)
       .join(', ');
   }
@@ -2826,97 +2829,6 @@ export class CppCodegen {
     }
     
     return structInfo.name;
-  }
-
-  /**
-   * Check if a function is recursive (calls itself)
-   */
-  private isRecursiveFunction(funcName: string, body: { statements: any[] }): boolean {
-    for (const stmt of body.statements) {
-      if (this.statementCallsFunction(stmt, funcName)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private statementCallsFunction(stmt: any, funcName: string): boolean {
-    if (!stmt) return false;
-    
-    switch (stmt.kind) {
-      case 'expressionStatement':
-        return this.expressionCallsFunction(stmt.expression, funcName);
-      case 'return':
-        return stmt.value ? this.expressionCallsFunction(stmt.value, funcName) : false;
-      case 'if':
-        return this.expressionCallsFunction(stmt.condition, funcName) ||
-               (stmt.thenBranch?.some((s: any) => this.statementCallsFunction(s, funcName)) ?? false) ||
-               (stmt.elseBranch?.some((s: any) => this.statementCallsFunction(s, funcName)) ?? false);
-      case 'while':
-      case 'for-of':
-        return this.expressionCallsFunction(stmt.condition || stmt.iterable, funcName) ||
-               (stmt.body?.some((s: any) => this.statementCallsFunction(s, funcName)) ?? false);
-      case 'switch':
-        return this.expressionCallsFunction(stmt.expression, funcName) ||
-               (stmt.cases?.some((c: any) => 
-                  (c.values !== 'default' && c.values.some((v: any) => this.expressionCallsFunction(v, funcName))) ||
-                  c.body.some((s: any) => this.statementCallsFunction(s, funcName))
-               ) ?? false);
-      case 'for':
-        return (stmt.init ? this.statementCallsFunction(stmt.init, funcName) : false) ||
-               (stmt.condition ? this.expressionCallsFunction(stmt.condition, funcName) : false) ||
-               (stmt.increment ? this.expressionCallsFunction(stmt.increment, funcName) : false) ||
-               (stmt.body?.some((s: any) => this.statementCallsFunction(s, funcName)) ?? false);
-      case 'variableDeclaration':
-        return stmt.initializer ? this.expressionCallsFunction(stmt.initializer, funcName) : false;
-      case 'assignment':
-        return this.expressionCallsFunction(stmt.value, funcName);
-      case 'try':
-        return (stmt.tryBlock?.some((s: any) => this.statementCallsFunction(s, funcName)) ?? false) ||
-               (stmt.catchClause?.body?.some((s: any) => this.statementCallsFunction(s, funcName)) ?? false) ||
-               (stmt.finallyBlock?.some((s: any) => this.statementCallsFunction(s, funcName)) ?? false);
-      case 'throw':
-        return this.expressionCallsFunction(stmt.expression, funcName);
-      case 'block':
-        return stmt.statements?.some((s: any) => this.statementCallsFunction(s, funcName)) ?? false;
-      default:
-        return false;
-    }
-  }
-
-  private expressionCallsFunction(expr: any, funcName: string): boolean {
-    if (!expr) return false;
-    
-    switch (expr.kind) {
-      case 'call':
-        if (expr.callee?.kind === 'identifier' && expr.callee.name === funcName) {
-          return true;
-        }
-        return this.expressionCallsFunction(expr.callee, funcName) ||
-               (expr.arguments?.some((arg: any) => this.expressionCallsFunction(arg, funcName)) ?? false);
-      case 'binary':
-        return this.expressionCallsFunction(expr.left, funcName) ||
-               this.expressionCallsFunction(expr.right, funcName);
-      case 'unary':
-        return this.expressionCallsFunction(expr.operand, funcName);
-      case 'cast':
-        return this.expressionCallsFunction(expr.value, funcName);
-      case 'conditional':
-        return this.expressionCallsFunction(expr.condition, funcName) ||
-               this.expressionCallsFunction(expr.thenExpr, funcName) ||
-               this.expressionCallsFunction(expr.elseExpr, funcName);
-      case 'memberAccess':
-        return this.expressionCallsFunction(expr.object, funcName);
-      case 'indexAccess':
-        return this.expressionCallsFunction(expr.object, funcName) ||
-               this.expressionCallsFunction(expr.index, funcName);
-      case 'arrayLiteral':
-        return expr.elements?.some((e: any) => this.expressionCallsFunction(e, funcName)) ?? false;
-      case 'objectLiteral':
-        return expr.properties?.some((p: any) => this.expressionCallsFunction(p.value, funcName)) ?? false;
-      default:
-        return false;
-    }
   }
 
   /**

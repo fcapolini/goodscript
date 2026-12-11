@@ -175,13 +175,29 @@ export function usesThis(arrow: ts.ArrowFunction): boolean {
   return visit(arrow.body);
 }
 
-/** Does a function's body refer to the function itself? */
-export function isRecursive(fn: ts.FunctionDeclaration, checker: ts.TypeChecker): boolean {
-  const symbol = fn.name && checker.getSymbolAtLocation(fn.name);
+/**
+ * The declaration a closure refers to itself by, if it does: a nested
+ * function's own, or that of the `const` holding an arrow
+ */
+export function selfReference(
+  closure: Closure, checker: ts.TypeChecker
+): ts.FunctionDeclaration | ts.VariableDeclaration | undefined {
+  let declaration: ts.FunctionDeclaration | ts.VariableDeclaration;
+  if (ts.isFunctionDeclaration(closure)) {
+    declaration = closure;
+  } else {
+    const value = parenthesized(closure);
+    const parent = value.parent;
+    if (!ts.isVariableDeclaration(parent) || parent.initializer !== value ||
+        !(ts.getCombinedNodeFlags(parent) & ts.NodeFlags.Const)) return undefined;
+    declaration = parent;
+  }
+  const name = declaration.name;
+  const symbol = name && checker.getSymbolAtLocation(name);
   const visit = (node: ts.Node): boolean =>
     (ts.isIdentifier(node) && checker.getSymbolAtLocation(node) === symbol) ||
     !!ts.forEachChild(node, child => visit(child) || undefined);
-  return !!symbol && !!fn.body && visit(fn.body);
+  return symbol && closure.body && visit(closure.body) ? declaration : undefined;
 }
 
 /** The expression, with any parentheses around it */

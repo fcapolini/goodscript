@@ -195,6 +195,7 @@ export interface IRCapture {
   name: string;
   type: IRType;
   cell?: boolean;
+  nestedFunction?: boolean; // The optimizer may move it out of reach
 }
 
 export interface IRTypeParam {
@@ -337,6 +338,7 @@ export interface IRConditional {
 
 export interface IRMemberAccess {
   kind: 'member';
+  field?: boolean; // Data, even if its type is a function
   object: IRExpr;
   member: string;
   optional?: boolean;  // true for optional chaining (obj?.field)
@@ -398,6 +400,7 @@ export interface IRLambda {
   async?: boolean;
   byReference?: boolean; // Stays local, so captures by reference
   capturesThis?: boolean; // May escape and uses `this`
+  selfName?: string; // Set if it calls itself
 }
 
 /** `value as T` where the value has to be converted to a different class */
@@ -466,14 +469,14 @@ export type IRExpression =
   | { kind: 'binary'; operator: BinaryOp; left: IRExpression; right: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'unary'; operator: UnaryOp; operand: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'call'; callee: IRExpression; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'memberAccess'; object: IRExpression; member: string; optional?: boolean; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'memberAccess'; field?: boolean; object: IRExpression; member: string; optional?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'indexAccess'; object: IRExpression; index: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'assignment'; left: IRExpression; right: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'arrayLiteral'; elements: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'objectLiteral'; properties: Array<{ key: string; value: IRExpression }>; type: IRType; location?: { line: number; column: number } }
   | { kind: 'newExpression'; className: string; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'conditional'; condition: IRExpression; thenExpr: IRExpression; elseExpr: IRExpression; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'lambda'; params: IRParam[]; body: IRFunctionBody; captures: IRCapture[]; byReference?: boolean; capturesThis?: boolean; returnType?: IRType; async?: boolean; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'lambda'; params: IRParam[]; body: IRFunctionBody; captures: IRCapture[]; byReference?: boolean; capturesThis?: boolean; selfName?: string; returnType?: IRType; async?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'cast'; value: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'await'; expression: IRExpression; type: IRType; location?: { line: number; column: number } };
 
@@ -495,5 +498,5 @@ export type IRStatement =
   | { kind: 'try'; tryBlock: IRStatement[]; catchClause?: { variable: string; variableType: IRType; body: IRStatement[] }; finallyBlock?: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'throw'; expression: IRExpression; location?: { line: number; column: number } }
   | { kind: 'block'; statements: IRStatement[]; location?: { line: number; column: number } }
-  | { kind: 'functionDecl'; name: string; params: IRParam[]; returnType: IRType; body: IRFunctionBody; async?: boolean; byReference?: boolean; captures?: IRCapture[]; location?: { line: number; column: number } };
+  | { kind: 'functionDecl'; name: string; params: IRParam[]; returnType: IRType; body: IRFunctionBody; async?: boolean; byReference?: boolean; captures?: IRCapture[]; recursive?: boolean; usesOuter?: boolean; location?: { line: number; column: number } };
 

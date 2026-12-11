@@ -24,6 +24,7 @@
 #include "array.hpp"
 #include "map.hpp"
 #include "set.hpp"
+#include "../gs_recursive.hpp"
 #include "number.hpp"
 #include "date.hpp"
 #include "error.hpp"

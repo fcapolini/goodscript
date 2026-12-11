@@ -1,11 +1,11 @@
 # Closure Captures: Plan
 
-**Status**: all four recommendations accepted; steps 1 to 3 done. The collection work (decision 4) is done: see `SHARED-COLLECTIONS-PLAN.md`.
+**Status**: all four recommendations accepted; steps 1 to 4 done. The collection work (decision 4) is done: see `SHARED-COLLECTIONS-PLAN.md`.
 **Written**: December 11, 2026
 
 ## Where we are
 
-A generated closure holds a **copy** of each variable it uses. TypeScript closures share the variable itself. Fourteen small programs were compiled and run, with the same results in GC and ownership mode: 3 worked, 2 printed the wrong value, 9 did not compile. Sharing collections has since fixed programs 4 and 5, step 1 programs 8 and 9, step 2 programs 2, 3, 7 and 11, and step 3 program 10.
+A generated closure holds a **copy** of each variable it uses. TypeScript closures share the variable itself. Fourteen small programs were compiled and run, with the same results in GC and ownership mode: 3 worked, 2 printed the wrong value, 9 did not compile. Sharing collections has since fixed programs 4 and 5, step 1 programs 8 and 9, step 2 programs 2, 3, 7 and 11, step 3 program 10, and step 4 programs 12 and 13.
 
 | # | Program does | Result |
 |---|---|---|
@@ -20,8 +20,8 @@ A generated closure holds a **copy** of each variable it uses. TypeScript closur
 | 9 | uses a module-level `let` in a function | works (was: did not compile) |
 | 10 | returns a counter (`() => ++n`) | works (was: did not compile) |
 | 11 | uses a local in a nested `function` | works (was: did not compile) |
-| 12 | calls itself from an arrow | does not compile |
-| 13 | stores an arrow in a field and calls it | does not compile (a function-typed field cannot be called) |
+| 12 | calls itself from an arrow | works (was: did not compile) |
+| 13 | stores an arrow in a field and calls it | works (was: did not compile) |
 | 14 | captures a `for` loop variable | works (each arrow keeps its own value, as in TypeScript) |
 
 Two related findings shape the plan:
@@ -75,10 +75,12 @@ Each step ends with its programs running in both modes, and can be committed on 
 1. **Done. Module-level variables.** A variable used by a function or arrow is declared at namespace scope, assigned in `main()` in source order, and not captured. Programs 8 and 9.
    A function called before the assignment sees the type's default value, where JavaScript throws. A variable holding a built-in object such as an `Error` or a `Date` cannot be used by a function yet, and says so. Found on the way: the compiler loads the browser's type declarations, so a module variable called `status`, `name` or the like is given the browser's *type* where one is inferred (`const g = () => status` is taken to return a string).
 2. **Done. Local closures capture by reference.** Add the "stays local" analysis, including `this`, and use it for arrows and nested functions. Programs 2, 3, 7 and 11; 4 and 5 must keep working.
-   Also counted as local: a `const` or nested `function` passed to one of those built-in methods, and an arrow called where it is written. A closure used from an escaping one escapes too, as does an `async` one. Until step 4, a recursive nested `function` still captures by reference even when it escapes, which dangles.
+   Also counted as local: a `const` or nested `function` passed to one of those built-in methods, and an arrow called where it is written. A closure used from an escaping one escapes too, as does an `async` one.
 3. **Done. Escaping closures.** Cells for reassigned variables, and `this` as settled in decision 2. A `for` loop variable keeps one value per iteration, so program 14 must not start sharing a cell. Program 10.
    The code keeps using the variable's name: it is a reference to what the cell holds, so only declarations and capture lists differ. Refused for now, with an error, when a closure that may escape uses one of these: a `for` loop variable changed outside the loop's own step, or a reassigned constructor parameter, destructured variable or caught value. Functions returning a function are now declared `std::function`, not `auto`, which failed when one was called before its definition or returned two different closures.
-4. **Recursion and stored closures.** Pass a recursive closure to itself as a parameter, which avoids a cell that owns itself. Make function-typed fields callable. Programs 12 and 13.
+4. **Done. Recursion and stored closures.** Pass a recursive closure to itself as a parameter, which avoids a cell that owns itself. Make function-typed fields callable. Programs 12 and 13.
+   The wrapper is `gs::Recursive`, in `runtime/cpp/gs_recursive.hpp`; it covers `const` arrows and nested functions that call themselves. A function that may be absent (`Fn | null`) is now a plain `std::function`, which can be empty, not an `optional` of one. `?.()` is refused with an error.
+   Still not working: two nested functions that call each other, and passing a function with fewer parameters than its type takes (`items.forEach(() => count++)`), which TypeScript allows.
 5. **Leak rule and documents.** Implement decision 3, including the same mistake through a collection (`fns.push(() => fns.length)` makes `fns` hold itself), and rewrite Rule 1.10 of `DAG-ANALYSIS.md` to say what is captured and how.
 
 ## How to verify

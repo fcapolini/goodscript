@@ -9,7 +9,7 @@ import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, I
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts } from '../ir/builder.js';
 import {
-  findCells, isModuleVariable, isRecursive, loopOf, staysLocal, usesThis, type Closure,
+  findCells, isModuleVariable, loopOf, selfReference, staysLocal, usesThis, type Closure,
 } from './closures.js';
 import { DeclaredOwnership } from './declared-ownership.js';
 
@@ -863,7 +863,10 @@ export class IRLowering {
         name, params, returnType, body, async, undefined,
         outer && staysLocal(node, this.typeChecker)
       );
-      return { ...declaration, captures } as IRStatement;
+      return {
+        ...declaration, captures, usesOuter: outer,
+        recursive: !!selfReference(node, this.typeChecker),
+      } as IRStatement;
     }
 
     // Anything left would otherwise disappear from the program
@@ -949,6 +952,7 @@ export class IRLowering {
       case 'member':
         return {
           kind: 'memberAccess',
+          field: ssaExpr.field,
           object: this.convertExprToExpression(ssaExpr.object),
           member: ssaExpr.member,
           optional: ssaExpr.optional,  // preserve optional chaining flag
@@ -1012,6 +1016,7 @@ export class IRLowering {
           captures: ssaExpr.captures,
           byReference: ssaExpr.byReference,
           capturesThis: ssaExpr.capturesThis,
+          selfName: ssaExpr.selfName,
           returnType: ssaExpr.returnType,
           async: ssaExpr.async,
           type: ssaExpr.type,
@@ -1198,7 +1203,8 @@ export class IRLowering {
       const property = node.name.text;
       const type = this.asDeclared(node.name, this.inferType(node));
       const optional = !!node.questionDotToken;  // true for optional chaining (obj?.field)
-      return expr.fieldAccess(object, property, type, optional);
+      const access = expr.fieldAccess(object, property, type, optional);
+      return this.isField(node) ? { ...access, field: true } as IRExpr : access;
     }
 
     // Array literal
@@ -1400,6 +1406,7 @@ export class IRLowering {
     ]);
 
     const closure = node;
+    const self = selfReference(node, this.typeChecker);
     const visit = (node: ts.Node) => {
       if (ts.isIdentifier(node)) {
         const name = node.getText(sourceFile);
@@ -1421,15 +1428,17 @@ export class IRLowering {
               const nested = ts.isFunctionDeclaration(decl) && !ts.isSourceFile(decl.parent);
               const local = ts.isParameter(decl) || ts.isVariableDeclaration(decl) ||
                 ts.isBindingElement(decl) || nested;
-              if (outside && local && !this.moduleVariableOf(node)) {
+              // A closure reaches itself through a parameter, not a capture
+              if (outside && local && decl !== self && !this.moduleVariableOf(node)) {
                 outer = true;
-                // A function that calls itself may be hoisted out of the
-                // function, so it cannot be named in a capture list
-                if (nested && isRecursive(decl, this.typeChecker)) return;
                 // Get the type and convert to IR type
                 const type = this.typeChecker.getTypeAtLocation(node);
                 const irType = this.convertTsTypeToIRType(type);
-                captures.push({ name, type: irType, ...(this.cells.has(decl) && { cell: true }) });
+                captures.push({
+                  name, type: irType,
+                  ...(this.cells.has(decl) && { cell: true }),
+                  ...(nested && { nestedFunction: true }),
+                });
                 captureSet.add(name);
               }
             }
@@ -1444,6 +1453,8 @@ export class IRLowering {
   }
 
   private lowerArrowFunction(node: ts.ArrowFunction, sourceFile: ts.SourceFile, contextualType?: ts.Type): IRExpr {
+    // What the arrow is assigned to can give its parameters their types
+    contextualType ??= this.typeChecker.getContextualType(node);
     // Extract parameters with type inference
     const params = node.parameters.map((p, paramIndex) => {
       let paramType = this.lowerTypeNode(p.type, sourceFile);
@@ -1487,7 +1498,12 @@ export class IRLowering {
     // Outside any function there is nothing to capture, and C++ forbids `[&]`
     const byReference = outer && staysLocal(node, this.typeChecker);
 
-    const returnType = this.lowerTypeNode(node.type, sourceFile);
+    // C++ cannot work out the type of a closure that calls itself
+    const self = selfReference(node, this.typeChecker);
+    const signature = self && this.typeChecker.getSignatureFromDeclaration(node);
+    const returnType = node.type || !signature
+      ? this.lowerTypeNode(node.type, sourceFile)
+      : this.convertTsTypeToIRType(this.typeChecker.getReturnTypeOfSignature(signature));
 
     // Lower the body, the same way as a function's
     let body: IRFunctionBody;
@@ -1510,13 +1526,15 @@ export class IRLowering {
     const functionType = types.function(paramTypes, returnType);
 
     const lambda = expr.lambda(
-      params, body, captures, functionType, node.type ? returnType : undefined, isAsync,
+      params, body, captures, functionType, node.type || self ? returnType : undefined, isAsync,
       byReference
     );
-    // One that may escape has to say that it needs `this`, and keep it alive
-    return !byReference && usesThis(node)
-      ? { ...lambda, capturesThis: true } as IRExpr
-      : lambda;
+    return {
+      ...lambda,
+      // One that may escape has to say that it needs `this`, and keep it alive
+      ...(!byReference && usesThis(node) && { capturesThis: true }),
+      ...(self && { selfName: self.name!.getText(sourceFile) }),
+    } as IRExpr;
   }
 
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
@@ -1553,6 +1571,13 @@ export class IRLowering {
     return expr.unary(op, operand, type);
   }
 
+  /** Is the member a field of the program's, whatever its type? */
+  private isField(node: ts.PropertyAccessExpression): boolean {
+    return !!this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.some(d =>
+      !d.getSourceFile().isDeclarationFile &&
+      (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isParameter(d)));
+  }
+
   /** Is the method one of TypeScript's own, rather than the program's? */
   private isLibraryCall(node: ts.CallExpression): boolean {
     const declaration = this.typeChecker.getResolvedSignature(node)?.declaration;
@@ -1579,6 +1604,9 @@ export class IRLowering {
   }
 
   private lowerCallExpr(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr {
+    if (node.questionDotToken) {
+      this.unsupported(node, sourceFile, '?.() is not supported yet: test for the function first');
+    }
     // Check if this is a method call (obj.method(args) or obj?.method(args))
     if (ts.isPropertyAccessExpression(node.expression)) {
       const object = this.lowerExpr(node.expression.expression, sourceFile);
@@ -1613,7 +1641,11 @@ export class IRLowering {
       
       // Convert to regular call with fieldAccess callee (preserves optional flag)
       const memberType = this.inferType(node.expression);
-      const callee = expr.fieldAccess(object, name, memberType, optional);
+      // A function held in a field is read like any other field, so one that
+      // may be absent is unwrapped where the checker knows it is there
+      const callee = this.isField(node.expression)
+        ? this.lowerExpr(node.expression, sourceFile)
+        : expr.fieldAccess(object, name, memberType, optional);
       return expr.call(callee, args, type);
     }
     
@@ -1697,6 +1729,9 @@ export class IRLowering {
     // Handle union types (A | B)
     if (ts.isUnionTypeNode(typeNode)) {
       const types_arr = typeNode.types.map(t => this.lowerTypeNode(t, sourceFile));
+      // A function that may be absent needs no optional: it can be empty itself
+      const present = types_arr.filter(t => !isAbsentType(t));
+      if (present.length === 1 && present[0].kind === 'function') return present[0];
       return this.normalizeUnion(types_arr);
     }
 

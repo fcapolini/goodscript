@@ -124,8 +124,9 @@ export class FunctionHoister {
       return { shouldHoist: false };
     }
     
-    // Check if function has closure dependencies
-    const hasClosure = this.hasClosureDependencies(func.body, parentScope, func.params);
+    // Lowering knows what the body uses; the scan here misses callbacks
+    const hasClosure = (func as { usesOuter?: boolean }).usesOuter ||
+      this.hasClosureDependencies(func.body, parentScope, func.params);
     
     if (!hasClosure) {
       // Simple case: no closures, just hoist as-is

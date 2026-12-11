@@ -327,6 +327,119 @@ function pick(up: boolean): () => number {
 }
 console.log(use());
 `, ['2']],
+  // A closure that calls itself is handed itself
+  ['call itself from an arrow (12)', `
+function run(): void {
+  let calls = 0;
+  const fact = (n: number): number => { calls += 1; return n <= 1 ? 1 : n * fact(n - 1); };
+  const walk = (n: number): void => { if (n > 0) { walk(n - 1); } else { calls += 100; } };
+  walk(2);
+  console.log(fact(4));
+  console.log(calls);
+}
+run();
+const half = (n: number): number => n < 2 ? n : half(n / 2);
+console.log(half(8));
+`, ['24', '104', '1']],
+  ['walk a tree with recursive closures and callbacks', `
+class Item { value: number = 1; kids: Item[] = []; }
+function run(): void {
+  const root = new Item();
+  root.kids.push(new Item());
+  let total = 0;
+  const visit = (n: Item): void => { total += n.value; n.kids.forEach(visit); };
+  function walk(n: Item): void { total += n.value; n.kids.forEach(k => walk(k)); }
+  visit(root);
+  walk(root);
+  console.log(total);
+}
+run();
+`, ['4']],
+  ['return closures that call themselves', `
+function factorial(): (n: number) => number {
+  const base = 1;
+  function fact(n: number): number { if (n <= 1) { return base; } return n * fact(n - 1); }
+  return fact;
+}
+function adder(step: number): (n: number) => number {
+  let hits = 0;
+  const sum = (n: number): number => { hits += 1; return n <= 0 ? hits : step + sum(n - 1); };
+  return sum;
+}
+function power(): () => number {
+  const base = 2;
+  function pow(n: number): number { if (n === 0) { return 1; } return base * pow(n - 1); }
+  return () => pow(5);
+}
+class C {
+  step: number = 3;
+  total(): () => number {
+    const sum = (n: number): number => n <= 0 ? 0 : this.step + sum(n - 1);
+    return () => sum(2);
+  }
+}
+function fromC(): () => number { const c = new C(); return c.total(); }
+function run(): void {
+  const f = factorial();
+  const g = adder(10);
+  console.log(f(4));
+  console.log(g(2));
+  console.log(power()());
+  console.log(fromC()());
+}
+run();
+`, ['24', '23', '32', '6']],
+  // A field can hold a function
+  ['call an arrow stored in a field (13)', `
+class H {
+  f: () => number = () => 7;
+  g: (a: number) => number;
+  constructor(g: (a: number) => number) { this.g = g; }
+  both(): number { return this.f() + this.g(1); }
+}
+const h = new H((a) => a + 1);
+console.log(h.f());
+console.log(h.g(2));
+console.log(h.both());
+const f = h.f;
+console.log(f());
+`, ['7', '3', '9', '7']],
+  ['take parameter types from the field an arrow goes into', `
+interface Op { apply: (x: number) => number; }
+class Triple implements Op { apply: (x: number) => number = (x) => x * 3; }
+class Shout { run: (s: string) => string = (s) => s + "!"; }
+class Held { constructor(public f: (x: number) => number) {} }
+function use(o: Op): number { return o.apply(2); }
+const t = new Triple();
+const shout = new Shout();
+const held = new Held((x) => x * 2);
+console.log(use(t));
+console.log(shout.run("a"));
+console.log(held.f(4));
+`, ['6', 'a!', '8']],
+  ['call a function that may be absent', `
+class H {
+  cb: ((n: number) => number) | null = null;
+  note?: (n: number) => void;
+  use(): number { if (this.cb === null) { return 0; } return this.cb(2); }
+  fire(): void { if (this.note) { this.note(5); } }
+}
+function pick(yes: boolean): (() => number) | null { if (yes) { return () => 1; } return null; }
+function run(): void {
+  const h = new H();
+  console.log(h.use());
+  h.fire();
+  h.cb = (n) => n + 1;
+  h.note = (n) => { console.log(n); };
+  console.log(h.use());
+  h.fire();
+  let f = pick(false);
+  console.log(f === null);
+  f = pick(true);
+  if (f !== null) { console.log(f()); }
+}
+run();
+`, ['0', '3', '5', 'true', '1']],
   // Guards: these worked before, or since collections became shared
   ['read a local constant (1)', `
 function run(): void { const x = 1; const f = () => x; console.log(f()); }
@@ -355,12 +468,16 @@ run();
 `, ['0', '1', '2']],
 ];
 
+// A dangling reference to a returned function's locals is only caught with the
+// second flag
+const ASAN = ['-g', '-fsanitize=address', '-fsanitize-address-use-after-return=always'];
+
 describe.skipIf(!hasCompiler())('Closure captures', () => {
   const cpp = new CppHarness();
   afterAll(() => cpp.dispose());
 
   describe.each(['gc', 'ownership'] as const)('%s mode', (mode: Mode) => {
-    const flags = mode === 'ownership' ? ['-g', '-fsanitize=address'] : [];
+    const flags = mode === 'ownership' ? ASAN : [];
 
     it.each(programs)('should %s', (_, source, expected) => {
       const result = cpp.exec(cpp.build(source, mode, c => c, flags));
@@ -387,7 +504,7 @@ console.log("done");
     const announce = (code: string) => code.replace(
       /^(\s*)class (N|P)( : [^{]*)? \{\n\s*public:\n/gm,
       (match, indent, name) => `${match}${indent}  ~${name}() { std::puts("destroyed ${name}"); }\n`);
-    const binary = cpp.build(source, 'ownership', announce, ['-g', '-fsanitize=address']);
+    const binary = cpp.build(source, 'ownership', announce, ASAN);
 
     // The first P goes when it is replaced, the rest when the closures do
     expect(cpp.exec(binary).stdout.trim().split('\n'))
@@ -405,6 +522,8 @@ class C {
   read: number = 0;
   constructor(n: number) { const fns: Array<() => number> = []; fns.push(() => n); n += 1; }
 }`, 'a constructor parameter that is reassigned'],
+    ['an optional call', `
+class H { cb: (() => void) | null = null; fire(): void { this.cb?.(); } }`, '?.() is not supported yet'],
   ])('should refuse %s', (_, source, message) => {
     expect(() => cpp.generate(source, 'gc')).toThrow(message);
   });
