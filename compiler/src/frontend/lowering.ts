@@ -1195,6 +1195,11 @@ export class IRLowering {
       return this.lowerExpr(node.expression, sourceFile);
     }
 
+    // `x!` only informs the type checker: the value is x
+    if (ts.isNonNullExpression(node)) {
+      return this.lowerExpr(node.expression, sourceFile, expectedType);
+    }
+
     // New expression
     if (ts.isNewExpression(node)) {
       const className = node.expression.getText(sourceFile);

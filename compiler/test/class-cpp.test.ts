@@ -264,4 +264,56 @@ class Base { id: number = 1; }
 class Entry extends Base implements Item {}
 `, 'gc')).toThrow(/Entry.*id/);
   });
+
+  describe.each(['gc', 'ownership'] as const)('objects typed T | null (%s)', mode => {
+    const head = `
+class Item { id: number = 7; next: Item | null = null; get(): number { return this.id; } }
+class Holder { item: Item | null = null; }
+function make(): Holder { const h = new Holder(); h.item = new Item(); return h; }
+`;
+
+    it('should read and write members after a null check', () => {
+      expect(run(head + `
+const h = make();
+if (h.item !== null) {
+  h.item.id = 3;
+  console.log(h.item.get());
+  h.item.next = new Item();
+  if (h.item.next !== null) { console.log(h.item.next.id); }
+}
+h.item = null;
+console.log(h.item === null ? 1 : 0);
+`, mode)).toEqual(['3', '7', '1']);
+    });
+
+    it('should read members through a non-null assertion', () => {
+      expect(run(head + `
+const h = make();
+h.item!.id = 5;
+console.log(h.item!.id);
+console.log(h.item!.get());
+`, mode)).toEqual(['5', '5']);
+    });
+
+    it('should pass them through locals, parameters and results', () => {
+      expect(run(head + `
+function find(found: boolean): Item | null { if (found) { return new Item(); } return null; }
+function idOf(item: Item | null): number { if (item === null) { return 0; } return item.id; }
+const copy = make().item;
+if (copy !== null) { console.log(copy.id); }
+console.log(idOf(find(false)));
+console.log(idOf(find(true)));
+`, mode)).toEqual(['7', '0', '7']);
+    });
+
+    it('should start a field with no initializer as null', () => {
+      const { files } = cpp.generate(`
+class Item {}
+class Holder { item: Item | null; }
+interface Slot { item: Item | null; }
+`, mode);
+      const header = [...files].find(([name]) => name.endsWith('.hpp'))![1];
+      expect(header.match(/ item_?\{\};/g)).toHaveLength(2);
+    });
+  });
 });

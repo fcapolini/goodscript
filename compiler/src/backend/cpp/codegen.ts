@@ -400,7 +400,7 @@ export class CppCodegen {
       // A constructor body may assign a readonly field, which rules out const
       const constMod = field.isReadonly && !related && !this.hasStatementBody(cls) ? 'const ' : '';
       // Without a value of its own, a field must still not start as garbage
-      const init = related || field.isOptional ? '{}' : '';
+      const init = related || field.isOptional || this.isNullableReference(field.type) ? '{}' : '';
       this.emit(`${constMod}${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)}_${init};`);
     }
 
@@ -421,7 +421,7 @@ export class CppCodegen {
     // classes, so their fields are named like class fields
     for (const prop of iface.properties) {
       if (inherited.has(prop.name)) continue;
-      const suffix = iface.isNominal ? '_{}' : '';
+      const suffix = iface.isNominal ? '_{}' : this.isNullableReference(prop.type) ? '{}' : '';
       this.emit(`${this.generateCppType(prop.type)} ${this.sanitizeIdentifier(prop.name)}${suffix};`);
     }
 
@@ -2394,11 +2394,11 @@ export class CppCodegen {
   }
 
   /**
-   * T | null for an object T in ownership mode: a smart pointer can be null
-   * itself, so it needs no std::optional around it
+   * T | null for an object T: it is held by a pointer, raw or counted, which can
+   * be null itself and so needs no std::optional around it
    */
   private isNullableReference(type: IRType): boolean {
-    if (this.mode !== 'ownership' || type.kind !== 'union') return false;
+    if (type.kind !== 'union') return false;
     const present = type.types.filter(t => !this.isNullType(t));
     return present.length === 1 && present.length < type.types.length &&
       (present[0].kind === 'class' || present[0].kind === 'interface');
