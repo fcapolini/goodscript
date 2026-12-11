@@ -43,6 +43,13 @@ export class Hierarchy {
     return this.extended.has(cls.name);
   }
 
+  /** Can C++ tell at runtime which type an object of this name is? */
+  isPolymorphic(name: string): boolean {
+    const decl = this.types.get(name);
+    if (!decl) return false;
+    return decl.kind === 'class' ? this.isRelated(decl) : !!decl.isNominal;
+  }
+
   /** Fields a type gets from its bases, so must not declare again */
   inheritedFields(decl: TypeDecl): Set<string> {
     const inherited = new Set<string>();

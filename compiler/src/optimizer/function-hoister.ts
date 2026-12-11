@@ -220,6 +220,8 @@ export class FunctionHoister {
                this.expressionCallsFunction(expr.right, funcName);
       case 'unary':
         return this.expressionCallsFunction(expr.operand, funcName);
+      case 'cast':
+        return this.expressionCallsFunction(expr.value, funcName);
       case 'conditional':
         return this.expressionCallsFunction(expr.condition, funcName) ||
                this.expressionCallsFunction(expr.thenExpr, funcName) ||
@@ -361,6 +363,8 @@ export class FunctionHoister {
                this.expressionReferencesParentScope(expr.right, parentScope, localScope);
       case 'unary':
         return this.expressionReferencesParentScope(expr.operand, parentScope, localScope);
+      case 'cast':
+        return this.expressionReferencesParentScope(expr.value, parentScope, localScope);
       case 'conditional':
         return this.expressionReferencesParentScope(expr.condition, parentScope, localScope) ||
                this.expressionReferencesParentScope(expr.thenExpr, parentScope, localScope) ||

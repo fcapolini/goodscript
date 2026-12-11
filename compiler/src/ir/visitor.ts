@@ -98,6 +98,8 @@ export abstract class IRVisitor<T = void> {
         return this.visitExpr(expr.right);
       case 'unary':
         return this.visitExpr(expr.operand);
+      case 'cast':
+        return this.visitExpr(expr.value);
       case 'conditional':
         this.visitExpr(expr.condition);
         this.visitExpr(expr.whenTrue);

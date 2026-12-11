@@ -280,7 +280,8 @@ export type IRExpr =
   | IRObjectLiteral
   | IRLambda
   | IRMove
-  | IRBorrow;
+  | IRBorrow
+  | IRCast;
 
 export interface IRLiteral {
   kind: 'literal';
@@ -384,6 +385,14 @@ export interface IRLambda {
   type: IRType; // Function type
 }
 
+/** `value as T` where the value has to be converted to a different class */
+export interface IRCast {
+  kind: 'cast';
+  value: IRExpr;
+  type: IRType; // The asserted type
+  source?: SourceLocation;
+}
+
 export interface IRMove {
   kind: 'move';
   source: IRExpr;
@@ -446,6 +455,7 @@ export type IRExpression =
   | { kind: 'newExpression'; className: string; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'conditional'; condition: IRExpression; thenExpr: IRExpression; elseExpr: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'lambda'; params: IRParam[]; body: IRBlock; captures: Array<{ name: string; type: IRType }>; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'cast'; value: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'await'; expression: IRExpression; type: IRType; location?: { line: number; column: number } };
 
 /**

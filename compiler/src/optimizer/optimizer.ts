@@ -193,6 +193,8 @@ export class Optimizer {
         return this.foldBinary(expr);
       case 'unary':
         return this.foldUnary(expr);
+      case 'cast':
+        return { ...expr, value: this.constantFold(expr.value) };
       case 'conditional':
         return this.foldConditional(expr);
       case 'callExpr':

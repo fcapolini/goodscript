@@ -184,6 +184,10 @@ No cycle of owning fields may include a `share<T>` (GS301, GS302). A cycle made 
 
 A violation is an error in ownership mode and a warning in GC mode. Ownership mode does not yet catch every second owner, and does not support storing `this` from a constructor. The full rules and the known gaps are in [DAG-ANALYSIS.md](./DAG-ANALYSIS.md).
 
+### Type Assertions
+
+`x as T`, `<T>x` and `x satisfies T` do not change the value. One difference from TypeScript: in C++, asserting a class or interface to another one in its `extends`/`implements` hierarchy is checked when the program runs. A value that is not a `T` fails with `type assertion failed: the value is not a T` (`null` stays `null`). Assertions do not convert between unrelated types.
+
 ### Structural Typing
 
 GoodScript uses structural typing (duck typing) rather than nominal typing. Two types with identical structure are compatible:

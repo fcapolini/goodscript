@@ -163,6 +163,24 @@ private:
 };
 
 /**
+ * `value as T` for a class hierarchy: null stays null, and a value of another
+ * type is an error rather than a reference to the wrong kind of object
+ */
+template<typename T, typename S>
+shared_ptr<T> assert_type(const std::shared_ptr<S>& value, const char* name) {
+  auto result = std::dynamic_pointer_cast<T>(value);
+  if (value && !result) {
+    throw std::runtime_error(std::string("type assertion failed: the value is not a ") + name);
+  }
+  return result;
+}
+
+template<typename T, typename S>
+shared_ptr<T> assert_type(const weak_ptr<S>& value, const char* name) {
+  return assert_type<T>(value.lock(), name);
+}
+
+/**
  * Helper to create shared_ptr
  */
 template<typename T, typename... Args>

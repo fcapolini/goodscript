@@ -766,6 +766,13 @@ export class IRLowering {
           type: ssaExpr.type,
         };
       
+      case 'cast':
+        return {
+          kind: 'cast',
+          value: this.convertExprToExpression(ssaExpr.value),
+          type: ssaExpr.type,
+        };
+      
       case 'conditional':
         return {
           kind: 'conditional',
@@ -1195,6 +1202,11 @@ export class IRLowering {
       return this.lowerExpr(node.expression, sourceFile);
     }
 
+    if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) ||
+        ts.isSatisfiesExpression(node)) {
+      return this.lowerAssertion(node, sourceFile, expectedType);
+    }
+
     // `x!` only informs the type checker: the value is x
     if (ts.isNonNullExpression(node)) {
       return this.lowerExpr(node.expression, sourceFile, expectedType);
@@ -1247,6 +1259,36 @@ export class IRLowering {
     }
 
     return expr.literal(null, types.void());
+  }
+
+  /**
+   * `x as T`, `<T>x` and `x satisfies T`. The value is x; only an assertion to a
+   * class or interface may need it converted, which the code generator decides.
+   */
+  private lowerAssertion(
+    node: ts.AsExpression | ts.TypeAssertion | ts.SatisfiesExpression,
+    sourceFile: ts.SourceFile,
+    expectedType?: IRType
+  ): IRExpr {
+    const asserted = ts.isConstTypeReference(node.type) ? undefined : node.type;
+    const operand = node.expression;
+    // An empty literal or collection takes its type from the assertion
+    const takesType = ts.isArrayLiteralExpression(operand) ||
+      ts.isObjectLiteralExpression(operand) ||
+      (ts.isNewExpression(operand) && !operand.typeArguments &&
+        ['Array', 'Map', 'Set'].includes(operand.expression.getText(sourceFile)));
+    const value = this.lowerExpr(
+      operand,
+      sourceFile,
+      asserted && takesType ? this.lowerTypeNode(asserted, sourceFile) : expectedType
+    );
+    if (!asserted || ts.isSatisfiesExpression(node)) return value;
+
+    const type = this.inferType(node);
+    const alternatives = type.kind === 'union' ? type.types : [type];
+    return alternatives.some(t => t.kind === 'class' || t.kind === 'interface')
+      ? { kind: 'cast', value, type }
+      : value;
   }
 
   /**

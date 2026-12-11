@@ -135,5 +135,16 @@ inline String typeOf(const T& value) {
   return type_name(value);
 }
 
+// `value as T` for a class hierarchy: null stays null, and a value of another
+// type is an error rather than a pointer to the wrong kind of object
+template<typename T, typename S>
+inline T* assert_type(S* value, const char* name) {
+  T* result = dynamic_cast<T*>(value);
+  if (value && !result) {
+    throw std::runtime_error(std::string("type assertion failed: the value is not a ") + name);
+  }
+  return result;
+}
+
 } // namespace gs
 

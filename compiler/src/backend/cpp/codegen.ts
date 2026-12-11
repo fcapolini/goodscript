@@ -586,6 +586,29 @@ export class CppCodegen {
     });
   }
 
+  /**
+   * A type assertion between two classes of a hierarchy is checked at runtime.
+   * Any other assertion leaves the value as it is.
+   */
+  private generateAssertion(value: string, from: IRType, to: IRType): string {
+    const source = this.objectName(from);
+    const target = this.objectName(to);
+    if (!source || !target || source === target ||
+        !this.hierarchy.isPolymorphic(source) || !this.hierarchy.isPolymorphic(target)) {
+      return value;
+    }
+    const name = this.sanitizeIdentifier(target);
+    return `gs::assert_type<${name}>(${value}, "${target}")`;
+  }
+
+  /** The class or interface of T or T | null */
+  private objectName(type: IRType): string | undefined {
+    const alternatives = type.kind === 'union' ? type.types : [type];
+    const present = alternatives.filter(t => !this.isNullType(t));
+    const only = present.length === 1 ? present[0] : undefined;
+    return only && (only.kind === 'class' || only.kind === 'interface') ? only.name : undefined;
+  }
+
   /** Is this a read of a field that is stored as a std::optional? */
   private isOptionalField(expr: IRExpression): boolean {
     if (expr.kind !== 'memberAccess') return false;
@@ -1843,6 +1866,9 @@ export class CppCodegen {
         }
       }
       
+      case 'cast':
+        return this.generateAssertion(this.generateExpression(expr.value), expr.value.type, expr.type);
+      
       case 'conditional': {
         const cond = this.generateExpression(expr.condition);
         const thenExpr = this.generateExpression(expr.thenExpr);
@@ -2045,6 +2071,8 @@ export class CppCodegen {
           return this.generateTypeof(expr.operand);
         }
         return `${expr.op}${this.generateExpr(expr.operand)}`;
+      case 'cast':
+        return this.generateAssertion(this.generateExpr(expr.value), expr.value.type, expr.type);
       case 'conditional':
         return `(${this.generateExpr(expr.condition)} ? ${this.generateExpr(expr.whenTrue)} : ${this.generateExpr(expr.whenFalse)})`;
       case 'member': {
@@ -2521,6 +2549,9 @@ export class CppCodegen {
       case 'unary':
         this.preScanExpr(expr.operand);
         break;
+      case 'cast':
+        this.preScanExpr(expr.value);
+        break;
       case 'conditional':
         this.preScanExpr(expr.condition);
         this.preScanExpr(expr.whenTrue);
@@ -2667,6 +2698,9 @@ export class CppCodegen {
       case 'unary':
         this.preScanExpression(expr.operand);
         break;
+      case 'cast':
+        this.preScanExpression(expr.value);
+        break;
       case 'conditional':
         this.preScanExpression(expr.condition);
         this.preScanExpression(expr.thenExpr);
@@ -2811,6 +2845,8 @@ export class CppCodegen {
                this.expressionCallsFunction(expr.right, funcName);
       case 'unary':
         return this.expressionCallsFunction(expr.operand, funcName);
+      case 'cast':
+        return this.expressionCallsFunction(expr.value, funcName);
       case 'conditional':
         return this.expressionCallsFunction(expr.condition, funcName) ||
                this.expressionCallsFunction(expr.thenExpr, funcName) ||

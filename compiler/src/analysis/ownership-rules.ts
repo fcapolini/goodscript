@@ -128,7 +128,10 @@ class RuleChecker {
     let target = fn.type ? this.shapeOfType(fn.type, 'own') : source && owned(source);
     if (target && 'elements' in target && isPromise(fn.type)) target = target.elements;
 
-    if (this.isOwnLocal(value, fn)) {
+    let returnedValue = value;
+    while (isTransparent(returnedValue)) returnedValue = returnedValue.expression;
+
+    if (this.isOwnLocal(returnedValue, fn)) {
       // The local goes away here, so what it holds moves to the caller
       this.report(value, source && moved(source), target, 'GS304');
     } else {
@@ -159,8 +162,7 @@ class RuleChecker {
   private flow(value: ts.Expression, target: Shape | undefined, code: string): void {
     if (!target) return;
 
-    if (ts.isParenthesizedExpression(value) || ts.isNonNullExpression(value) ||
-        ts.isAsExpression(value) || ts.isAwaitExpression(value)) {
+    if (isTransparent(value)) {
       this.flow(value.expression, target, code);
     } else if (ts.isConditionalExpression(value)) {
       this.flow(value.whenTrue, target, code);
@@ -207,8 +209,7 @@ class RuleChecker {
   // ---------------------------------------------------------------------------
 
   private shapeOfValue(node: ts.Expression, seen: Set<ts.Node>): Shape | undefined {
-    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) ||
-        ts.isAsExpression(node) || ts.isAwaitExpression(node)) {
+    if (isTransparent(node)) {
       return this.shapeOfValue(node.expression, seen);
     }
     if (node.kind === ts.SyntaxKind.ThisKeyword) return { ref: 'borrow' };
@@ -365,6 +366,15 @@ class RuleChecker {
     const name = type.getSymbol()?.name;
     return !!name && this.classes.has(name);
   }
+}
+
+/** Syntax around a value that leaves it the same reference */
+function isTransparent(node: ts.Expression): node is ts.ParenthesizedExpression |
+    ts.NonNullExpression | ts.AsExpression | ts.TypeAssertion | ts.SatisfiesExpression |
+    ts.AwaitExpression {
+  return ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) ||
+    ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) ||
+    ts.isSatisfiesExpression(node) || ts.isAwaitExpression(node);
 }
 
 /** Why a value may not go to a place, or null if it may */

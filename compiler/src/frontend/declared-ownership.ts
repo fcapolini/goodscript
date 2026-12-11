@@ -26,10 +26,17 @@ export class DeclaredOwnership {
   }
 
   private declaredType(node: ts.Node, seen: Set<ts.Node>): IRType | undefined {
-    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
+    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) ||
+        ts.isSatisfiesExpression(node)) {
       return this.declaredType(node.expression, seen);
     }
-    if (ts.isAsExpression(node)) return this.read(node.type);
+    if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
+      // An assertion that names no ownership keeps what the value has
+      return /\b(own|share|use)</.test(node.type.getText())
+        ? this.read(node.type)
+        : this.declaredType(node.expression, seen) ??
+          (ts.isConstTypeReference(node.type) ? undefined : this.read(node.type));
+    }
     if (ts.isAwaitExpression(node)) {
       const type = this.declaredType(node.expression, seen);
       return type?.kind === 'promise' ? type.resultType : type;

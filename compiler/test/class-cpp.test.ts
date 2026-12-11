@@ -316,4 +316,54 @@ interface Slot { item: Item | null; }
       expect(header.match(/ item_?\{\};/g)).toHaveLength(2);
     });
   });
+
+  describe.each(['gc', 'ownership'] as const)('type assertions (%s)', mode => {
+    const head = `
+interface Named { label(): number; }
+class Base { id: number = 1; }
+class Derived extends Base implements Named { extra: number = 2; label(): number { return 5; } }
+class Other extends Base {}
+class Holder { item: Base = new Derived(); }
+`;
+
+    it('should keep the value of as, <T> and satisfies', () => {
+      expect(run(`
+const a: number = 5;
+console.log(a as number);
+console.log(<number>a);
+console.log(a satisfies number);
+console.log((a as number) / 2);
+console.log("x" as const);
+const xs = [] as number[];
+xs.push(1);
+console.log(xs[0]);
+const m = new Map() as Map<string, number>;
+m.set("a", 2);
+console.log(m.get("a"));
+`, mode)).toEqual(['5', '5', '5', '2.5', 'x', '1', '2']);
+    });
+
+    it('should convert between the classes and interfaces of a hierarchy', () => {
+      expect(run(head + `
+const h = new Holder();
+const d = h.item as Derived;
+console.log(d.extra);
+console.log((h.item as unknown as Named).label());
+const b = d as Base;
+console.log(b.id);
+const n: Named = new Derived();
+console.log((<Derived>n).extra);
+`, mode)).toEqual(['2', '5', '1', '2']);
+    });
+
+    it('should fail when the value is not of the asserted class', () => {
+      const binary = cpp.build(head + `
+const b: Base = new Other();
+console.log((b as Derived).extra);
+`, mode);
+      const result = cpp.exec(binary);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('type assertion failed: the value is not a Derived');
+    });
+  });
 });
