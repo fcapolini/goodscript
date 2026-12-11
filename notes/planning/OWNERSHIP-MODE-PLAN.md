@@ -1,6 +1,6 @@
 # Ownership Mode: Plan to Make It Compile
 
-**Status**: proposed, not started
+**Status**: step 1 done; steps 2-5 not started
 **Written**: December 11, 2026
 
 ## Where we are
@@ -64,8 +64,8 @@ The catch: `const n = new N(); list.push(n);` into `own<N>[]` becomes an error, 
 
 Each step ends with its programs running, and can be committed on its own.
 
-1. **Load the wrapper declarations** in the CLI and in `compile()`'s parser. Small, independent of the decisions above, and fixes GC mode too.
-   *Done when*: 16 of 16 in GC mode, 7 of 16 in ownership mode.
+1. **Done. Load the wrapper declarations** in the CLI and in `compile()`'s parser. They are now in `types/wrappers.d.ts`, which `globals.d.ts` references (`globals.d.ts` also had a syntax error that kept it from loading). Result: 16 of 16 in GC mode, 7 of 16 in ownership mode.
+   `integer` and `integer53` are still not declared to the compiler: lowering recognizes them by name, and declaring them as aliases of `number` turns inferred values into `double`.
 2. **Keep ownership on expression types.** Take it from the declaration of the variable, field, parameter or return type, not from the type checker. Emit declared types for locals instead of `auto`.
    *Done when*: the IR for `h.n` says `share` or `use` when the field does.
 3. **Generate for the chosen runtime form** (assuming A): `make_shared` for `new`; `weak_ptr` for `use`, with a checked `lock()` on access and a clear runtime error if the target is gone; `enable_shared_from_this` so `this` can be stored; the same through arrays, maps and nullable fields.

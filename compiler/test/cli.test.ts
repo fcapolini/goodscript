@@ -447,6 +447,35 @@ class Node {
     expect(result.success).toBe(true);
   });
 
+  it('should know own<T>, share<T> and use<T> without a declaration', async () => {
+    const source = `
+class N { id: number = 1; }
+class H { n: share<N> = new N(); }
+function read(h: H): number { return h.n.id; }
+`;
+    await compileSource(source, cpp);
+
+    const output = nodeFs.readFileSync(nodePath.join(dir, 'out', 'node.cpp'), 'utf-8');
+    expect(output).toContain('h->n_->id_');
+  });
+
+  it('should type the elements of an array of own<T>', async () => {
+    await compileSource(
+      'class N { id: number = 1; }\nfunction first(xs: own<N>[]): number { return xs[0].id; }\n',
+      cpp
+    );
+
+    const output = nodeFs.readFileSync(nodePath.join(dir, 'out', 'node.cpp'), 'utf-8');
+    expect(output).toContain('->id_');
+  });
+
+  it('should keep integer types on inferred values', async () => {
+    await compileSource('class C { n: integer53 = 4; }\nconst c = new C();\nconst w = c.n;\n', cpp);
+
+    const output = nodeFs.readFileSync(nodePath.join(dir, 'out', 'node.cpp'), 'utf-8');
+    expect(output).toContain('int64_t w');
+  });
+
   it('should reject self-referencing share<T> in ownership mode', async () => {
     const result = await compileSource(selfReference, [...cpp, '--gsMemory', 'ownership']);
 

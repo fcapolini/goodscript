@@ -1,3 +1,5 @@
+/// <reference path="./wrappers.d.ts" />
+
 /**
  * GoodScript Global Type Definitions
  * 
@@ -7,7 +9,7 @@
  * ```json
  * {
  *   "include": [
- *     "src/**/*",
+ *     "src",
  *     "node_modules/goodscript/types/globals.d.ts"
  *   ]
  * }
@@ -26,24 +28,6 @@
  */
 
 declare global {
-  /**
-   * Unique ownership type - exclusive access
-   * @see {import('./index.js').own}
-   */
-  type own<T> = T;
-
-  /**
-   * Shared ownership type - reference counted
-   * @see {import('./index.js').share}
-   */
-  type share<T> = T;
-
-  /**
-   * Borrowed reference type - non-owning pointer
-   * @see {import('./index.js').use}
-   */
-  type use<T> = T;
-
   /**
    * 32-bit signed integer type
    * @see {import('./index.js').integer}

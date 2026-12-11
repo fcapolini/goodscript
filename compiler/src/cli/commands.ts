@@ -10,6 +10,7 @@ import ts from 'typescript';
 import { CliOptions } from './options.js';
 import { Validator } from '../frontend/validator.js';
 import { IRLowering } from '../frontend/lowering.js';
+import { OWNERSHIP_TYPES } from '../frontend/parser.js';
 import { analyzeProgramOwnership } from '../analysis/ownership-program.js';
 import { CppCodegen } from '../backend/cpp/codegen.js';
 import { ZigCompiler } from '../backend/cpp/zig-compiler.js';
@@ -311,7 +312,7 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
     skipLibCheck: true, // Skip type checking of declaration files
   };
   
-  return ts.createProgram(files, compilerOptions);
+  return ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions);
 }
 
 /**

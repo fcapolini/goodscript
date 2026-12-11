@@ -5,6 +5,16 @@
  */
 
 import ts from 'typescript';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Declares own<T>, share<T> and use<T>. Every program must include it, or
+ * annotated values type-check as unknown.
+ *
+ * integer and integer53 are deliberately left out: lowering recognizes them by
+ * name, and declaring them as aliases of number would erase them.
+ */
+export const OWNERSHIP_TYPES = fileURLToPath(new URL('../../types/wrappers.d.ts', import.meta.url));
 
 export class Parser {
   parse(fileName: string, content: string): ts.SourceFile {
@@ -22,6 +32,7 @@ export class Parser {
     for (const [fileName, content] of files) {
       sourceFiles.set(fileName, this.parse(fileName, content));
     }
+    sourceFiles.set(OWNERSHIP_TYPES, this.parse(OWNERSHIP_TYPES, ts.sys.readFile(OWNERSHIP_TYPES)!));
 
     const host: ts.CompilerHost = {
       getSourceFile: (fileName) => sourceFiles.get(fileName),
@@ -37,7 +48,7 @@ export class Parser {
     };
 
     return ts.createProgram(
-      Array.from(files.keys()),
+      Array.from(sourceFiles.keys()),
       {
         target: ts.ScriptTarget.ES2022,
         module: ts.ModuleKind.ES2022,

@@ -174,6 +174,16 @@ console.log(describe_(e));
 `)).toEqual(['2', 'entry']);
   });
 
+  it.each([
+    ['an own<T> field', 'class H { n: own<N> = new N(); } const h = new H(); console.log(h.n.id);'],
+    ['a share<T> field', 'class H { n: share<N> = new N(); } const h = new H(); console.log(h.n.id);'],
+    ['a returned own<T>', 'function make(): own<N> { return new N(); } const a = make(); console.log(a.id);'],
+    ['a use<T> parameter',
+      'function f(n: use<N>): number { return n.id; } const a: share<N> = new N(); console.log(f(a));'],
+  ])('should access members through %s', (_, source) => {
+    expect(run(`class N { id: number = 1; }\n${source}`)).toEqual(['1']);
+  });
+
   it('should inherit fields and their initial values', () => {
     expect(run(`
 class Item { id: number = 7; }
