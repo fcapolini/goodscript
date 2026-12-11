@@ -19,7 +19,7 @@ interface OwnershipEdge {
   fieldName: string;
   targetClass: string;
   shared: boolean;  // true if the reference goes through share<T>
-  subtype?: boolean;  // not a field: the target is a subtype of the source
+  subtype?: 'extends' | 'matches';  // not a field: the source may hold the target
 }
 
 /** Strongly Connected Component (cycle) */
@@ -130,7 +130,8 @@ export class OwnershipAnalyzer {
 
   /**
    * Inheritance (Rule 1.11): a subtype has its supertypes' fields, and a
-   * reference to a supertype may hold the subtype.
+   * reference to a supertype may hold the subtype. A reference may also hold
+   * any structurally compatible type (Rule 1.12), which inherits nothing.
    */
   private linkSupertypes(modules: IRModule[]): void {
     const parents = new Map<string, string[]>();
@@ -170,8 +171,24 @@ export class OwnershipAnalyzer {
           fieldName: '',
           targetClass: child,
           shared: false,
-          subtype: true,
+          subtype: 'extends',
         });
+      }
+    }
+
+    for (const module of modules) {
+      for (const decl of module.declarations) {
+        if (decl.kind !== 'class' && decl.kind !== 'interface') continue;
+        const node = this.graph.get(decl.name)!;
+        for (const match of decl.matchedBy ?? []) {
+          if (node.fields.has(`:${match}`)) continue;  // already a declared subtype
+          node.fields.set(`:${match}`, {
+            fieldName: '',
+            targetClass: match,
+            shared: false,
+            subtype: 'matches',
+          });
+        }
       }
     }
   }
@@ -372,7 +389,7 @@ export class OwnershipAnalyzer {
         // Multi-node cycle
         const cycle = this.findCycleEdges(scc.nodes);
         const cycleDescription = cycle
-          .map((e) => (e.subtype ? `${e.to} extends ${e.from}` : `${e.from}.${e.fieldName}`))
+          .map((e) => (e.subtype ? `${e.to} ${e.subtype} ${e.from}` : `${e.from}.${e.fieldName}`))
           .join(' → ');
 
         const diagnostic: OwnershipDiagnostic = {
@@ -397,9 +414,9 @@ export class OwnershipAnalyzer {
     fieldName: string;
     to: string;
     shared: boolean;
-    subtype?: boolean;
+    subtype?: OwnershipEdge['subtype'];
   }> {
-    const edges: Array<{ from: string; fieldName: string; to: string; shared: boolean; subtype?: boolean }> = [];
+    const edges: Array<{ from: string; fieldName: string; to: string; shared: boolean; subtype?: OwnershipEdge['subtype'] }> = [];
     const nodeSet = new Set(nodes);
 
     for (const nodeName of nodes) {

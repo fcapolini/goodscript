@@ -44,6 +44,8 @@ class OwnershipModelBuilder {
   private expandingAliases = new Set<ts.TypeAliasDeclaration>();
   private unsupported = new Map<ts.Node, OwnershipDiagnostic>();
   private depth = 0;
+  private shapes = new Map<string, ts.Type>();  // TypeScript's view of each node
+  private literals = new Map<ts.TypeLiteralNode, ts.Type>();
 
   constructor(private program: ts.Program) {
     this.checker = program.getTypeChecker();
@@ -68,8 +70,21 @@ class OwnershipModelBuilder {
       this.names.set(decl, count === 1 ? name : `${name}#${count}`);
     }
 
+    // Record every shape first: inline object types are matched as they are read
+    for (const decl of found) {
+      const symbol = decl.name && this.checker.getSymbolAtLocation(decl.name);
+      if (symbol && !decl.typeParameters) {
+        this.shapes.set(this.names.get(decl)!, this.checker.getDeclaredTypeOfSymbol(symbol));
+      }
+    }
     for (const decl of found) {
       this.addDeclaration(decl, this.names.get(decl)!, new Map());
+    }
+
+    // Typing is structural: a reference may hold anything compatible with it
+    for (const decl of this.declarations) {
+      const shape = this.shapes.get(decl.name);
+      if (shape) decl.matchedBy = this.matching(shape).filter(name => name !== decl.name);
     }
 
     return {
@@ -195,7 +210,10 @@ class OwnershipModelBuilder {
           fields.push({ name: '[index]', type: this.read(member.type, scope) });
         }
       }
-      return types.struct(fields);
+      // A class or interface of the same shape can be held here too
+      const matches = this.matching(this.literalType(node))
+        .map(name => types.class(name, Ownership.Own));
+      return { kind: 'union', types: [types.struct(fields), ...matches] };
     }
     if (ts.isTypeOperatorNode(node)) {
       return node.operator === ts.SyntaxKind.ReadonlyKeyword ? this.read(node.type, scope) : NOTHING;
@@ -320,20 +338,42 @@ class OwnershipModelBuilder {
 
     const bound = this.bind(decl.typeParameters, args, scope);
     const values = [...bound.values()];
-    if (values.every(v => v === NOTHING)) return base;
+    // Without arguments, or only passing parameters along, there is nothing to expand
+    const passedAlong = args?.every(a => scope.get(a.getText()) === NOTHING) ?? true;
+    if (passedAlong && values.every(v => v === NOTHING)) return base;
 
-    const name = `${base}<${values.map(describe).join(', ')}>`;
+    const labels = values.map((v, i) => (v === NOTHING ? args?.[i]?.getText() ?? '_' : describe(v)));
+    const name = `${base}<${labels.join(', ')}>`;
     if (!this.instantiated.has(name)) {
       if (this.depth >= MAX_GENERIC_DEPTH) {
         this.reject(node, `the ever-expanding generic '${base}'`);
         return base;
       }
       this.instantiated.add(name);
+      this.shapes.set(name, ts.isTypeNode(node)
+        ? this.checker.getTypeFromTypeNode(node)
+        : this.checker.getTypeAtLocation(node));
       this.depth++;
       this.addDeclaration(decl, name, bound);
       this.depth--;
     }
     return name;
+  }
+
+  /** The declarations that TypeScript would let stand in for a type */
+  private matching(target: ts.Type): string[] {
+    return [...this.shapes]
+      .filter(([, shape]) => this.checker.isTypeAssignableTo(shape, target))
+      .map(([name]) => name);
+  }
+
+  private literalType(node: ts.TypeLiteralNode): ts.Type {
+    let type = this.literals.get(node);
+    if (!type) {
+      type = this.checker.getTypeFromTypeNode(node);
+      this.literals.set(node, type);
+    }
+    return type;
   }
 
   private symbolOf(node: ts.Node): ts.Symbol | undefined {

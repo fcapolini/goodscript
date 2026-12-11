@@ -33,9 +33,9 @@ describe('Ownership analysis of source programs', () => {
       ['a recursive tree of own<T> subclasses',
         'class Node {} class Branch extends Node { children: own<Node>[] = []; }'],
       ['a subclass inheriting an acyclic share<T>',
-        'class Config {} class B { config?: share<Config>; } class D extends B {}'],
+        'class Config { name = ""; } class B { config?: share<Config>; } class D extends B {}'],
       ['a use<T> back-reference in a subclass',
-        'class A { x?: share<B>; } class B {} class D extends B { back?: use<A>; }'],
+        'class A { x?: share<B>; } class B { id = 1; } class D extends B { back?: use<A>; }'],
     ])('should accept %s', (_, source) => {
       expect(codes(source)).toEqual([]);
     });
@@ -50,10 +50,57 @@ describe('Ownership analysis of source programs', () => {
     });
   });
 
+  describe('Structural typing', () => {
+    it.each([
+      ['a class matching an interface',
+        'interface I { id: number; } class A { x?: share<I>; } class C { id = 1; back?: share<A>; }'],
+      ['a class matching another class',
+        'class B { id = 1; } class A { x?: share<B>; } class C { id = 2; back?: share<A>; }'],
+      ['an interface matching another interface',
+        'interface I { id: number; } class A { x?: share<I>; } interface J { id: number; back?: share<A>; }'],
+      ['a class matching an inline object type',
+        'class A { x?: share<{ id: number }>; } class C { id = 1; back?: share<A>; }'],
+      ['a class matching a generic interface',
+        'interface I<T> { value: T; } class A { x?: share<I<string>>; } class C { value = "c"; back?: share<A>; }'],
+    ])('should detect a cycle through %s', (_, source) => {
+      expect(codes(source)).toEqual(['GS302']);
+    });
+
+    it.each([
+      ['a class missing a member',
+        'interface I { id: number; } class A { x?: share<I>; } class C { back?: share<A>; name = ""; }'],
+      ['a class whose member has another type',
+        'interface I { id: number; } class A { x?: share<I>; } class C { id = ""; back?: share<A>; }'],
+      ['a class with nothing in common with an all-optional interface',
+        'interface I { id?: number; } class A { x?: share<I>; } class C { back?: share<A>; }'],
+      ['a class with private members, which only its subclasses match',
+        'class B { private id = 1; } class A { x?: share<B>; } class C { private id = 1; back?: share<A>; }'],
+      ['a matching class held through use<T>',
+        'interface I { id: number; } class A { x?: use<I>; } class C { id = 1; back?: share<A>; }'],
+      ['matching types linked only by own<T>',
+        'interface I { id: number; } class C { id = 1; next?: own<I>; }'],
+    ])('should accept %s', (_, source) => {
+      expect(codes(source)).toEqual([]);
+    });
+
+    it('should name the match in the message', () => {
+      const result = analyze(
+        'interface I { id: number; } class A { x?: share<I>; } class C { id = 1; back?: share<A>; }'
+      );
+
+      expect(result.errors[0].message).toContain('C matches I');
+    });
+
+    it('should treat an empty interface as matching every class', () => {
+      expect(codes('interface I {} class A { x?: share<I>; } class C { back?: share<A>; }'))
+        .toEqual(['GS302']);
+    });
+  });
+
   describe('Field shapes', () => {
     it.each([
       ['an inline object type', 'class N { x?: { n: share<N> }; }'],
-      ['an intersection', 'interface I {} class N { x?: I & share<N>; }'],
+      ['an intersection', 'interface I { id: number; } class N { x?: I & share<N>; }'],
       ['a Set', 'class N { x?: Set<share<N>>; }'],
       ['a tuple', 'class N { x?: [string, share<N>]; }'],
       ['a readonly array', 'class N { x?: readonly share<N>[]; }'],

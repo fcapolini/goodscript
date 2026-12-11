@@ -200,11 +200,23 @@ class D extends B { back: share<A>; }     // Edge: D → A, and B → D (CYCLE)
 
 A link from supertype to subtype is not a `share<T>` edge: a tree of `own<Node>` subclasses is still accepted.
 
-#### Rule 1.12: Types That Cannot Be Analyzed
+#### Rule 1.12: Structural Compatibility
+
+Typing is structural, so a reference to a class, interface or inline object type may hold any class or interface that TypeScript considers assignable to it, whether or not it declares `extends` or `implements`. The graph links each type to every type compatible with it. As in Rule 1.11, the link is not a `share<T>` edge, and no fields are inherited.
+
+```typescript
+interface Item { id: number; }
+class List { head: share<Item>; }                    // Edge: List → Item
+class Entry { id: number; owner: share<List>; }      // Edge: Entry → List, and Item → Entry (CYCLE)
+```
+
+This is deliberately conservative: the match counts even if the program never assigns an `Entry` to an `Item`. A type with few members is matched by many others, and an empty one by every type. To narrow a match, give the type a more specific member, make a class nominal with a `private` member, or hold the reference as `use<T>`.
+
+#### Rule 1.13: Types That Cannot Be Analyzed
 
 The check never skips a field it does not understand. Conditional, mapped and indexed access types, recursive aliases, endlessly expanding generics, unresolved names, unfamiliar library generics, and unannotated fields whose type is not evident from the initializer are reported as **GS306** (an error in ownership mode, a warning in GC mode).
 
-**Not covered**: a class that matches an interface only by structure (without `implements`), a generic subclass reached through a generic base reference, class expressions, `any` fields, and variables captured by stored closures.
+**Not covered**: uninstantiated generic classes as structural matches, a generic subclass reached through a generic base reference, class expressions, `any`, `unknown` and `object` fields, and variables captured by stored closures.
 
 ---
 
@@ -233,7 +245,7 @@ A type $T$ must not transitively own an instance of type $T$ through a chain of 
 - **GS301**: Direct self-reference cycle detected (`A → A`)
 - **GS302**: Mutual cycle detected (`A → B → A`)
 - **GS303**: Transitive cycle detected (`A → B → C → ... → A`)
-- **GS306**: A field type cannot be analyzed (Rule 1.12)
+- **GS306**: A field type cannot be analyzed (Rule 1.13)
 
 ---
 
