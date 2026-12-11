@@ -2,7 +2,11 @@
  * CLI Tests
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as nodeFs from 'fs';
+import * as nodeOs from 'os';
+import * as nodePath from 'path';
+import { compileCommand } from '../src/cli/commands.js';
 import { parseArguments, validateOptions, applyDefaults, loadTsConfig, mergeOptions } from '../src/cli/options.js';
 
 describe('CLI Options Parser', () => {
@@ -397,4 +401,85 @@ describe('tsconfig.json Integration', () => {
   });
 });
 
+describe('Ownership analysis in compile command', () => {
+  const selfReference = `
+class Node {
+  next?: share<Node>;
+}
+`;
+  let dir: string;
 
+  beforeEach(() => {
+    dir = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gsc-ownership-'));
+  });
+
+  afterEach(() => {
+    nodeFs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function compileSource(source: string, flags: string[]) {
+    const file = nodePath.join(dir, 'node-gs.ts');
+    nodeFs.writeFileSync(file, source);
+    const { options } = parseArguments([...flags, '--outDir', nodePath.join(dir, 'out'), file]);
+    return compileCommand(applyDefaults(options));
+  }
+
+  const cpp = ['--gsTarget', 'cpp', '--gsCodegen'];
+
+  it('should reject self-referencing share<T> in ownership mode', async () => {
+    const result = await compileSource(selfReference, [...cpp, '--gsMemory', 'ownership']);
+
+    expect(result.success).toBe(false);
+    expect(result.errors).toEqual([expect.stringContaining('GS301')]);
+    expect(nodeFs.existsSync(nodePath.join(dir, 'out'))).toBe(false);
+  });
+
+  it('should only warn about self-referencing share<T> in GC mode', async () => {
+    const result = await compileSource(selfReference, cpp);
+
+    expect(result.success).toBe(true);
+    expect(result.warnings).toEqual([expect.stringContaining('GS301')]);
+  });
+
+  it('should reject self-referencing share<T> with --gsValidateOnly', async () => {
+    const result = await compileSource(selfReference, ['--gsMemory', 'ownership', '--gsValidateOnly']);
+
+    expect(result.success).toBe(false);
+    expect(result.errors).toEqual([expect.stringContaining('GS301')]);
+  });
+
+  it.each([
+    ['a type alias', `type Ref = share<Node>; class Node { next?: Ref; }`],
+    ['a chain of aliases', `type A = share<Node>; type B = A; class Node { next?: B; }`],
+    ['a generic alias', `type Ref<T> = share<T>; class Node { next?: Ref<Node>; }`],
+    ['an alias inside share<T>', `type Alias = Node; class Node { next?: share<Alias>; }`],
+    ['an alias of an array', `type Kids = share<Node>[]; class Node { kids: Kids = []; }`],
+  ])('should see through %s', async (_name, source) => {
+    const result = await compileSource(source, [...cpp, '--gsMemory', 'ownership']);
+
+    expect(result.errors).toEqual([expect.stringContaining('GS301')]);
+  });
+
+  it('should see through an imported type alias', async () => {
+    nodeFs.writeFileSync(
+      nodePath.join(dir, 'ref-gs.ts'),
+      `import { Node } from './node-gs'; export type Ref = share<Node>;`
+    );
+    const result = await compileSource(
+      `import { Ref } from './ref-gs'; export class Node { next?: Ref; }`,
+      [...cpp, '--gsMemory', 'ownership']
+    );
+
+    expect(result.errors).toEqual([expect.stringContaining('GS301')]);
+  });
+
+  it('should accept use<T> links in ownership mode', async () => {
+    const result = await compileSource(
+      selfReference.replace('share<Node>', 'use<Node>'),
+      [...cpp, '--gsMemory', 'ownership']
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
+  });
+});

@@ -13,6 +13,8 @@ export class IRLowering {
   private builder = new IRBuilder();
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
+  private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
+  private aliasTypeArguments = new Map<string, IRType>();
   private currentFunctionIsAsync = false;
 
   lower(program: ts.Program): IRProgram {
@@ -1390,6 +1392,10 @@ export class IRLowering {
       if (name === 'boolean') return types.boolean();
       if (name === 'void') return types.void();
 
+      // Type parameter of a generic alias being expanded
+      const typeArgument = this.aliasTypeArguments.get(name);
+      if (typeArgument) return typeArgument;
+
       // Ownership wrappers
       if (name === 'own' || name === 'share' || name === 'use') {
         const ownership = name === 'own' ? Ownership.Own :
@@ -1423,7 +1429,7 @@ export class IRLowering {
         return types.map(key, value, Ownership.Value);
       }
 
-      return types.class(name, Ownership.Own);
+      return this.expandTypeAlias(typeNode, sourceFile) ?? types.class(name, Ownership.Own);
     }
 
     if (ts.isArrayTypeNode(typeNode)) {
@@ -1439,6 +1445,42 @@ export class IRLowering {
     }
 
     return types.void();
+  }
+
+  /**
+   * Type aliases are transparent: lower a reference to one as the type it names,
+   * so that ownership wrappers behind an alias are not lost.
+   * Returns null if the reference is not an alias that can be expanded.
+   */
+  private expandTypeAlias(typeNode: ts.TypeReferenceNode, sourceFile: ts.SourceFile): IRType | null {
+    let symbol = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+      symbol = this.typeChecker!.getAliasedSymbol(symbol); // follow imports
+    }
+
+    const decl = symbol?.declarations?.find(ts.isTypeAliasDeclaration);
+    if (!decl || decl.getSourceFile().isDeclarationFile || this.expandingAliases.has(decl)) {
+      return null;
+    }
+
+    // Lower the arguments in the caller's scope before entering the alias
+    const args = (decl.typeParameters ?? []).map((param, i) => {
+      const arg = typeNode.typeArguments?.[i];
+      return [
+        param.name.text,
+        arg ? this.lowerTypeNode(arg, sourceFile) : this.lowerTypeNode(param.default, decl.getSourceFile()),
+      ] as const;
+    });
+
+    const outerArguments = this.aliasTypeArguments;
+    this.aliasTypeArguments = new Map(args);
+    this.expandingAliases.add(decl);
+    const expanded = this.lowerTypeNode(decl.type, decl.getSourceFile());
+    this.expandingAliases.delete(decl);
+    this.aliasTypeArguments = outerArguments;
+
+    // 'void' means the aliased type has no lowering yet: keep the alias name
+    return expanded.kind === 'primitive' && expanded.type === PrimitiveType.Void ? null : expanded;
   }
 
   /**
