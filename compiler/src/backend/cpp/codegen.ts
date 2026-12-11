@@ -69,6 +69,9 @@ export class CppCodegen {
   private currentFunctionReturnType: IRType | null = null;  // Track current function return type for nullopt returns
   private hierarchy = new Hierarchy([]);
   private currentBaseClass: string | undefined;  // What 'super' refers to
+  private currentClass: IRClassDecl | undefined;
+  private inConstructor = false;
+  private sharedThisRoots = new Set<string>();  // Classes deriving enable_shared_from_this
 
   constructor(mode: MemoryMode = 'gc') {
     this.mode = mode;
@@ -116,6 +119,14 @@ export class CppCodegen {
     this.mode = mode;
     this.sourceMap = sourceMap;
     this.hierarchy = new Hierarchy(program.modules);
+    // The topmost class of a hierarchy that shares 'this' enables it for all
+    this.sharedThisRoots = new Set(
+      program.modules.flatMap(m => m.declarations)
+        .filter((d): d is IRClassDecl => d.kind === 'class')
+        .filter(d => this.mode === 'ownership' &&
+          this.usesThisAsValue([d.methods, constructorOf(d), d.fields]))
+        .map(d => this.hierarchy.rootClass(d).name)
+    );
     const files = new Map<string, string>();
 
     for (const module of program.modules) {
@@ -343,6 +354,9 @@ export class CppCodegen {
       // Interfaces are virtual bases: a class may reach one by several paths
       `${base === cls.extends ? 'public' : 'public virtual'} ${this.sanitizeIdentifier(base)}`
     );
+    if (this.sharedThisRoots.has(cls.name)) {
+      bases.push(`public std::enable_shared_from_this<${this.sanitizeIdentifier(cls.name)}>`);
+    }
     const inheritance = bases.length > 0 ? ` : ${bases.join(', ')}` : '';
     const related = this.hierarchy.isRelated(cls);
     const inherited = this.hierarchy.inheritedFields(cls);
@@ -548,6 +562,30 @@ export class CppCodegen {
     this.currentFunctionReturnType = previousReturnType;
   }
 
+  private generateSharedThis(): string {
+    const cls = this.currentClass;
+    if (!cls) return 'this';
+    if (this.inConstructor) {
+      throw new Error(
+        `Cannot compile '${cls.name}' in ownership mode: 'this' is stored or passed on in its constructor, before the object can be shared.`
+      );
+    }
+    const name = this.sanitizeIdentifier(cls.name);
+    return `std::static_pointer_cast<${name}>(this->shared_from_this())`;
+  }
+
+  /** Does a class, outside member access, use 'this' as a value? */
+  private usesThisAsValue(node: unknown): boolean {
+    if (Array.isArray(node)) return node.some(n => this.usesThisAsValue(n));
+    if (!node || typeof node !== 'object') return false;
+    const n = node as Record<string, any>;
+    if ((n.kind === 'identifier' || n.kind === 'variable') && n.name === 'this') return true;
+    return Object.entries(n).some(([key, child]) => {
+      const isThisObject = key === 'object' && n.kind === 'memberAccess' && child?.name === 'this';
+      return key !== 'type' && !isThisObject && this.usesThisAsValue(child);
+    });
+  }
+
   /** Is this a read of a field that is stored as a std::optional? */
   private isOptionalField(expr: IRExpression): boolean {
     if (expr.kind !== 'memberAccess') return false;
@@ -619,7 +657,9 @@ export class CppCodegen {
       }
     }
     if (ctor) {
+      this.inConstructor = true;
       this.generateFunctionBody(ctor.body);
+      this.inConstructor = false;
     }
     this.indent--;
     this.emit('}');
@@ -628,6 +668,8 @@ export class CppCodegen {
 
   private generateSourceClass(cls: IRClassDecl): void {
     this.currentBaseClass = cls.extends;
+    this.currentClass = cls;
+    this.inConstructor = false;
 
     // Constructors built as SSA blocks (hand-written IR) outside a hierarchy
     // keep the older form below
@@ -817,7 +859,8 @@ export class CppCodegen {
           (stmt.variableType.ownership === Ownership.Share ||
            stmt.variableType.ownership === Ownership.Use);
 
-        if (needsExplicitType || isOptionalType || isSharedOrBorrowed) {
+        if (needsExplicitType || isOptionalType || isSharedOrBorrowed ||
+            this.isNullableReference(stmt.variableType)) {
           const cppType = this.generateCppType(stmt.variableType);
           this.emit(`${constQualifier}${cppType} ${this.sanitizeIdentifier(stmt.name)} = ${initValue};`);
         } else {
@@ -1356,7 +1399,10 @@ export class CppCodegen {
       
       case 'identifier':
         // The C++ 'this' keyword, not a variable that needs renaming
-        return expr.name === 'this' ? 'this' : this.sanitizeIdentifier(expr.name);
+        if (expr.name !== 'this') return this.sanitizeIdentifier(expr.name);
+        // 'this' used as a value (member access handles its own case): in
+        // ownership mode it has to be a counted reference
+        return this.mode === 'ownership' ? this.generateSharedThis() : 'this';
       
       case 'binary': {
         // Assigning null empties a field stored as std::optional
@@ -1616,7 +1662,8 @@ export class CppCodegen {
       }
       
       case 'memberAccess': {
-        const obj = this.generateExpression(expr.object);
+        const isThis = expr.object.kind === 'identifier' && expr.object.name === 'this';
+        const obj = isThis ? 'this' : this.generateExpression(expr.object);
         // Only sanitize actual C++ keywords (like delete), not stdlib names (like set)
         // Method names don't conflict with stdlib types
         const member = CPP_KEYWORDS.has(expr.member) ? `${expr.member}_` : expr.member;
@@ -1792,8 +1839,7 @@ export class CppCodegen {
         if (this.mode === 'gc') {
           return `new ${className}(${args})`;
         } else {
-          // In ownership mode, use std::make_unique
-          return `std::make_unique<${className}>(${args})`;
+          return `gs::make_shared<${className}>(${args})`;
         }
       }
       
@@ -2165,8 +2211,7 @@ export class CppCodegen {
       }
       return `new ${className}(${argsList})`;
     } else {
-      // Ownership mode: use std::make_unique
-      return `std::make_unique<${className}>(${argsList})`;
+      return `gs::make_shared<${className}>(${argsList})`;
     }
   }
 
@@ -2281,6 +2326,10 @@ export class CppCodegen {
         const nonNullTypes = type.types.filter(t => !this.isNullType(t));
         const hasNull = nonNullTypes.length < type.types.length;
         
+        if (this.isNullableReference(type)) {
+          return this.generateCppType(nonNullTypes[0]);
+        }
+
         if (hasNull && nonNullTypes.length === 1) {
           // T | null pattern → std::optional<T>
           return `std::optional<${this.generateCppType(nonNullTypes[0])}>`;
@@ -2338,10 +2387,21 @@ export class CppCodegen {
    * Check if a union type contains null (T | null pattern)
    */
   private isUnionWithNull(type: IRType): boolean {
-    if (type.kind !== 'union') {
+    if (type.kind !== 'union' || this.isNullableReference(type)) {
       return false;
     }
     return type.types.some(t => this.isNullType(t));
+  }
+
+  /**
+   * T | null for an object T in ownership mode: a smart pointer can be null
+   * itself, so it needs no std::optional around it
+   */
+  private isNullableReference(type: IRType): boolean {
+    if (this.mode !== 'ownership' || type.kind !== 'union') return false;
+    const present = type.types.filter(t => !this.isNullType(t));
+    return present.length === 1 && present.length < type.types.length &&
+      (present[0].kind === 'class' || present[0].kind === 'interface');
   }
 
   private generatePointerType(typeName: string, ownership?: Ownership): string {
@@ -2351,8 +2411,9 @@ export class CppCodegen {
     } else {
       // Ownership mode: use smart pointers
       switch (ownership) {
+        // own<T> is unique by the language's rules, not by its C++ type: it has
+        // to be a shared_ptr so that use<T> can tell whether it still exists
         case Ownership.Own:
-          return `std::unique_ptr<${typeName}>`;
         case Ownership.Share:
           return `gs::shared_ptr<${typeName}>`;
         case Ownership.Use:

@@ -1,0 +1,88 @@
+/**
+ * Generate C++ from GoodScript source, compile it with the system compiler and
+ * run it. The TypeScript program is set up like the CLI's.
+ */
+
+import ts from 'typescript';
+import { execFileSync, spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { IRLowering } from '../../src/frontend/lowering.js';
+import { OWNERSHIP_TYPES } from '../../src/frontend/parser.js';
+import { CppCodegen } from '../../src/backend/cpp/codegen.js';
+
+const root = path.resolve(__dirname, '../..');
+
+export type Mode = 'gc' | 'ownership';
+
+export function hasCompiler(): boolean {
+  try {
+    execFileSync('c++', ['--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export class CppHarness {
+  private dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-cpp-'));
+  private count = 0;
+  private collector: string | undefined;
+
+  dispose(): void {
+    fs.rmSync(this.dir, { recursive: true, force: true });
+  }
+
+  generate(source: string, mode: Mode): { out: string; files: Map<string, string> } {
+    const out = path.join(this.dir, `case${this.count++}`);
+    fs.mkdirSync(out);
+    const input = path.join(out, 'main-gs.ts');
+    fs.writeFileSync(input, source);
+    const program = ts.createProgram([input, OWNERSHIP_TYPES], {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ES2022,
+    });
+    return { out, files: new CppCodegen().generate(new IRLowering().lower(program), mode) };
+  }
+
+  /** Build the program; `edit` may adjust a generated file first */
+  build(source: string, mode: Mode, edit: (content: string) => string = c => c): string {
+    const { out, files } = this.generate(source, mode);
+    for (const [name, content] of files) {
+      fs.writeFileSync(path.join(out, path.basename(name)), edit(content));
+    }
+    const binary = path.join(out, 'main');
+    execFileSync('c++', [
+      '-std=c++20', '-w', '-I', root, '-I', out,
+      '-I', path.join(root, 'vendor/mps/src'),
+      '-I', path.join(root, 'vendor/cppcoro/include'),
+      '-I', path.join(root, 'vendor/cpp-httplib'),
+      path.join(out, 'main.cpp'), ...(mode === 'gc' ? [this.buildCollector()] : []), '-o', binary,
+    ], { stdio: 'pipe' });
+    return binary;
+  }
+
+  /** The lines the program prints */
+  run(source: string, mode: Mode = 'gc'): string[] {
+    return execFileSync(this.build(source, mode)).toString().trim().split('\n');
+  }
+
+  exec(binary: string): { status: number | null; stdout: string; stderr: string } {
+    const result = spawnSync(binary);
+    return {
+      status: result.status,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  }
+
+  // The GC runtime links against the vendored collector
+  private buildCollector(): string {
+    if (!this.collector) {
+      this.collector = path.join(this.dir, 'mps.o');
+      execFileSync('cc', ['-w', '-c', path.join(root, 'vendor/mps/src/mps.c'), '-o', this.collector]);
+    }
+    return this.collector;
+  }
+}

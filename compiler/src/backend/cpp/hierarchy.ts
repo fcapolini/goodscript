@@ -57,6 +57,12 @@ export class Hierarchy {
     return inherited;
   }
 
+  /** The topmost class that a class extends, or itself */
+  rootClass(cls: IRClassDecl): IRClassDecl {
+    const base = this.baseClass(cls);
+    return base ? this.rootClass(base) : cls;
+  }
+
   /** A field of a class, whether declared there or inherited */
   findField(typeName: string, field: string): { type: IRType } | undefined {
     const decl = this.types.get(typeName);

@@ -1,6 +1,6 @@
 # Ownership Mode: Plan to Make It Compile
 
-**Status**: steps 1 and 2 done; step 3 waits on the decisions above the steps
+**Status**: all three recommendations accepted; steps 1-3 done. Step 4 is needed for memory safety (see step 3).
 **Written**: December 11, 2026
 
 ## Where we are
@@ -68,10 +68,13 @@ Each step ends with its programs running, and can be committed on its own.
    `integer` and `integer53` are still not declared to the compiler: lowering recognizes them by name, and declaring them as aliases of `number` turns inferred values into `double`.
 2. **Done. Keep ownership on expression types.** `src/frontend/declared-ownership.ts` takes it from the declaration of the variable, field, parameter or return type. `share` and `use` locals now get a declared type instead of `auto`. Result: 9 of 16 in ownership mode.
    Still `own` regardless of the source: unannotated callback parameters (`xs.map(n => ...)`). In a `strict` program, such as the one `compile()` builds, `T | null` expressions still have no type at all.
-3. **Generate for the chosen runtime form** (assuming A): `make_shared` for `new`; `weak_ptr` for `use`, with a checked `lock()` on access and a clear runtime error if the target is gone; `enable_shared_from_this` so `this` can be stored; the same through arrays, maps and nullable fields.
+3. **Done.** All 16 programs run in both modes.
+   Until step 4, a program may copy an `own<T>` and nothing stops it. `class N { next: own<N> | null }` with `n.next = n` compiles and leaks: the cycle check allows `own`-only cycles because `own` is meant to be unique.
+   Storing `this` from a constructor is refused.
+   **Generate for the chosen runtime form** (assuming A): `make_shared` for `new`; `weak_ptr` for `use`, with a checked `lock()` on access and a clear runtime error if the target is gone; `enable_shared_from_this` so `this` can be stored; the same through arrays, maps and nullable fields.
    *Done when*: all 16 run in ownership mode.
 4. **Report violations as GoodScript errors.** Implement the derivation rules (GS304, GS305) as settled in decision 2, and either wire in the lifetime checker or delete the rules that decision 1 rejects. A program that breaks a rule should fail in `gsc`, not in `clang++`.
-5. **Update `LANGUAGE.md` and `DAG-ANALYSIS.md`** so they state one set of rules.
+5. **Update `LANGUAGE.md` and `DAG-ANALYSIS.md`** so they state one set of rules. Also `types/index.d.ts` and `.github/copilot-instructions.md`, which still say `own<T>` is a `unique_ptr`.
 
 ## How to verify
 

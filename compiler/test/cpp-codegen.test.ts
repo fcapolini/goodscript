@@ -326,7 +326,7 @@ describe('C++ Codegen - GC Mode - Interfaces', () => {
 describe('C++ Codegen - Ownership Mode', () => {
   const codegen = new CppCodegen();
 
-  it('should generate unique_ptr for own<T>', () => {
+  it('should generate shared_ptr for own<T>', () => {
     const func: IRFunctionDecl = {
       kind: 'function',
       name: 'create',
@@ -357,8 +357,8 @@ describe('C++ Codegen - Ownership Mode', () => {
     const header = output.get('factory.hpp');
     const source = output.get('factory.cpp');
 
-    expect(header).toContain('std::unique_ptr<Point> create();');
-    expect(source).toContain('std::make_unique<Point>()');
+    expect(header).toContain('gs::shared_ptr<Point> create();');
+    expect(source).toContain('gs::make_shared<Point>()');
   });
 
   it('should generate shared_ptr for share<T>', () => {

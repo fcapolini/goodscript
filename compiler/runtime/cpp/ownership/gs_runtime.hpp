@@ -102,6 +102,7 @@ namespace gs {
 
 // Memory management utilities
 #include <memory>
+#include <stdexcept>
 
 namespace gs {
 
@@ -119,10 +120,47 @@ template<typename T>
 using shared_ptr = std::shared_ptr<T>;
 
 /**
- * Non-atomic weak_ptr for single-threaded performance
+ * The runtime form of use<T>: a borrowed reference that knows whether its
+ * target still exists. It is used like a pointer.
+ *
+ * - '->' throws if the target is gone; the object stays alive for the
+ *   duration of the expression
+ * - converting to shared_ptr<T> (passing it on) gives null if it is gone
+ * - testing it, or comparing it with nullptr, asks whether it is still there
  */
 template<typename T>
-using weak_ptr = std::weak_ptr<T>;
+class weak_ptr {
+public:
+  weak_ptr() = default;
+  weak_ptr(std::nullptr_t) {}
+
+  template<typename U, typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
+  weak_ptr(const std::shared_ptr<U>& target) : target_(target) {}
+
+  template<typename U, typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
+  weak_ptr(const weak_ptr<U>& other) : target_(other.lock()) {}
+
+  std::shared_ptr<T> lock() const { return target_.lock(); }
+  bool expired() const { return target_.expired(); }
+  operator std::shared_ptr<T>() const { return lock(); }
+  explicit operator bool() const { return !expired(); }
+
+  std::shared_ptr<T> operator->() const {
+    auto target = lock();
+    if (!target) {
+      throw std::runtime_error("use<T> accessed after its target was destroyed");
+    }
+    return target;
+  }
+
+  friend bool operator==(const weak_ptr& ref, std::nullptr_t) { return ref.expired(); }
+  friend bool operator==(const weak_ptr& a, const weak_ptr& b) { return a.lock() == b.lock(); }
+  template<typename U>
+  friend bool operator==(const weak_ptr& a, const std::shared_ptr<U>& b) { return a.lock() == b; }
+
+private:
+  std::weak_ptr<T> target_;
+};
 
 /**
  * Helper to create shared_ptr

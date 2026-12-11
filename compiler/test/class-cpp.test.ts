@@ -2,59 +2,13 @@
  * Classes in the C++ backend: generate, compile and run
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { Parser } from '../src/frontend/parser.js';
-import { IRLowering } from '../src/frontend/lowering.js';
-import { CppCodegen } from '../src/backend/cpp/codegen.js';
-
-const root = path.resolve(__dirname, '..');
-
-function hasCompiler(): boolean {
-  try {
-    execFileSync('c++', ['--version'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function generate(source: string, mode: 'gc' | 'ownership') {
-  const program = new Parser().createProgram(new Map([['main-gs.ts', source]]));
-  return new CppCodegen().generate(new IRLowering().lower(program), mode);
-}
+import { describe, it, expect, afterAll } from 'vitest';
+import { CppHarness, hasCompiler, type Mode } from './helpers/cpp.js';
 
 describe.skipIf(!hasCompiler())('Classes in generated C++', () => {
-  let dir: string;
-  let count = 0;
-
-  beforeAll(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-class-'));
-    // The GC runtime links against the vendored collector
-    execFileSync('cc', ['-w', '-c', path.join(root, 'vendor/mps/src/mps.c'), '-o', path.join(dir, 'mps.o')]);
-  }, 120000);
-  afterAll(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  function run(source: string, mode: 'gc' | 'ownership' = 'gc'): string[] {
-    const out = path.join(dir, `case${count++}`);
-    fs.mkdirSync(out);
-    for (const [name, content] of generate(source, mode)) {
-      fs.writeFileSync(path.join(out, path.basename(name)), content);
-    }
-    const binary = path.join(out, 'main');
-    execFileSync('c++', [
-      '-std=c++20', '-w', '-I', root, '-I', out, '-I', path.join(root, 'vendor/mps/src'),
-      '-I', path.join(root, 'vendor/cppcoro/include'),
-      '-I', path.join(root, 'vendor/cpp-httplib'),
-      path.join(out, 'main.cpp'), ...(mode === 'gc' ? [path.join(dir, 'mps.o')] : []), '-o', binary,
-    ], { stdio: 'pipe' });
-    return execFileSync(binary).toString().trim().split('\n');
-  }
+  const cpp = new CppHarness();
+  afterAll(() => cpp.dispose());
+  const run = (source: string, mode: Mode = 'gc') => cpp.run(source, mode);
 
   it('should give fields their default values without a constructor', () => {
     expect(run(`
@@ -304,7 +258,7 @@ console.log(d.greet());
   });
 
   it('should refuse a property inherited from two unrelated sources', () => {
-    expect(() => generate(`
+    expect(() => cpp.generate(`
 interface Item { id: number; }
 class Base { id: number = 1; }
 class Entry extends Base implements Item {}
