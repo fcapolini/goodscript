@@ -4,7 +4,7 @@
 
 import { Parser } from './frontend/parser.js';
 import { Validator } from './frontend/validator.js';
-import { analyzeOwnership } from './analysis/ownership.js';
+import { analyzeProgramOwnership } from './analysis/ownership-program.js';
 import { NullChecker } from './frontend/null-checker.js';
 import { IRLowering } from './frontend/lowering.js';
 import { Optimizer } from './optimizer/optimizer.js';
@@ -38,10 +38,16 @@ export async function compile(options: CompileOptions): Promise<CompileResult> {
       return { success: false, diagnostics };
     }
 
-    // Phase 2: Null Safety
+    // Phase 2: Ownership Analysis (DAG + Null Safety)
     if (!options.skipValidation) {
-      const nullChecker = new NullChecker();
+      // Ownership cycles are errors in ownership mode and warnings in GC mode
+      const { errors, warnings } = analyzeProgramOwnership(program, options.mode ?? 'gc');
+      diagnostics.push(
+        ...errors.map(d => ({ code: d.code, message: d.message, severity: 'error' as const })),
+        ...warnings.map(d => ({ code: d.code, message: d.message, severity: 'warning' as const })),
+      );
 
+      const nullChecker = new NullChecker();
       for (const sourceFile of program.getSourceFiles()) {
         if (!sourceFile.isDeclarationFile) {
           diagnostics.push(...nullChecker.analyze(sourceFile, checker));
@@ -56,20 +62,6 @@ export async function compile(options: CompileOptions): Promise<CompileResult> {
     // Phase 3: Lower to IR
     const lowering = new IRLowering();
     let ir = lowering.lower(program);
-
-    // Ownership analysis (DAG), on unoptimized IR: cycles are errors in
-    // ownership mode and warnings in GC mode
-    if (!options.skipValidation) {
-      const { errors, warnings } = analyzeOwnership(ir.modules, options.mode ?? 'gc');
-      diagnostics.push(
-        ...errors.map(d => ({ code: d.code, message: d.message, severity: 'error' as const })),
-        ...warnings.map(d => ({ code: d.code, message: d.message, severity: 'warning' as const })),
-      );
-
-      if (errors.length > 0) {
-        return { success: false, diagnostics };
-      }
-    }
 
     // Phase 4: Optimize
     if (options.optimize) {

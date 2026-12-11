@@ -7,7 +7,7 @@ Phase 2a (Ownership Analysis) enforces two complementary safety mechanisms:
 1. **DAG (Directed Acyclic Graph) Check** — prevents reference cycles that cause memory leaks
 2. **Ownership Derivation Rules** — prevents logic mistakes in ownership transfer
 
-Both are applied by traversing the IR after Phase 3 (Lowering).
+The DAG check reads field declarations from the TypeScript program (`src/analysis/ownership-program.ts`) and runs before code generation output is accepted.
 
 ### DAG Check
 
@@ -188,6 +188,24 @@ class A {
 
 **Rationale**: Closures in GoodScript capture by reference (equivalent to `use<T>`), not by ownership. The function object doesn't own `this`, it borrows it.
 
+#### Rule 1.11: Inheritance
+
+A subclass has all the ownership edges of the classes it extends. A reference to a class or interface may also hold any type that declares `extends` or `implements` on it, so the graph links each supertype to its subtypes.
+
+```typescript
+class A { x: share<B>; }                  // Edge: A → B
+class B {}
+class D extends B { back: share<A>; }     // Edge: D → A, and B → D (CYCLE)
+```
+
+A link from supertype to subtype is not a `share<T>` edge: a tree of `own<Node>` subclasses is still accepted.
+
+#### Rule 1.12: Types That Cannot Be Analyzed
+
+The check never skips a field it does not understand. Conditional, mapped and indexed access types, recursive aliases, endlessly expanding generics, unresolved names, unfamiliar library generics, and unannotated fields whose type is not evident from the initializer are reported as **GS306** (an error in ownership mode, a warning in GC mode).
+
+**Not covered**: a class that matches an interface only by structure (without `implements`), a generic subclass reached through a generic base reference, class expressions, `any` fields, and variables captured by stored closures.
+
 ---
 
 ### 2. The Cycle Detection Rule (The Prohibition)
@@ -215,6 +233,7 @@ A type $T$ must not transitively own an instance of type $T$ through a chain of 
 - **GS301**: Direct self-reference cycle detected (`A → A`)
 - **GS302**: Mutual cycle detected (`A → B → A`)
 - **GS303**: Transitive cycle detected (`A → B → C → ... → A`)
+- **GS306**: A field type cannot be analyzed (Rule 1.12)
 
 ---
 
@@ -294,8 +313,8 @@ This conservative rejection (the desired "false positive") guarantees the system
 
 ### Phase 2a: Ownership Analyzer
 
-**Input**: IR from Phase 3 (Lowering)  
-**Output**: Validated DAG or compilation error (GS301-GS305)
+**Input**: The TypeScript program  
+**Output**: Validated DAG or compilation error (GS301-GS306)
 
 #### Step 1: Build Ownership Graph
 

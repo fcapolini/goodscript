@@ -19,6 +19,7 @@ interface OwnershipEdge {
   fieldName: string;
   targetClass: string;
   shared: boolean;  // true if the reference goes through share<T>
+  subtype?: boolean;  // not a field: the target is a subtype of the source
 }
 
 /** Strongly Connected Component (cycle) */
@@ -83,6 +84,8 @@ export class OwnershipAnalyzer {
       this.buildGraphForModule(module);
     }
 
+    this.linkSupertypes(modules);
+
     // Step 2: Detect cycles using Tarjan's algorithm
     for (const className of this.graph.keys()) {
       if (!this.indices.has(className)) {
@@ -122,6 +125,54 @@ export class OwnershipAnalyzer {
       }
       // Note: Struct types are anonymous (no declarations)
       // They are analyzed when encountered as field types
+    }
+  }
+
+  /**
+   * Inheritance (Rule 1.11): a subtype has its supertypes' fields, and a
+   * reference to a supertype may hold the subtype.
+   */
+  private linkSupertypes(modules: IRModule[]): void {
+    const parents = new Map<string, string[]>();
+    for (const module of modules) {
+      for (const decl of module.declarations) {
+        if (decl.kind === 'class') {
+          const names = [...(decl.extends ? [decl.extends] : []), ...(decl.implements ?? [])];
+          parents.set(decl.name, names);
+        } else if (decl.kind === 'interface') {
+          parents.set(decl.name, decl.extends ?? []);
+        }
+      }
+    }
+
+    const ownFields = new Map(
+      [...this.graph].map(([name, node]) => [name, [...node.fields.values()]])
+    );
+
+    for (const [child, direct] of parents) {
+      const node = this.graph.get(child)!;
+
+      const seen = new Set<string>([child]);
+      const pending = [...direct];
+      while (pending.length > 0) {
+        const ancestor = pending.pop()!;
+        if (seen.has(ancestor)) continue;
+        seen.add(ancestor);
+        pending.push(...(parents.get(ancestor) ?? []));
+        for (const edge of ownFields.get(ancestor) ?? []) {
+          node.fields.set(`${edge.fieldName}#${node.fields.size}`, edge);
+        }
+      }
+
+      for (const parent of direct) {
+        const parentNode = this.graph.get(parent);
+        parentNode?.fields.set(`:${child}`, {
+          fieldName: '',
+          targetClass: child,
+          shared: false,
+          subtype: true,
+        });
+      }
     }
   }
 
@@ -321,7 +372,7 @@ export class OwnershipAnalyzer {
         // Multi-node cycle
         const cycle = this.findCycleEdges(scc.nodes);
         const cycleDescription = cycle
-          .map((e) => `${e.from}.${e.fieldName}`)
+          .map((e) => (e.subtype ? `${e.to} extends ${e.from}` : `${e.from}.${e.fieldName}`))
           .join(' → ');
 
         const diagnostic: OwnershipDiagnostic = {
@@ -346,8 +397,9 @@ export class OwnershipAnalyzer {
     fieldName: string;
     to: string;
     shared: boolean;
+    subtype?: boolean;
   }> {
-    const edges: Array<{ from: string; fieldName: string; to: string; shared: boolean }> = [];
+    const edges: Array<{ from: string; fieldName: string; to: string; shared: boolean; subtype?: boolean }> = [];
     const nodeSet = new Set(nodes);
 
     for (const nodeName of nodes) {
@@ -359,6 +411,7 @@ export class OwnershipAnalyzer {
             fieldName: edge.fieldName,
             to: edge.targetClass,
             shared: edge.shared,
+            subtype: edge.subtype,
           });
         }
       }

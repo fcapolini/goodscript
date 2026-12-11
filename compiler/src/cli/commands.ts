@@ -10,7 +10,7 @@ import ts from 'typescript';
 import { CliOptions } from './options.js';
 import { Validator } from '../frontend/validator.js';
 import { IRLowering } from '../frontend/lowering.js';
-import { analyzeOwnership } from '../analysis/ownership.js';
+import { analyzeProgramOwnership } from '../analysis/ownership-program.js';
 import { CppCodegen } from '../backend/cpp/codegen.js';
 import { ZigCompiler } from '../backend/cpp/zig-compiler.js';
 import type { CompileOptions as ZigCompileOptions } from '../backend/cpp/zig-compiler.js';
@@ -114,10 +114,9 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     }
     
     // Ownership analysis: share<T> cycles can span files, so this runs once over
-    // the whole program, on unoptimized IR
+    // the whole program
     if (!options.gsSkipValidation && (options.gsTarget === 'cpp' || options.gsMemory === 'ownership')) {
-      const { modules } = new IRLowering().lower(program);
-      const ownership = analyzeOwnership(modules, options.gsMemory || 'gc');
+      const ownership = analyzeProgramOwnership(program, options.gsMemory || 'gc');
       
       warnings.push(...ownership.warnings.map(d => `${d.code}: ${d.message}`));
       errors.push(...ownership.errors.map(d => `${d.code}: ${d.message}`));
