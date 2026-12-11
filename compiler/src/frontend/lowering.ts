@@ -5,10 +5,12 @@
  */
 
 import ts from 'typescript';
-import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
+import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts } from '../ir/builder.js';
-import { isRecursive, staysLocal, usesThis, type Closure } from './closures.js';
+import {
+  findCells, isModuleVariable, isRecursive, loopOf, staysLocal, usesThis, type Closure,
+} from './closures.js';
 import { DeclaredOwnership } from './declared-ownership.js';
 
 /** `declare ...` describes something that exists elsewhere */
@@ -70,13 +72,6 @@ function isAsserted(node: ts.Expression): boolean {
   return ts.isNonNullExpression(parent);
 }
 
-/** Declared by a statement directly in the file, not in a block or a loop */
-function isModuleVariable(node: ts.Node): boolean {
-  return ts.isVariableDeclaration(node) &&
-    ts.isVariableStatement(node.parent.parent) &&
-    ts.isSourceFile(node.parent.parent.parent);
-}
-
 const ARITHMETIC = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
   ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken,
@@ -116,6 +111,7 @@ export class IRLowering {
   private declaredVariables = new Map<string, IRType>();
   private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
   private moduleVariables = new Map<string, ts.Declaration>(); // of the file being lowered
+  private cells = new Set<ts.Declaration>();
   private strictNulls = false; // without it the checker leaves out null and undefined
   private aliasTypeArguments = new Map<string, IRType>();
   private currentFunctionIsAsync = false;
@@ -222,6 +218,8 @@ export class IRLowering {
     const initStatements: IRStatement[] = [];
     const globals: Array<{ name: string; type: IRType }> = [];
     const usedInside = this.usedByFunctions(sourceFile);
+    this.cells = findCells(sourceFile, this.typeChecker);
+    this.checkCells(sourceFile);
     
     ts.forEachChild(sourceFile, (node) => {
       // Special handling for variable statements at top level
@@ -283,6 +281,35 @@ export class IRLowering {
       initStatements: initStatements.length > 0 ? initStatements : undefined,
       globals: globals.length > 0 ? globals : undefined,
     };
+  }
+
+  /** Refuse the shared variables that cannot be given a cell yet */
+  private checkCells(sourceFile: ts.SourceFile): void {
+    for (const declaration of this.cells) {
+      const what = loopOf(declaration)
+        ? 'a `for` loop variable changed outside the loop\'s own step'
+        : ts.isBindingElement(declaration) ? 'a destructured variable that is reassigned'
+        : ts.isCatchClause(declaration.parent) ? 'a caught value that is reassigned'
+        : ts.isParameter(declaration) && ts.isConstructorDeclaration(declaration.parent)
+          ? 'a constructor parameter that is reassigned'
+          : undefined;
+      if (what) {
+        this.unsupported(
+          declaration, sourceFile,
+          `${what} cannot be used by a closure that may outlive it yet`
+        );
+      }
+    }
+  }
+
+  private lowerParams(
+    node: ts.SignatureDeclaration, sourceFile: ts.SourceFile
+  ): IRParam[] {
+    return node.parameters.map(p => ({
+      name: p.name.getText(sourceFile),
+      type: this.lowerDeclared(p, sourceFile),
+      ...(this.cells.has(p) && { cell: true }),
+    }));
   }
 
   /** The module's variables that a function, method or arrow refers to */
@@ -420,10 +447,7 @@ export class IRLowering {
     const name = node.name?.getText(sourceFile);
     if (!name) return null;
 
-    const params = node.parameters.map(p => ({
-      name: p.name.getText(sourceFile),
-      type: this.lowerDeclared(p, sourceFile),
-    }));
+    const params = this.lowerParams(node, sourceFile);
 
     const returnType = this.lowerTypeNode(node.type, sourceFile);
     const async = node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
@@ -465,10 +489,7 @@ export class IRLowering {
         const isOptional = !!member.questionToken;
         fields.push({ name: fieldName, type: fieldType, isReadonly, isOptional, initializer });
       } else if (ts.isConstructorDeclaration(member)) {
-        const params = member.parameters.map(p => ({
-          name: p.name.getText(sourceFile),
-          type: this.lowerDeclared(p, sourceFile),
-        }));
+        const params = this.lowerParams(member, sourceFile);
         const body = member.body ? this.lowerFunctionBody(member.body, sourceFile) : this.builder.functionBody([]);
 
         // A leading super(...) becomes the base class initializer
@@ -528,10 +549,7 @@ export class IRLowering {
         properties.push({ name: propName, type: propType });
       } else if (ts.isMethodSignature(member)) {
         const methodName = member.name.getText(sourceFile);
-        const params = member.parameters.map(p => ({
-          name: p.name.getText(sourceFile),
-          type: this.lowerDeclared(p, sourceFile),
-        }));
+        const params = this.lowerParams(member, sourceFile);
         const returnType = this.lowerTypeNode(member.type, sourceFile);
         methods.push({ name: methodName, params, returnType });
       }
@@ -550,10 +568,7 @@ export class IRLowering {
   private lowerMethod(node: ts.MethodDeclaration, sourceFile: ts.SourceFile): { name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; async?: boolean; isStatic: boolean } | null {
     const name = node.name.getText(sourceFile);
     
-    const params = node.parameters.map(p => ({
-      name: p.name.getText(sourceFile),
-      type: this.lowerDeclared(p, sourceFile),
-    }));
+    const params = this.lowerParams(node, sourceFile);
 
     const returnType = this.lowerTypeNode(node.type, sourceFile);
     const body = node.body ? this.lowerFunctionBody(node.body, sourceFile) : this.builder.functionBody([]);
@@ -607,7 +622,8 @@ export class IRLowering {
       // Track variable type for identifier lookups
       this.declaredVariables.set(name, type);
 
-      return stmts.variableDeclaration(name, type, initializer, mutable);
+      const declaration = stmts.variableDeclaration(name, type, initializer, mutable);
+      return this.cells.has(decl) ? { ...declaration, cell: true } as IRStatement : declaration;
     }
 
     // Return statement
@@ -807,7 +823,9 @@ export class IRLowering {
         ? node.statement.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null)
         : [this.lowerStatementAST(node.statement, sourceFile)].filter((s): s is IRStatement => s !== null);
       
-      return stmts.forOf(varName, varType, iterable, body);
+      const loop = stmts.forOf(varName, varType, iterable, body);
+      const shared = ts.isVariableDeclarationList(varDecl) && this.cells.has(varDecl.declarations[0]);
+      return shared ? { ...loop, cell: true } as IRStatement : loop;
     }
 
     if ((ts.isBreakStatement(node) || ts.isContinueStatement(node)) && node.label) {
@@ -829,10 +847,7 @@ export class IRLowering {
       const name = node.name?.getText(sourceFile);
       if (!name) return null;
 
-      const params = node.parameters.map(p => ({
-        name: p.name.getText(sourceFile),
-        type: this.lowerDeclared(p, sourceFile),
-      }));
+      const params = this.lowerParams(node, sourceFile);
 
       const returnType = this.lowerTypeNode(node.type, sourceFile);
       const async = node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
@@ -843,11 +858,12 @@ export class IRLowering {
       const body = node.body ? this.lowerFunctionBody(node.body, sourceFile) : this.builder.functionBody([]);
       this.currentFunctionIsAsync = previousAsync;
 
-      return stmts.functionDecl(
+      const { captures, outer } = this.analyzeCaptures(node, sourceFile, params);
+      const declaration = stmts.functionDecl(
         name, params, returnType, body, async, undefined,
-        this.analyzeCaptures(node, sourceFile, params).outer &&
-          staysLocal(node, this.typeChecker)
+        outer && staysLocal(node, this.typeChecker)
       );
+      return { ...declaration, captures } as IRStatement;
     }
 
     // Anything left would otherwise disappear from the program
@@ -995,6 +1011,7 @@ export class IRLowering {
           body: ssaExpr.body,
           captures: ssaExpr.captures,
           byReference: ssaExpr.byReference,
+          capturesThis: ssaExpr.capturesThis,
           returnType: ssaExpr.returnType,
           async: ssaExpr.async,
           type: ssaExpr.type,
@@ -1367,8 +1384,8 @@ export class IRLowering {
     node: Closure,
     sourceFile: ts.SourceFile,
     params: Array<{ name: string; type: IRType }>
-  ): { captures: Array<{ name: string; type: IRType }>; outer: boolean } {
-    const captures: Array<{ name: string; type: IRType }> = [];
+  ): { captures: IRCapture[]; outer: boolean } {
+    const captures: IRCapture[] = [];
     // A nested `function` has a `this` of its own
     let outer = ts.isArrowFunction(node) && usesThis(node);
     const captureSet = new Set<string>();
@@ -1412,7 +1429,7 @@ export class IRLowering {
                 // Get the type and convert to IR type
                 const type = this.typeChecker.getTypeAtLocation(node);
                 const irType = this.convertTsTypeToIRType(type);
-                captures.push({ name, type: irType });
+                captures.push({ name, type: irType, ...(this.cells.has(decl) && { cell: true }) });
                 captureSet.add(name);
               }
             }
@@ -1454,6 +1471,7 @@ export class IRLowering {
       return {
         name: p.name.getText(sourceFile),
         type: paramType,
+        ...(this.cells.has(p) && { cell: true }),
       };
     });
 
@@ -1491,10 +1509,14 @@ export class IRLowering {
     const paramTypes = params.map(p => p.type);
     const functionType = types.function(paramTypes, returnType);
 
-    return expr.lambda(
+    const lambda = expr.lambda(
       params, body, captures, functionType, node.type ? returnType : undefined, isAsync,
       byReference
     );
+    // One that may escape has to say that it needs `this`, and keep it alive
+    return !byReference && usesThis(node)
+      ? { ...lambda, capturesThis: true } as IRExpr
+      : lambda;
   }
 
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {

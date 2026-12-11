@@ -203,6 +203,130 @@ function make(): (n: number) => number {
 }
 console.log(make()(4));
 `, ['8']],
+  // A closure that may escape shares the variables that are reassigned
+  ['return a counter (10)', `
+function counter(): () => number { let n = 0; return () => { n += 1; return n; }; }
+const a = counter();
+const b = counter();
+console.log(a());
+console.log(a());
+console.log(b());
+`, ['1', '2', '1']],
+  ['see later changes in a returned arrow', `
+function make(): () => string {
+  let name = "a";
+  const read = () => name;
+  name = name + "b";
+  return read;
+}
+console.log(make()());
+`, ['ab']],
+  ['share a variable between two closures and their creator', `
+function make(): Array<() => number> {
+  let n = 10;
+  const fns: Array<() => number> = [];
+  fns.push(() => ++n);
+  fns.push(() => n * 2);
+  n += 1;
+  return fns;
+}
+const made = make();
+console.log(made[0]());
+console.log(made[1]());
+`, ['12', '24']],
+  ['share a reassigned parameter', `
+function from(start: number): () => number { start += 1; return () => start++; }
+const next = from(5);
+next();
+console.log(next());
+`, ['7']],
+  ['share a reassigned arrow parameter', `
+function run(): void {
+  const make = (n: number): (() => number) => { const read = () => n; n += 1; return read; };
+  console.log(make(1)());
+}
+run();
+`, ['2']],
+  ['share an object and a list that are replaced', `
+class Box { v: number = 1; }
+function make(): () => number {
+  let box = new Box();
+  let items: number[] = [];
+  const read = () => box.v + items.length;
+  box = new Box();
+  box.v = 5;
+  items = [1, 2];
+  return read;
+}
+console.log(make()());
+`, ['7']],
+  ['share an absent value', `
+function make(): () => void {
+  let last: number | undefined;
+  const show = () => { console.log(last); last = 3; };
+  return show;
+}
+const show = make();
+show();
+show();
+`, ['undefined', '3']],
+  ['give each turn of a loop its own variable', `
+function make(): Array<() => number> {
+  const fns: Array<() => number> = [];
+  for (let v of [1, 2]) { v *= 10; fns.push(() => v++); }
+  let k = 0;
+  while (k < 2) { let w = k; w += 100; fns.push(() => w); k++; }
+  return fns;
+}
+let out = "";
+for (const f of make()) { out = out + f() + " "; }
+console.log(out);
+`, ['10 20 100 101']],
+  ['return a nested function that uses locals', `
+function make(step: number): () => number {
+  let total = 0;
+  function add(): number { total += step; return total; }
+  return add;
+}
+const add = make(5);
+add();
+console.log(add());
+`, ['10']],
+  ['keep `this` alive in a returned arrow (7)', `
+class Tally {
+  n: number = 0;
+  bump(): void { this.n += 1; }
+  ticker(): () => number { return () => { this.bump(); return this.n; }; }
+  nested(): () => () => number { return () => () => this.n; }
+}
+function make(): () => number { const t = new Tally(); t.bump(); return t.ticker(); }
+function deep(): () => () => number { const t = new Tally(); t.bump(); return t.nested(); }
+const tick = make();
+console.log(tick());
+console.log(tick());
+console.log(deep()()());
+`, ['2', '3', '1']],
+  ['store an arrow that uses `this`', `
+class Names {
+  prefix: string = "n";
+  all(items: number[]): Array<() => string> {
+    const fns: Array<() => string> = [];
+    items.forEach(v => { fns.push(() => this.prefix + v); });
+    return fns;
+  }
+}
+function make(): Array<() => string> { const names = new Names(); return names.all([1, 2]); }
+for (const f of make()) { console.log(f()); }
+`, ['n1', 'n2']],
+  ['call a function that returns closures before it is written', `
+function use(): number { const c = pick(true); c(); return c(); }
+function pick(up: boolean): () => number {
+  let n = 0;
+  if (up) { return () => ++n; }
+  return () => --n;
+}
+console.log(use());
+`, ['2']],
   // Guards: these worked before, or since collections became shared
   ['read a local constant (1)', `
 function run(): void { const x = 1; const f = () => x; console.log(f()); }
@@ -243,6 +367,54 @@ describe.skipIf(!hasCompiler())('Closure captures', () => {
       expect(result.stderr).toBe('');
       expect(result.stdout.trim().split('\n')).toEqual(expected);
     }, 60000);
+  });
+
+  it('should free what an escaping closure holds, once the closure is gone', () => {
+    const source = `
+class N { id: number = 1; use(): () => number { return () => this.id; } }
+class P { id: number = 2; }
+function self(): () => number { return new N().use(); }
+function cell(): () => number { let p = new P(); const read = () => p.id; p = new P(); return read; }
+function run(): void {
+  const f = self();
+  const g = cell();
+  console.log(f() + g());
+}
+run();
+console.log("done");
+`;
+    // Make the classes announce their destruction
+    const announce = (code: string) => code.replace(
+      /^(\s*)class (N|P)( : [^{]*)? \{\n\s*public:\n/gm,
+      (match, indent, name) => `${match}${indent}  ~${name}() { std::puts("destroyed ${name}"); }\n`);
+    const binary = cpp.build(source, 'ownership', announce, ['-g', '-fsanitize=address']);
+
+    // The first P goes when it is replaced, the rest when the closures do
+    expect(cpp.exec(binary).stdout.trim().split('\n'))
+      .toEqual(['destroyed P', '3', 'destroyed P', 'destroyed N', 'done']);
+  }, 60000);
+
+  it.each([
+    ['a loop variable changed in the loop body', `
+function run(): void {
+  const fns: Array<() => number> = [];
+  for (let i = 0; i < 3; i++) { fns.push(() => i); i += 1; }
+}`, "a `for` loop variable changed outside the loop's own step"],
+    ['a reassigned constructor parameter', `
+class C {
+  read: number = 0;
+  constructor(n: number) { const fns: Array<() => number> = []; fns.push(() => n); n += 1; }
+}`, 'a constructor parameter that is reassigned'],
+  ])('should refuse %s', (_, source, message) => {
+    expect(() => cpp.generate(source, 'gc')).toThrow(message);
+  });
+
+  it('should not let a constructor hand out `this` before it can be shared', () => {
+    expect(() => cpp.generate(`
+class C {
+  id: number = 1;
+  constructor(fns: Array<() => number>) { fns.push(() => this.id); }
+}`, 'ownership')).toThrow('before the object can be shared');
   });
 
   it('should say why a built-in object cannot be a module variable', () => {

@@ -187,6 +187,14 @@ export interface IRConstructor {
 export interface IRParam {
   name: string;
   type: IRType;
+  cell?: boolean; // Shared with a closure that may escape
+}
+
+/** A variable a closure takes from around it */
+export interface IRCapture {
+  name: string;
+  type: IRType;
+  cell?: boolean;
 }
 
 export interface IRTypeParam {
@@ -384,11 +392,12 @@ export interface IRLambda {
   kind: 'lambda';
   params: IRParam[];
   body: IRFunctionBody;
-  captures: Array<{ name: string; type: IRType }>; // Captured variables
+  captures: IRCapture[]; // Captured variables
   type: IRType; // Function type
   returnType?: IRType; // Only if the arrow function declares one
   async?: boolean;
   byReference?: boolean; // Stays local, so captures by reference
+  capturesThis?: boolean; // May escape and uses `this`
 }
 
 /** `value as T` where the value has to be converted to a different class */
@@ -464,7 +473,7 @@ export type IRExpression =
   | { kind: 'objectLiteral'; properties: Array<{ key: string; value: IRExpression }>; type: IRType; location?: { line: number; column: number } }
   | { kind: 'newExpression'; className: string; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'conditional'; condition: IRExpression; thenExpr: IRExpression; elseExpr: IRExpression; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'lambda'; params: IRParam[]; body: IRFunctionBody; captures: Array<{ name: string; type: IRType }>; byReference?: boolean; returnType?: IRType; async?: boolean; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'lambda'; params: IRParam[]; body: IRFunctionBody; captures: IRCapture[]; byReference?: boolean; capturesThis?: boolean; returnType?: IRType; async?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'cast'; value: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'await'; expression: IRExpression; type: IRType; location?: { line: number; column: number } };
 
@@ -472,7 +481,7 @@ export type IRExpression =
  * AST-level statements (before lowering to SSA)
  */
 export type IRStatement =
-  | { kind: 'variableDeclaration'; name: string; variableType: IRType; mutable?: boolean; initializer?: IRExpression; location?: { line: number; column: number } }
+  | { kind: 'variableDeclaration'; name: string; variableType: IRType; mutable?: boolean; cell?: boolean; initializer?: IRExpression; location?: { line: number; column: number } }
   | { kind: 'assignment'; target: string; value: IRExpression; location?: { line: number; column: number } }
   | { kind: 'expressionStatement'; expression: IRExpression; location?: { line: number; column: number } }
   | { kind: 'return'; value?: IRExpression; location?: { line: number; column: number } }
@@ -480,11 +489,11 @@ export type IRStatement =
   | { kind: 'while'; condition: IRExpression; body: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'switch'; expression: IRExpression; cases: Array<{ values: IRExpression[] | 'default'; body: IRStatement[] }>; location?: { line: number; column: number } }
   | { kind: 'for'; init: IRStatement | null; condition?: IRExpression; increment?: IRExpression; body: IRStatement[]; location?: { line: number; column: number } }
-  | { kind: 'for-of'; variable: string; variableType: IRType; iterable: IRExpression; body: IRStatement[]; location?: { line: number; column: number } }
+  | { kind: 'for-of'; variable: string; variableType: IRType; iterable: IRExpression; body: IRStatement[]; cell?: boolean; location?: { line: number; column: number } }
   | { kind: 'break'; location?: { line: number; column: number } }
   | { kind: 'continue'; location?: { line: number; column: number } }
   | { kind: 'try'; tryBlock: IRStatement[]; catchClause?: { variable: string; variableType: IRType; body: IRStatement[] }; finallyBlock?: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'throw'; expression: IRExpression; location?: { line: number; column: number } }
   | { kind: 'block'; statements: IRStatement[]; location?: { line: number; column: number } }
-  | { kind: 'functionDecl'; name: string; params: IRParam[]; returnType: IRType; body: IRFunctionBody; async?: boolean; byReference?: boolean; location?: { line: number; column: number } };
+  | { kind: 'functionDecl'; name: string; params: IRParam[]; returnType: IRType; body: IRFunctionBody; async?: boolean; byReference?: boolean; captures?: IRCapture[]; location?: { line: number; column: number } };
 

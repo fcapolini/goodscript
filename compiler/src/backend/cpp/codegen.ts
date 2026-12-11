@@ -18,7 +18,7 @@ import type {
   IRTerminator,
   IRExpr,
   IRType,
-  IRParam,
+  IRCapture, IRParam,
   IRField,
   SourceLocation,
   IRFunctionBody,
@@ -353,8 +353,7 @@ export class CppCodegen {
   }
 
   private generateHeaderFunction(func: IRFunctionDecl): void {
-    // For functions returning lambdas, use auto to avoid std::function overhead
-    const returnType = func.returnType.kind === 'function' ? 'auto' : this.generateCppType(func.returnType);
+    const returnType = this.generateCppType(func.returnType);
     const params = this.generateDeclaredParams(func.params);
     this.emit(`${returnType} ${this.sanitizeIdentifier(func.name)}(${params});`);
   }
@@ -563,8 +562,7 @@ export class CppCodegen {
   }
 
   private generateSourceFunction(func: IRFunctionDecl): void {
-    // For functions returning lambdas, use auto to avoid std::function overhead
-    const returnType = func.returnType.kind === 'function' ? 'auto' : this.generateCppType(func.returnType);
+    const returnType = this.generateCppType(func.returnType);
     const params = func.params.map(p => this.generateCppParam(p)).join(', ');
     
     // Emit source location for function declaration
@@ -576,6 +574,7 @@ export class CppCodegen {
     
     this.emit(`${returnType} ${this.sanitizeIdentifier(func.name)}(${params}) {`);
     this.indent++;
+    this.emitCellParams(func.params);
     this.generateFunctionBody(func.body, func.async);
     this.indent--;
     this.emit('}');
@@ -600,6 +599,7 @@ export class CppCodegen {
     if (Array.isArray(node)) return node.some(n => this.usesThisAsValue(n));
     if (!node || typeof node !== 'object') return false;
     const n = node as Record<string, any>;
+    if (n.capturesThis) return true;
     if ((n.kind === 'identifier' || n.kind === 'variable') && n.name === 'this') return true;
     return Object.entries(n).some(([key, child]) => {
       const isThisObject = key === 'object' && n.kind === 'memberAccess' && child?.name === 'this';
@@ -673,7 +673,12 @@ export class CppCodegen {
         this.generateCppType(field.type).startsWith('std::optional<')) {
       return 'std::nullopt';
     }
-    return this.generateExpression(value);
+    // The object cannot be shared while it is still being built
+    const wasInConstructor = this.inConstructor;
+    this.inConstructor = true;
+    const code = this.generateExpression(value);
+    this.inConstructor = wasInConstructor;
+    return code;
   }
 
   /**
@@ -792,6 +797,7 @@ export class CppCodegen {
       
       this.emit(`${returnType} ${staticMod}${this.sanitizeIdentifier(method.name)}(${params}) {`);
       this.indent++;
+      this.emitCellParams(method.params);
       this.generateFunctionBody(method.body, method.async);
       this.indent--;
       this.emit('}');
@@ -914,7 +920,9 @@ export class CppCodegen {
           (stmt.variableType.ownership === Ownership.Share ||
            stmt.variableType.ownership === Ownership.Use);
 
-        if (needsExplicitType || isOptionalType || isSharedOrBorrowed ||
+        if (stmt.cell) {
+          this.emitCell(stmt.name, stmt.variableType, stmt.initializer ? initValue : '');
+        } else if (needsExplicitType || isOptionalType || isSharedOrBorrowed ||
             this.isNullableReference(stmt.variableType)) {
           const cppType = this.generateCppType(stmt.variableType);
           this.emit(`${constQualifier}${cppType} ${this.sanitizeIdentifier(stmt.name)} = ${initValue};`);
@@ -1163,6 +1171,7 @@ export class CppCodegen {
       case 'for-of': {
         // Range-based for loop in C++
         const varName = this.sanitizeIdentifier(stmt.variable);
+        const eachName = stmt.cell ? `gs_each_${varName}` : varName;
         const iterableCode = this.generateExpression(stmt.iterable);
         
         // Check for StringBuilder optimization opportunity
@@ -1177,8 +1186,9 @@ export class CppCodegen {
           this.emit(`gs::StringBuilder ${sbName};`);
           
           // Generate loop with append instead of concatenation
-          this.emit(`for (auto ${varName} : gs::iterate(${iterableCode})) {`);
+          this.emit(`for (auto ${eachName} : gs::iterate(${iterableCode})) {`);
           this.indent++;
+          if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
           
           for (let i = 0; i < stmt.body.length; i++) {
             if (i === stmtIndex) {
@@ -1196,8 +1206,9 @@ export class CppCodegen {
           this.emit(`${this.sanitizeIdentifier(concatVarName)} = ${sbName}.toString();`);
         } else {
           // Normal for-of loop without StringBuilder optimization
-          this.emit(`for (auto ${varName} : gs::iterate(${iterableCode})) {`);
+          this.emit(`for (auto ${eachName} : gs::iterate(${iterableCode})) {`);
           this.indent++;
+          if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
           for (const bodyStmt of stmt.body) {
             this.generateStatement(bodyStmt);
           }
@@ -1231,9 +1242,8 @@ export class CppCodegen {
         const funcName = this.sanitizeIdentifier(stmt.name);
         const isRecursive = this.isRecursiveFunction(stmt.name, stmt.body);
         
-        const params = stmt.params.map(p => 
-          `${this.generateCppType(p.type)} ${this.sanitizeIdentifier(p.name)}`
-        ).join(', ');
+        const params = stmt.params.map(p => this.generateParam(p)).join(', ');
+        const captures = stmt.byReference ? [] : stmt.captures ?? [];
         const returnType = this.generateCppType(stmt.returnType);
         
         if (isRecursive) {
@@ -1243,13 +1253,15 @@ export class CppCodegen {
           this.emit(`${funcName} = [&](${params}) -> ${returnType} {`);
         } else {
           // Non-recursive: simple lambda
-          const capture = stmt.byReference ? '&' : '';
+          const capture = stmt.byReference ? '&' : this.captureList(captures);
           this.emit(`auto ${funcName} = [${capture}](${params}) -> ${returnType} {`);
         }
         
         this.indent++;
         const outerReturnType = this.currentFunctionReturnType;
         this.currentFunctionReturnType = stmt.returnType;
+        if (!isRecursive) this.emitCellAliases(captures);
+        this.emitCellParams(stmt.params);
         
         // Generate function body statements
         for (const bodyStmt of stmt.body.statements) {
@@ -2277,12 +2289,16 @@ export class CppCodegen {
   private generateLambda(
     lambda: Extract<IRExpr, { kind: 'lambda' }> | Extract<IRExpression, { kind: 'lambda' }>
   ): string {
-    const params = lambda.params
-      .map(p => `${this.generateCppType(p.type)} ${this.sanitizeIdentifier(p.name)}`)
-      .join(', ');
+    const params = lambda.params.map(p => this.generateParam(p)).join(', ');
+    const copied = lambda.byReference ? [] : lambda.captures;
+    // Counting a reference to the object keeps `this` valid for as long as
+    // the closure is
+    const self = !lambda.capturesThis ? []
+      : this.mode === 'ownership' ? [`gs_self = ${this.generateSharedThis()}`, 'this']
+      : ['this'];
     const captures = lambda.byReference
       ? '&'
-      : lambda.captures.map(c => this.sanitizeIdentifier(c.name)).join(', ');
+      : [this.captureList(copied), ...self].filter(Boolean).join(', ');
     // Without one, C++ deduces the type from what is returned
     const result = lambda.returnType ? ` -> ${this.generateCppType(lambda.returnType)}` : '';
 
@@ -2294,6 +2310,8 @@ export class CppCodegen {
     this.output = [];
     this.indent = 0;
     this.currentFunctionReturnType = lambda.returnType ?? null;
+    this.emitCellAliases(copied);
+    this.emitCellParams(lambda.params);
     this.generateFunctionBody(lambda.body, lambda.async);
     const lines = this.output;
     this.output = saved.output;
@@ -2474,7 +2492,39 @@ export class CppCodegen {
   }
 
   private generateParam(param: IRParam): string {
-    return `${this.generateCppType(param.type)} ${this.sanitizeIdentifier(param.name)}`;
+    const name = this.sanitizeIdentifier(param.name);
+    // A shared parameter is copied into its cell under its own name
+    return `${this.generateCppType(param.type)} ${param.cell ? `gs_arg_${name}` : name}`;
+  }
+
+  /** A variable that closures share, and the name the code uses for it */
+  private emitCell(name: string, type: IRType, value: string): void {
+    const variable = this.sanitizeIdentifier(name);
+    const held = this.generateCppType(type);
+    this.emit(this.mode === 'ownership'
+      ? `auto gs_cell_${variable} = gs::make_shared<${held}>(${value});`
+      : `auto* gs_cell_${variable} = new ${held}(${value});`);
+    this.emit(`auto& ${variable} = *gs_cell_${variable};`);
+  }
+
+  private emitCellParams(params: IRParam[]): void {
+    for (const p of params) {
+      if (p.cell) this.emitCell(p.name, p.type, `gs_arg_${this.sanitizeIdentifier(p.name)}`);
+    }
+  }
+
+  /** What a closure that may escape copies: values, and cells for shared ones */
+  private captureList(captures: IRCapture[]): string {
+    return captures
+      .map(c => `${c.cell ? 'gs_cell_' : ''}${this.sanitizeIdentifier(c.name)}`)
+      .join(', ');
+  }
+
+  private emitCellAliases(captures: IRCapture[]): void {
+    for (const c of captures.filter(c => c.cell)) {
+      const name = this.sanitizeIdentifier(c.name);
+      this.emit(`auto& ${name} = *gs_cell_${name};`);
+    }
   }
 
   /**

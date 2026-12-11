@@ -84,10 +84,89 @@ export function staysLocal(closure: Closure, checker: ts.TypeChecker): boolean {
   return isLocal(closure);
 }
 
+/**
+ * The variables that closures which may escape have to share with the code
+ * around them, not copy: those used by such a closure and also reassigned. A
+ * `for` loop's own step does not count, as each iteration has its own variable
+ */
+export function findCells(
+  sourceFile: ts.SourceFile, checker: ts.TypeChecker
+): Set<ts.Declaration> {
+  const shared = new Set<ts.Declaration>();
+  const assigned = new Set<ts.Declaration>();
+  const local = new Map<Closure, boolean>();
+
+  const mayEscape = (use: ts.Node, declaration: ts.Declaration): boolean => {
+    for (let node = use.parent; !contains(node, declaration); node = node.parent) {
+      if (!ts.isArrowFunction(node) && !ts.isFunctionDeclaration(node)) continue;
+      if (!local.has(node)) local.set(node, staysLocal(node, checker));
+      if (!local.get(node)) return true;
+    }
+    return false;
+  };
+
+  const visit = (node: ts.Node) => {
+    if (ts.isIdentifier(node)) {
+      const symbol = ts.isShorthandPropertyAssignment(node.parent)
+        ? checker.getShorthandAssignmentValueSymbol(node.parent)
+        : checker.getSymbolAtLocation(node);
+      const declaration = symbol?.valueDeclaration;
+      if (declaration && declaration.getSourceFile() === sourceFile &&
+          (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration) ||
+           ts.isBindingElement(declaration)) &&
+          !isModuleVariable(declaration)) {
+        if (mayEscape(node, declaration)) shared.add(declaration);
+        if (isAssigned(node) && !isLoopStep(node, declaration)) assigned.add(declaration);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return new Set([...shared].filter(declaration => assigned.has(declaration)));
+}
+
+/** Declared by a statement directly in the file, not in a block or a loop */
+export function isModuleVariable(node: ts.Node): boolean {
+  return ts.isVariableDeclaration(node) &&
+    ts.isVariableStatement(node.parent.parent) &&
+    ts.isSourceFile(node.parent.parent.parent);
+}
+
+/** The `for` statement that declares the variable in its head */
+export function loopOf(declaration: ts.Declaration): ts.ForStatement | undefined {
+  const loop = declaration.parent.parent;
+  return loop && ts.isForStatement(loop) && loop.initializer === declaration.parent
+    ? loop : undefined;
+}
+
+/** Is the name given a new value here? */
+function isAssigned(name: ts.Identifier): boolean {
+  let target: ts.Expression = name;
+  while (ts.isParenthesizedExpression(target.parent) || ts.isNonNullExpression(target.parent)) {
+    target = target.parent;
+  }
+  const parent = target.parent;
+  if (ts.isBinaryExpression(parent)) {
+    const operator = parent.operatorToken.kind;
+    return parent.left === target && operator >= ts.SyntaxKind.FirstAssignment &&
+      operator <= ts.SyntaxKind.LastAssignment;
+  }
+  return (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
+    (parent.operator === ts.SyntaxKind.PlusPlusToken ||
+     parent.operator === ts.SyntaxKind.MinusMinusToken);
+}
+
+/** Is this the loop moving its variable on, between iterations? */
+function isLoopStep(use: ts.Node, declaration: ts.Declaration): boolean {
+  const step = loopOf(declaration)?.incrementor;
+  return !!step && contains(step, use);
+}
+
 /** Does the arrow refer to the `this` of the code around it? */
 export function usesThis(arrow: ts.ArrowFunction): boolean {
   const visit = (node: ts.Node): boolean => {
-    if (node.kind === ts.SyntaxKind.ThisKeyword) return true;
+    if (node.kind === ts.SyntaxKind.ThisKeyword ||
+        node.kind === ts.SyntaxKind.SuperKeyword) return true;
     // These have a `this` of their own
     if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) ||
         ts.isClassLike(node)) return false;
