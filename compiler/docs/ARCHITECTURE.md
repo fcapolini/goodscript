@@ -145,9 +145,7 @@ interface IRExport {
 
 **Ownership Analysis**:
 - Track ownership across module boundaries
-- `own<T>` can only be passed between modules via transfer (move semantics)
-- `share<T>` can be shared freely
-- `use<T>` validated within module scope
+- The ownership rules are the same between modules as within one (see `LANGUAGE.md`)
 
 **Example**:
 ```typescript
@@ -178,7 +176,7 @@ Source Code (TypeScript)
          ↓
   [Phase 2a: Ownership] ─ Analyze ownership semantics
          ↓
-  [Phase 2b: Null Check] ─ Verify use<T> safety
+  [Phase 2b: Rules] ───── Check ownership derivation
          ↓
   [Phase 2c: Type Sig] ── Generate structural type signatures
          ↓
@@ -229,11 +227,10 @@ Error GS105: "var" keyword is forbidden - use "const" or "let"
 **Output**: Ownership graph + cycle errors
 
 **Checks**:
-- `own<T>` uniqueness violations
-- `share<T>` reference cycle detection (DAG requirement)
-- `use<T>` lifetime validation
+- Cycles of owning fields that include a `share<T>` (DAG requirement)
+- Field types that cannot be analyzed (GS306)
 
-**Implementation**: `src/analysis/ownership.ts` (✅ complete)
+**Implementation**: `src/analysis/ownership-program.ts` (builds the graph), `src/analysis/ownership.ts` (finds cycles)
 
 **Features**:
 - Builds ownership graph from class/interface relationships
@@ -450,59 +447,40 @@ The memory management mode choice happens **only** in Phase 5 (codegen). All pre
 
 ##### Ownership Mode (`--memory=ownership`)
 
-Uses custom thread-unsafe smart pointers for deterministic memory management:
+Uses reference counting for deterministic memory management:
 
 ```bash
-gsc --target cpp --memory ownership input.gs
+gsc --gsTarget cpp --gsMemory ownership input-gs.ts
 ```
 
 **Type Mapping**:
-- `own<T>` → `gs::own_ptr<T>` (exclusive ownership, move semantics)
-- `share<T>` → `gs::share_ptr<T>` (reference counted, single-threaded)
-- `use<T>` → `T*` (raw pointer, non-owning)
+- `own<T>` → `gs::shared_ptr<T>` (an alias of `std::shared_ptr`)
+- `share<T>` → `gs::shared_ptr<T>`
+- `use<T>` → `gs::weak_ptr<T>` (fails with an error if read after its target is destroyed)
 
-**Custom Smart Pointers** (`runtime/gs_ptr.hpp`):
-- Thread-unsafe by design (GoodScript is single-threaded per isolate)
-- No atomic operations (faster than `std::shared_ptr`)
-- Simpler implementation (~200 lines total)
-- Initially: thin wrappers around `std::unique_ptr` and `std::shared_ptr`
-- Long-term: native implementations optimized for single-threaded use
+`own<T>` has one owner by the language's rules (GS304, GS305), not by its C++ type: a `use<T>` must be able to tell whether the object still exists.
+
+**Runtime**: `runtime/cpp/ownership/gs_runtime.hpp`
 
 **Benefits**:
-- Clear ownership semantics
-- Zero-cost abstractions
-- Predictable performance
 - Deterministic destruction (RAII)
+- No garbage collector
 
 **Trade-offs**:
+- A control block and reference counting for every object
 - Cannot express `share<T>` cycles (compile error in Phase 2a)
-- More complex for highly interconnected object graphs
 - Requires understanding of ownership semantics
 
 **Example**:
 ```typescript
 // GoodScript source
 class Node {
-  data: integer;
-  next: share<Node>;  // Potential cycle
+  data: integer = 0;
+  next: share<Node> | null = null;  // Cycle: GS301
 }
 ```
 
-```cpp
-// Generated C++ (ownership mode)
-#include "runtime/gs_ptr.hpp"
-
-class Node {
-  int32_t data;
-  gs::share_ptr<Node> next;  // ⚠️ Cycle error in Phase 2a
-};
-
-// Generated C++ (GC mode)
-class Node {
-  int32_t data;
-  Node* next;  // ✅ GC handles cycles
-};
-```
+In ownership mode this is rejected. In GC mode it compiles with a warning, and `next` is a `Node*`.
 
 **Built-in Globals**:
 

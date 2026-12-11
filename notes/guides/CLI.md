@@ -169,10 +169,9 @@ gsc --gsTarget cpp --gsMemory gc src/main-gs.ts
 gsc --gsTarget cpp --gsMemory ownership src/main-gs.ts
 ```
 
-- Smart pointers (`std::unique_ptr`, `std::shared_ptr`)
+- Smart pointers (`std::shared_ptr`, `std::weak_ptr`)
 - Enforces DAG (no cycles in `share<T>`)
 - Deterministic destruction
-- Zero-cost abstractions
 
 ## Optimization Levels
 

@@ -44,6 +44,7 @@ Known gaps, where a second owner is not reported:
 - A value passed through a generic parameter, such as `box.set(h.n)` on a `Box<own<N>>`.
 - An object literal that copies an owned value into an inline object type: `c.p = { n: h.n }`.
 - Moving an owner under its own descendant: `roots[0].next.next = roots.pop()`.
+- A closure keeps what it captures alive (Rule 1.10), so `h.callback = () => h.id` makes `h` own itself.
 
 ---
 
@@ -185,8 +186,10 @@ Function return types **do not create ownership edges** because they do not stor
 
 ```typescript
 class A {
-  getChild(): share<A> {  // NO EDGE: returns don't store references
-    return this;
+  child: share<B>;
+
+  getChild(): share<B> {  // NO EDGE from this signature
+    return this.child;    // (the field that holds it is an edge)
   }
 }
 ```
@@ -195,7 +198,7 @@ class A {
 
 #### Rule 1.10: Closure Captures (Non-Edges)
 
-Closures that capture `this` or other variables **do not create ownership edges** because they represent borrowed references (`use<T>`).
+Closures that capture `this` or other variables **do not create ownership edges**: the analysis does not look at captures.
 
 ```typescript
 class A {
@@ -203,13 +206,13 @@ class A {
   
   makeCallback(): () => void {
     return () => {
-      console.log(this.value);  // NO EDGE: closure captures 'use<A>'
+      console.log(this.value);  // NO EDGE: captures are not analyzed
     };
   }
 }
 ```
 
-**Rationale**: Closures in GoodScript capture by reference (equivalent to `use<T>`), not by ownership. The function object doesn't own `this`, it borrows it.
+**Limitation**: This is a gap, not a guarantee. In ownership mode the generated closure holds a copy of each captured variable, so a captured reference keeps its object alive for as long as the closure exists.
 
 #### Rule 1.11: Inheritance
 
@@ -254,8 +257,7 @@ A type $T$ must not transitively own an instance of type $T$ through a chain of 
 
 **Error Codes**:
 - **GS301**: Direct self-reference cycle detected (`A → A`)
-- **GS302**: Mutual cycle detected (`A → B → A`)
-- **GS303**: Transitive cycle detected (`A → B → C → ... → A`)
+- **GS302**: Cycle through two or more types (`A → B → A`, `A → B → C → A`)
 - **GS306**: A field type cannot be analyzed (Rule 1.12)
 
 ---
@@ -383,48 +385,13 @@ For multi-module projects:
 ### GS301: Direct Self-Reference Cycle
 
 ```
-Error GS301: Direct cycle detected in ownership graph
-  class Node {
-    next: share<Node>;
-    ^^^^^^^^^^^^^^^^^^^^^ share<Node> creates cycle: Node → Node
-  }
-
-In ownership mode, no ownership cycle may involve share<T>.
-Use 'use<Node>' for non-owning back-references, or refactor with the Pool Pattern.
+Self-referencing share<T> detected: class 'Node' has field 'next' of type 'share<Node>'. This creates a cycle.
 ```
 
-### GS302: Mutual Cycle
+### GS302: Cycle Through Several Types
 
 ```
-Error GS302: Mutual cycle detected in ownership graph
-  class A {
-    b: share<B>;
-       ^^^^^^^^^ creates edge: A → B
-  }
-  
-  class B {
-    a: share<A>;
-       ^^^^^^^^^ creates edge: B → A
-  }
-
-Cycle: A → B → A
-
-In ownership mode, share<T> references must form a DAG (no cycles).
-Use 'use<T>' to break the cycle, or refactor with the Pool Pattern.
-```
-
-### GS303: Transitive Cycle
-
-```
-Error GS303: Transitive cycle detected in ownership graph
-  Cycle: Document → Section → Paragraph → Document
-
-  Document.sections: share<Section>[]
-  Section.paragraphs: share<Paragraph>[]
-  Paragraph.document: share<Document>
-
-In ownership mode, share<T> references must form a DAG (no cycles).
-Use 'use<Document>' for the back-reference, or refactor with the Pool Pattern.
+Cyclic share<T> ownership detected: Child.parent → Parent.children. DAG requirement violated.
 ```
 
 ### GS304: Invalid Assignment Derivation
@@ -446,7 +413,7 @@ main.ts:9:9: cannot put a use<T> value into share<T>. Declare the original as sh
 ### GC Mode (Default)
 
 ```bash
-gsc --target cpp src/main.gs
+gsc --gsTarget cpp src/main-gs.ts
 ```
 
 - **DAG and derivation violations**: Emit **warning** (not error)
@@ -456,12 +423,12 @@ gsc --target cpp src/main.gs
 ### Ownership Mode
 
 ```bash
-gsc --target cpp --memory ownership src/main.gs
+gsc --gsTarget cpp --gsMemory ownership src/main-gs.ts
 ```
 
 - **DAG and derivation violations**: Emit **error** (compilation fails)
-- **Runtime behavior**: Smart pointers (`std::shared_ptr`) with deterministic destruction
-- **Use case**: Performance-critical code, embedded systems, no GC overhead
+- **Runtime behavior**: `own<T>` and `share<T>` are `std::shared_ptr`, `use<T>` is a checked weak reference; destruction is deterministic
+- **Use case**: Deterministic destruction, no garbage collector
 
 **Recommendation**: Start with GC mode, optimize to ownership mode when needed.
 

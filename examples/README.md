@@ -267,7 +267,7 @@ gsc --target cpp --compile src/main-gs.ts
 ```bash
 gsc --target cpp --memory ownership --compile src/main-gs.ts
 ```
-- Smart pointers (`unique_ptr`, `shared_ptr`)
+- Smart pointers (`shared_ptr`, `weak_ptr`)
 - Zero-cost abstractions
 - Deterministic destruction (RAII)
 - Enforces DAG (no cycles)

@@ -10,7 +10,7 @@ GoodScript is a statically analyzable subset of TypeScript that compiles to both
 - ✅ Type signature system (structural typing)
 - ✅ AST → IR lowering (expressions, lambdas, templates, arrays)
 - ✅ Ownership analyzer (Phase 2a: cycle detection)
-- ✅ Null checker (Phase 2b: use<T> safety)
+- ✅ Ownership derivation rules (Phase 2b: GS304, GS305)
 - ✅ Optimizer (constant folding, DCE, function hoisting, multi-pass)
 - ✅ C++ backend (GC and ownership modes)
 - ✅ Lambda/arrow functions (C++ lambda generation)
@@ -184,7 +184,7 @@ TypeScript Source
     ↓
 [Phase 2a] Ownership Analysis → Detect share<T> cycles (DAG requirement)
     ↓
-[Phase 2b] Null Checker → Validate use<T> safety
+[Phase 2b] Ownership Rules → Keep owned objects to one owner
     ↓
 [Phase 2c] Type Signatures → Structural typing (duck typing)
     ↓
@@ -235,10 +235,12 @@ never       // unreachable
 ### Ownership System
 
 ```typescript
-own<T>      // Unique ownership (std::unique_ptr or GC pointer)
-share<T>    // Shared ownership (std::shared_ptr or GC pointer, DAG in ownership mode)
-use<T>      // Borrowed reference (raw pointer, non-owning)
+own<T>      // Unique ownership (gs::shared_ptr or GC pointer; uniqueness is checked, GS304/GS305)
+share<T>    // Shared ownership (gs::shared_ptr or GC pointer, DAG in ownership mode)
+use<T>      // Non-owning reference (checked gs::weak_ptr or GC pointer); may be stored
 ```
+
+Ownership does not move between variables. Unannotated class types are `own` on fields and results, borrows on parameters and locals. Rules: `compiler/docs/LANGUAGE.md` and `compiler/docs/DAG-ANALYSIS.md`.
 
 ### Structural Typing
 
@@ -252,7 +254,7 @@ Type signatures are canonicalized for efficient checking (see `signatures.ts`).
 - **Incremental builds**: Only rebuild changed modules
 - **Module resolution**: Relative paths, package imports, index files
 - **C++ output**: Modules → namespaces (e.g., `src/math-gs.ts` → `namespace goodscript::math`)
-- **Cross-module ownership**: `own<T>` transfers, `share<T>` shares freely
+- **Cross-module ownership**: same rules as within a module
 
 ```typescript
 // math-gs.ts
@@ -295,7 +297,7 @@ Two modes (selected via `--memory` flag):
 
 ### GC Mode (Default)
 ```bash
-gsc --target cpp myapp.gs
+gsc --gsTarget cpp myapp-gs.ts
 ```
 - Uses garbage collection (Boehm GC or custom)
 - Allows cyclic `share<T>` references
@@ -304,12 +306,11 @@ gsc --target cpp myapp.gs
 
 ### Ownership Mode
 ```bash
-gsc --target cpp --memory ownership myapp.gs
+gsc --gsTarget cpp --gsMemory ownership myapp-gs.ts
 ```
-- Uses smart pointers (`unique_ptr`, `shared_ptr`)
-- Enforces DAG for `share<T>` (no cycles)
+- Uses reference counting (`shared_ptr`, checked `weak_ptr`)
+- Enforces DAG for `share<T>` (no cycles) and the derivation rules
 - Deterministic destruction (RAII)
-- Zero-cost abstractions
 
 ## Code Style & Conventions
 
@@ -506,7 +507,7 @@ pnpm --filter @goodscript/compiler build
 ## Design Principles
 
 1. **Static analyzability first**: Everything must be determinable at compile time
-2. **Progressive enhancement**: GC mode (easy) → ownership mode (optimal)
+2. **Progressive enhancement**: GC mode (easy) → ownership mode (deterministic)
 3. **TypeScript compatibility**: Valid GoodScript is valid TypeScript
 4. **Explicit over implicit**: No truthy/falsy, no type coercion
 5. **Memory safety**: Ownership semantics prevent use-after-free
@@ -574,7 +575,7 @@ compiler/
 ├── src/
 │   ├── frontend/     # Parser, validator, lowering
 │   ├── ir/          # IR types, builder, signatures
-│   ├── analysis/    # Ownership, null checker
+│   ├── analysis/    # Ownership cycles and rules
 │   ├── optimizer/   # IR optimization passes
 │   └── backend/     # C++/TS backends
 ├── runtime/

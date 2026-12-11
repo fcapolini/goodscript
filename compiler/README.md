@@ -102,7 +102,7 @@ Native Binary / TypeScript
 src/
 ├── ir/              # IR types, builder, visitor, signatures
 ├── frontend/        # TS parsing, validation, lowering
-├── analysis/        # Ownership & null checking
+├── analysis/        # Ownership cycles and rules
 ├── backend/         # Code generation (C++, TS)
 │   └── cpp/         # C++ codegen + Zig compiler
 ├── optimizer/       # IR optimization passes
@@ -130,7 +130,7 @@ pnpm dev
 
 ✅ **Phases 1-8 Complete** (394 tests passing, 19 skipped)
 - ✅ Phase 1: Frontend (validator, parser)
-- ✅ Phase 2: Analysis (ownership, null checking, type signatures)
+- ✅ Phase 2: Analysis (ownership, type signatures)
 - ✅ Phase 3: IR Lowering (AST → IR, statement types, async context)
 - ✅ Phase 4: Optimizer (constant folding, DCE)
 - ✅ Phase 5: Code Generation (C++, string concat, async/await)

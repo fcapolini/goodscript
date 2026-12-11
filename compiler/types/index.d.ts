@@ -21,20 +21,20 @@
  */
 
 /**
- * Unique ownership type - exclusive access to a value
+ * Unique ownership type - the one owner of an object
  * 
- * In C++ mode: Compiles to std::unique_ptr<T> (ownership mode) or T* (GC mode)
- * In JS/TS mode: Type alias for T (ownership enforced by compiler)
+ * In C++ mode: Compiles to gs::shared_ptr<T> (ownership mode) or T* (GC mode)
+ * In JS/TS mode: Type alias for T
  * 
- * Use `own<T>` when:
- * - Only one reference should exist at a time
- * - You need exclusive access (no sharing)
- * - Ownership should be transferred (move semantics)
+ * An own<T> can be borrowed or referred to with use<T>, but not copied into
+ * another own<T> or share<T>.
  * 
  * @example
  * ```typescript
- * let buffer: own<ArrayBuffer> = new ArrayBuffer(1024);
- * // Only one owner at a time, transferred via assignment
+ * class Order {
+ *   items: own<Item>[] = [];
+ * }
+ * order.items.push(new Item());
  * ```
  */
 export type own<T> = T;
@@ -42,14 +42,14 @@ export type own<T> = T;
 /**
  * Shared ownership type - reference counted
  * 
- * In C++ mode: Compiles to std::shared_ptr<T> (ownership mode) or T* (GC mode)
- * In JS/TS mode: Type alias for T (semantics enforced by compiler)
+ * In C++ mode: Compiles to gs::shared_ptr<T> (ownership mode) or T* (GC mode)
+ * In JS/TS mode: Type alias for T
  * 
  * Use `share<T>` when:
  * - Multiple references need to access the same data
  * - Lifetime is shared between multiple owners
  * 
- * Note: In ownership mode, `share<T>` must form a DAG (no cycles).
+ * Note: In ownership mode, no ownership cycle may include a `share<T>`.
  * 
  * @example
  * ```typescript
@@ -60,20 +60,22 @@ export type own<T> = T;
 export type share<T> = T;
 
 /**
- * Borrowed reference type - non-owning pointer
+ * Borrowed reference type - does not keep its target alive
  * 
- * In C++ mode: Compiles to T* (raw pointer, non-owning)
- * In JS/TS mode: Type alias for T (semantics enforced by compiler)
+ * In C++ mode: Compiles to gs::weak_ptr<T> (ownership mode) or T* (GC mode)
+ * In JS/TS mode: Type alias for T
  * 
  * Use `use<T>` when:
- * - You need temporary access without ownership
- * - Function parameter that borrows data
- * - Must not outlive the owner
+ * - A field refers back to a parent or sideways to an object owned elsewhere
+ * - You need access without ownership
+ * 
+ * In ownership mode, reading a use<T> after its target was destroyed is an
+ * error at runtime.
  * 
  * @example
  * ```typescript
- * function process(data: use<Buffer>): void {
- *   // Borrow data temporarily, don't take ownership
+ * class Child {
+ *   parent: use<Parent> | null = null;
  * }
  * ```
  */

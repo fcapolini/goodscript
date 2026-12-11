@@ -110,8 +110,8 @@ let buffer: own<ArrayBuffer> = new ArrayBuffer(1024);
 ### Ownership Types
 
 #### `own<T>`
-Unique ownership - exclusive access to a value.
-- **C++ mode**: `std::unique_ptr<T>` (ownership) or `T*` (GC)
+Unique ownership - the one owner of an object. See `docs/LANGUAGE.md` for the rules.
+- **C++ mode**: `gs::shared_ptr<T>` (ownership) or `T*` (GC)
 - **JS/TS mode**: Type alias for `T`
 
 ```typescript
@@ -120,7 +120,7 @@ let buffer: own<ArrayBuffer> = new ArrayBuffer(1024);
 
 #### `share<T>`
 Shared ownership - reference counted.
-- **C++ mode**: `std::shared_ptr<T>` (ownership) or `T*` (GC)
+- **C++ mode**: `gs::shared_ptr<T>` (ownership) or `T*` (GC)
 - **JS/TS mode**: Type alias for `T`
 
 ```typescript
@@ -128,8 +128,8 @@ let config: share<Config> = getSharedConfig();
 ```
 
 #### `use<T>`
-Borrowed reference - non-owning pointer.
-- **C++ mode**: Raw pointer `T*`
+Borrowed reference - does not keep its target alive.
+- **C++ mode**: `gs::weak_ptr<T>` (ownership) or `T*` (GC)
 - **JS/TS mode**: Type alias for `T`
 
 ```typescript

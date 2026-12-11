@@ -1,6 +1,6 @@
 # Ownership Mode: Plan to Make It Compile
 
-**Status**: all three recommendations accepted; steps 1-4 done. Step 5 remains.
+**Status**: all three recommendations accepted; all five steps done. Gaps left in the rules are listed in `DAG-ANALYSIS.md`.
 **Written**: December 11, 2026
 
 ## Where we are
@@ -74,7 +74,7 @@ Each step ends with its programs running, and can be committed on its own.
    *Done when*: all 16 run in ownership mode.
 4. **Done. Report violations as GoodScript errors.** Implement the derivation rules (GS304, GS305) as settled in decision 2, and either wire in the lifetime checker or delete the rules that decision 1 rejects. A program that breaks a rule should fail in `gsc`, not in `clang++`.
    The rules are in `src/analysis/ownership-rules.ts` (errors in ownership mode, warnings in GC mode), and `DAG-ANALYSIS.md` lists them with their known gaps. The unused lifetime checker (`src/analysis/null-checker.ts`, GS401-GS403) is deleted.
-5. **Update `LANGUAGE.md` and `DAG-ANALYSIS.md`** so they state one set of rules. Also `types/index.d.ts` and `.github/copilot-instructions.md`, which still say `own<T>` is a `unique_ptr`.
+5. **Done. Update `LANGUAGE.md` and `DAG-ANALYSIS.md`** so they state one set of rules. Also `types/index.d.ts` and `.github/copilot-instructions.md`, which still say `own<T>` is a `unique_ptr`.
 
 ## How to verify
 

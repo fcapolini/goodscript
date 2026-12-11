@@ -87,30 +87,7 @@ export function distance(p1: Point, p2: Point): number {
 
 ### Ownership Across Modules
 
-Ownership semantics work across module boundaries:
-
-```typescript
-// buffer.gs
-export class Buffer {
-  data: own<ArrayBuffer>;
-  
-  // Transfer ownership to caller
-  take(): own<ArrayBuffer> {
-    return this.data;  // Moves ownership out
-  }
-}
-
-// main.gs
-import { Buffer } from './buffer.js';
-
-const buf = new Buffer();
-const data: own<ArrayBuffer> = buf.take();  // ✅ Ownership transferred
-```
-
-**Rules**:
-- `own<T>` can be transferred between modules (move semantics)
-- `share<T>` can be shared freely across modules
-- `use<T>` must not outlive the owner (validated within each module)
+The [ownership rules](#ownership-system) are the same between modules as within one. Importing a class or a function does not change who owns what its fields, parameters and results refer to.
 
 ## Type System
 
@@ -130,17 +107,82 @@ GoodScript supports the following primitive types:
 
 ### Ownership System
 
-GoodScript extends TypeScript with ownership annotations to enable safe memory management:
+Three annotations say how a reference holds an object:
 
-- **`own<T>`** - Unique ownership, exclusive access
-- **`share<T>`** - Shared ownership, reference counted
-- **`use<T>`** - Borrowed reference, non-owning pointer
+| Annotation | Meaning | C++ in ownership mode | C++ in GC mode |
+|---|---|---|---|
+| `own<T>` | The one owner of the object | `gs::shared_ptr<T>` | `T*` |
+| `share<T>` | One of several owners | `gs::shared_ptr<T>` | `T*` |
+| `use<T>` | A reference that does not keep the object alive | `gs::weak_ptr<T>` | `T*` |
+
+They apply to classes and interfaces. For a collection, annotate the elements (`own<Item>[]`, `Map<string, share<Item>>`).
+
+A class type without an annotation is `own<T>` on a field or a function result, and a **borrow** on a parameter or a local: temporary access that takes no ownership.
 
 ```typescript
-let owner: own<Buffer> = new Buffer();      // Owns the buffer
-let shared: share<Config> = getConfig();    // Reference counted
-let borrowed: use<Data> = owner.getData();  // Non-owning view
+class Customer { name: string = "Ada"; }
+class Item { id: number = 7; }
+
+class Order {
+  items: own<Item>[] = [];            // the order is the only owner
+  customer: share<Customer>;          // alive while anyone holds it
+  selected?: use<Item>;               // does not keep the item alive
+
+  constructor(customer: share<Customer>) {
+    this.customer = customer;
+  }
+}
+
+function customerName(order: Order): string {  // borrows the order
+  return order.customer.name;
+}
+
+const ada: share<Customer> = new Customer();
+const order: own<Order> = new Order(ada);
+order.items.push(new Item());
+order.selected = order.items[0];
+console.log(customerName(order));
+
+order.items.pop();              // destroys the item in ownership mode
+if (order.selected !== undefined) {  // false there; true in GC mode
+  console.log(order.selected.id);
+}
 ```
+
+#### What may be assigned to what
+
+These rules cover assignments, initializers, arguments, returns and container inserts.
+
+| Value | May become |
+|---|---|
+| `new T()`, or a function result that is not `share<T>` or `use<T>` | `own<T>`, `share<T>`, or a temporary borrow. Not `use<T>` |
+| `own<T>` | `use<T>` or a borrow |
+| `share<T>` | `share<T>`, `use<T>` or a borrow |
+| `use<T>` or a borrow | `use<T>` or a borrow |
+
+An unannotated local that is given a `share<T>` or `use<T>` value keeps that annotation.
+
+Ownership does not move from one variable to another:
+
+```typescript
+const item = new Item();
+order.items.push(item);        // ❌ GS304: `item` is a borrow here
+order.items.push(new Item());  // ✅
+```
+
+Two transfers are allowed, because one owner remains afterwards: returning a `const` the function created (or one of its `own<T>` parameters), and passing a new object to an `own<T>` constructor parameter property.
+
+#### Borrowed references
+
+A `use<T>` may be stored in a field and returned. In ownership mode, once the object is destroyed, a stored reference tests as absent, and reading through it fails with `use<T> accessed after its target was destroyed`. In GC mode a `use<T>` is an ordinary reference.
+
+#### Cycles
+
+No cycle of owning fields may include a `share<T>` (GS301, GS302). A cycle made only of `own<T>` fields, such as a linked list, is allowed. Use `use<T>` for back-references.
+
+#### Enforcement
+
+A violation is an error in ownership mode and a warning in GC mode. Ownership mode does not yet catch every second owner, and does not support storing `this` from a constructor. The full rules and the known gaps are in [DAG-ANALYSIS.md](./DAG-ANALYSIS.md).
 
 ### Structural Typing
 
@@ -163,8 +205,8 @@ Type signatures are canonicalized at compile time for efficient compatibility ch
 - `Set<T>` - Unordered collection of unique values
 
 ```typescript
-const numbers: own<Array<integer>> = [1, 2, 3];
-const cache: own<Map<string, Data>> = new Map();
+const numbers: integer[] = [1, 2, 3];
+const cache: Map<string, own<Data>> = new Map();
 ```
 
 #### Array Semantics and JavaScript Compatibility
