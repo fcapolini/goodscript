@@ -16,13 +16,29 @@ function isAmbient(node: ts.Statement): boolean {
     !!ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.DeclareKeyword);
 }
 
-/** A variable or a property path: reading it twice has no effect */
+const ARITHMETIC = new Set([
+  ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
+  ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken,
+]);
+
+/** Variables, properties, elements and arithmetic on them: reading twice has no effect */
 function isRepeatable(node: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
     return isRepeatable(node.expression);
   }
   if (ts.isPropertyAccessExpression(node)) return isRepeatable(node.expression);
-  return ts.isIdentifier(node) || node.kind === ts.SyntaxKind.ThisKeyword;
+  if (ts.isElementAccessExpression(node)) {
+    return isRepeatable(node.expression) && isRepeatable(node.argumentExpression);
+  }
+  if (ts.isBinaryExpression(node)) {
+    return ARITHMETIC.has(node.operatorToken.kind) &&
+      isRepeatable(node.left) && isRepeatable(node.right);
+  }
+  if (ts.isPrefixUnaryExpression(node)) {
+    return node.operator === ts.SyntaxKind.MinusToken && isRepeatable(node.operand);
+  }
+  return ts.isIdentifier(node) || ts.isLiteralExpression(node) ||
+    node.kind === ts.SyntaxKind.ThisKeyword;
 }
 
 /** A statement that only concerns types and names */
@@ -1282,7 +1298,8 @@ export class IRLowering {
       if (!isRepeatable(node.left)) {
         this.unsupported(
           node, sourceFile,
-          `${node.operatorToken.getText(sourceFile)} needs a variable or a property`
+          `${node.operatorToken.getText(sourceFile)} reads its target twice, ` +
+            'which is only safe without calls, ++ or --'
         );
       }
       const target = this.lowerExpr(node.left, sourceFile);

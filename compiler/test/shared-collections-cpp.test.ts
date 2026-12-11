@@ -180,6 +180,84 @@ h.table.forEach((v, k) => { h.table = new Map(); h.sum += v; });
 console.log(h.sum);
 console.log(h.table.size);
 `, ['3', '0']],
+  ['assign to an element', '', `
+const a: number[] = [1, 2];
+const b = a;
+a[0] = 9;
+console.log(b[0]);
+console.log(b.length);
+`, ['9', '2']],
+  ['grow an array written past its end', '', `
+const a: number[] = [];
+a[2] = 3;
+console.log(a.length);
+console.log(a[0]);
+console.log(a[2]);
+`, ['3', '0', '3']],
+  ['assign to elements of fields, rows and arguments', `
+class H {
+  names: string[] = ["a"];
+  rename(i: number, name: string): void { this.names[i] = name; }
+}
+function clear(xs: boolean[]): void { xs[0] = false; }
+`, `
+const h = new H();
+h.rename(0, "b");
+h.names[1] = h.names[0];
+console.log(h.names[1]);
+const grid: number[][] = [[1], [2]];
+grid[1][0] = 5;
+grid[0] = grid[1];
+grid[0][0] += 1;
+console.log(grid[1][0]);
+const flags: boolean[] = [true];
+clear(flags);
+console.log(flags[0]);
+`, ['b', '6', 'false']],
+  ['use an element assignment as a value', '', `
+const a: number[] = [0, 0];
+let x = 0;
+x = a[0] = a[5] = 7;
+console.log(x);
+console.log(a[0] + a[5]);
+`, ['7', '14']],
+  ['assign an object to an element', `
+class Item { constructor(public count: number) {} }
+`, `
+const items: Item[] = [new Item(1)];
+items[0] = new Item(2);
+items[1] = items[0];
+items[1].count += 3;
+console.log(items[0].count);
+console.log(items.length);
+`, ['5', '2']],
+  ['compound assign to elements', '', `
+const a: number[] = [1, 2, 3];
+const at: number[] = [2];
+let i = 0;
+a[i] += 10;
+a[i + 1] *= 4;
+a[at[0]] -= 1;
+a[a.length - 1] += 100;
+console.log(a[0]);
+console.log(a[1]);
+console.log(a[2]);
+const words: string[] = ["a"];
+words[0] += "b";
+console.log(words[0]);
+`, ['11', '8', '102', 'ab']],
+  ['fill an array by index', '', `
+const a: number[] = [];
+for (let i = 0; i < 100000; i++) { a[i] = i; }
+console.log(a.length);
+console.log(a[99999]);
+`, ['100000', '99999']],
+  ['write elements while iterating', '', `
+const a: number[] = [1];
+let seen = 0;
+for (const x of a) { if (x < 4) { a[x] = x + 1; } seen += 1; }
+console.log(seen);
+`, ['4']],
   // Guards: these worked while collections were copied
   ['push to an array field', `
 class H { items: number[] = []; }
@@ -221,6 +299,16 @@ describe.skipIf(!hasCompiler())('Shared arrays and maps', () => {
       expect(result.stdout.trim().split('\n')).toEqual(expected);
     }, 60000);
   });
+
+  it.each(['gc', 'ownership'] as const)('should reject a negative index in %s mode', mode => {
+    const result = cpp.exec(cpp.build(`
+function run(): void { const a: number[] = [1]; a[a.length - 2] = 5; console.log("kept going"); }
+run();
+`, mode));
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('Array index must not be negative');
+  }, 60000);
 
   it('should free a local map in GC mode', () => {
     // Two hundred maps of 20,000 entries, one at a time: about 200 MB if kept
@@ -306,6 +394,22 @@ int main() {
   numbers.sort([&](int a, int b) { numbers.push(0); return a - b; });
   std::printf("%d\\n", numbers.get_or_default(0));
 
+  // Long enough to be on the heap, where a move empties the source
+  const gs::String a("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  const gs::String b("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+  gs::Array<gs::String> words{b, a};
+  words.sort([&](const gs::String& x, const gs::String& y) {
+    words.push(words.set(1, a));
+    return x == y ? 0 : x == a ? -1 : 1;
+  });
+  for (int i = 0; i < 30; ++i) words.push(words.set(0, a));
+  int intact = 0;
+  for (int i = 0; i < static_cast<int>(words.length()); ++i) {
+    const gs::String word = words.get_or_default(i);
+    if (word == a || word == b) ++intact;
+  }
+  std::printf("%d\\n", intact == static_cast<int>(words.length()) ? 1 : 0);
+
   const gs::Array<bool> flags{true, false};
   gs::Array<bool> alias = flags;
   alias.push(true);
@@ -328,7 +432,9 @@ ${lifetimes}
       '-I', path.join(root, 'vendor/cpp-httplib'), file,
       ...(mode === 'gc' ? [collector] : []), '-o', binary,
     ], { stdio: 'pipe' });
-    const expected = mode === 'gc' ? ['1', '3 7 1'] : ['1', '3 7 1', '1', '1', '0', '1', '1', '0'];
+    const expected = mode === 'gc'
+      ? ['1', '1', '3 7 1']
+      : ['1', '1', '3 7 1', '1', '1', '0', '1', '1', '0'];
     const output = execFileSync(binary).toString().trim().split('\n');
     expect(output).toEqual(expected);
     fs.rmSync(dir, { recursive: true, force: true });

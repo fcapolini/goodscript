@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <sstream>
 
 namespace gs {
@@ -572,24 +573,18 @@ public:
   }
   
   /**
-   * Element assignment with inline bounds checking and auto-resize
-   * More efficient than IIFE pattern for dynamic array access
-   * Not part of JavaScript API - C++ optimization for arr[idx] = value
+   * arr[index] = value, growing the array to reach the index.
+   * Returns the element, as the value of the assignment.
    */
-  void set(int index, const T& value) const {
+  const T& set(int index, T value) const {
+    if (index < 0) {
+      throw std::out_of_range("Array index must not be negative");
+    }
     size_t idx = static_cast<size_t>(index);
     if (idx >= impl_->size()) {
       impl_->resize(idx + 1);
     }
-    (*impl_)[idx] = value;
-  }
-  
-  void set(int index, T&& value) const {
-    size_t idx = static_cast<size_t>(index);
-    if (idx >= impl_->size()) {
-      impl_->resize(idx + 1);
-    }
-    (*impl_)[idx] = std::move(value);
+    return (*impl_)[idx] = std::move(value);
   }
   
   // STL-compatible iterators
@@ -859,15 +854,16 @@ public:
    * More efficient than IIFE pattern for dynamic array access
    * Matches JavaScript semantics for arr[idx] = value
    */
-  void set(int index, bool value) const {
+  bool set(int index, bool value) const {
     if (index < 0) {
-      throw std::invalid_argument("Array index must be non-negative");
+      throw std::out_of_range("Array index must not be negative");
     }
     size_t idx = static_cast<size_t>(index);
     if (idx >= impl_->size()) {
       impl_->resize(idx + 1, 0);
     }
     (*impl_)[idx] = value ? 1 : 0;
+    return value;
   }
   
   // STL compatibility - iterator support for range-based for loops

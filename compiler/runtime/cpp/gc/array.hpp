@@ -7,6 +7,7 @@
 #include <iostream>  // For std::ostream and operator<<
 #include <stdexcept>
 #include <algorithm>
+#include <vector>
 #include <optional>
 #include <cstring>   // For memcpy, memmove
 #include <type_traits>  // For std::is_trivially_copyable
@@ -155,6 +156,14 @@ public:
     // Methods with optimized growth
     void push(const T& value) const {
         if (storage_->length >= storage_->capacity) {
+            // value may be one of our elements, which growing moves from. A
+            // trivially copyable one stays readable in the old buffer
+            if constexpr (!std::is_trivially_copyable<T>::value) {
+                const T copy = value;
+                resize_capacity(calculate_growth(storage_->capacity));
+                storage_->data[storage_->length++] = copy;
+                return;
+            }
             resize_capacity(calculate_growth(storage_->capacity));
         }
         storage_->data[storage_->length++] = value;
@@ -173,7 +182,11 @@ public:
 
     void unshift(const T& value) const {
         if (storage_->length >= storage_->capacity) {
+            // value may be one of our elements, which growing moves from
+            const T copy = value;
             resize_capacity(calculate_growth(storage_->capacity));
+            unshift(copy);
+            return;
         }
         
         // Shift elements right - use memmove for POD types
@@ -212,7 +225,8 @@ public:
     // Resize array to new size
     void resize(size_t new_size) const {
         if (new_size > storage_->capacity) {
-            resize_capacity(new_size);
+            // Grow as push does, or filling by index would copy on every write
+            resize_capacity(std::max(new_size, calculate_growth(storage_->capacity)));
         }
         // If shrinking, elements beyond new_size are abandoned
         // If growing, new elements are default-initialized
@@ -435,15 +449,18 @@ public:
     }
 
     /**
-     * Element assignment with inline bounds checking and auto-resize
-     * More efficient than IIFE pattern for dynamic array access
+     * arr[index] = value, growing the array to reach the index.
+     * Returns the element, as the value of the assignment.
      */
-    void set(int index, const T& value) const {
+    const T& set(int index, T value) const {
+        if (index < 0) {
+            throw std::out_of_range("Array index must not be negative");
+        }
         size_t idx = static_cast<size_t>(index);
         if (idx >= storage_->length) {
             resize(idx + 1);
         }
-        storage_->data[idx] = value;
+        return storage_->data[idx] = std::move(value);
     }
 
     Array<T> slice(int64_t start = 0, int64_t end = -1) const {
@@ -461,22 +478,20 @@ public:
 
     template<typename F>
     Array<T> sort(F comparator) const {
-        // The comparator may grow the array, which moves it to a new buffer and
-        // leaves this one in place
         const Array self = *this;
-        T* data = self.storage_->data;
-        const size_t n = self.storage_->length;
+        // The comparator may change the array, so sort a copy and put it back.
+        // As in TypeScript, elements added meanwhile stay
+        std::vector<T> sorted(self.storage_->data, self.storage_->data + self.storage_->length);
         // JavaScript comparators return number (negative/zero/positive)
         // C++ std::sort expects bool comparator
-        std::sort(data, data + n, [&](const T& a, const T& b) {
+        std::sort(sorted.begin(), sorted.end(), [&](const T& a, const T& b) {
             auto result = comparator(a, b);
             return result < 0;
         });
-        // As in TypeScript, the sorted elements go back and added ones stay
-        self.storage_->length = std::max(self.storage_->length, n);
-        if (self.storage_->data != data) {
-            std::copy(data, data + n, self.storage_->data);
+        if (self.storage_->length < sorted.size()) {
+            self.resize(sorted.size());
         }
+        std::move(sorted.begin(), sorted.end(), self.storage_->data);
         return self;
     }
 

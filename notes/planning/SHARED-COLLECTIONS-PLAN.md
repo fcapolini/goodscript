@@ -1,6 +1,6 @@
 # Shared Arrays, Maps and Sets: Plan
 
-**Status**: all four recommendations accepted; steps 1 to 3 done. Comes before `CLOSURE-CAPTURES-PLAN.md`.
+**Status**: all four recommendations accepted; steps 1 to 4 done. Comes before `CLOSURE-CAPTURES-PLAN.md`.
 **Written**: December 11, 2026
 
 ## Where we are
@@ -72,7 +72,8 @@ Each step ends with its programs running in both modes, and can be committed on 
 3. **Done. Maps become handles.** Programs 10 and 11.
    Map storage is a `shared_ptr` in GC mode too. It lives on the C++ heap, which GC mode never collects, so a plain pointer would keep every local map: 200 short-lived maps of 20,000 entries peaked at 249 MB, against 6 MB counted. Sets should do the same in step 5.
    `array-ops` and `map-ops` take no longer than before step 2.
-4. **Element assignment.** Generate `a[i] = v` as a runtime call that grows the array, and allow `a[i] += v` where `i` is safe to read twice. Programs 8 and 9.
+4. **Done. Element assignment.** Generate `a[i] = v` as a runtime call that grows the array, and allow `a[i] += v` where `i` is safe to read twice. Programs 8 and 9.
+   Writing past the end fills the gap with default values (0, `""`, a null object), where TypeScript leaves holes. A negative index stops the program. Not covered: `a[i]++`, `a.length = n`, and writing into a missing row (`grid[9][0] = 1` is silently dropped, where TypeScript throws).
 5. **Sets.** The compiler has no set type yet: add it to lowering and the generator, as a handle from the start. Program 15.
 6. **Documents.** State the semantics in `LANGUAGE.md`. In the closure plan, captured collections then need no cells, and its programs 4 and 5 should already work.
 

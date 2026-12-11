@@ -1438,6 +1438,15 @@ export class CppCodegen {
         return this.mode === 'ownership' ? this.generateSharedThis() : 'this';
       
       case 'binary': {
+        // Reading an element gives a copy, so writing one is a call that also
+        // grows the array
+        if (expr.operator === BinaryOp.Assign && expr.left.kind === 'indexAccess' &&
+            expr.left.object.type.kind === 'array') {
+          const array = this.generateExpression(expr.left.object);
+          const index = this.generateExpression(expr.left.index);
+          return `${array}.set(static_cast<int>(${index}), ${this.generateExpression(expr.right)})`;
+        }
+
         // Assigning null empties a field stored as std::optional
         if (expr.operator === BinaryOp.Assign && expr.right.kind === 'literal' &&
             expr.right.value === null && this.isOptionalField(expr.left)) {
