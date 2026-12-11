@@ -69,6 +69,13 @@ function isAsserted(node: ts.Expression): boolean {
   return ts.isNonNullExpression(parent);
 }
 
+/** Declared by a statement directly in the file, not in a block or a loop */
+function isModuleVariable(node: ts.Node): boolean {
+  return ts.isVariableDeclaration(node) &&
+    ts.isVariableStatement(node.parent.parent) &&
+    ts.isSourceFile(node.parent.parent.parent);
+}
+
 const ARITHMETIC = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
   ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken,
@@ -107,6 +114,7 @@ export class IRLowering {
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
   private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
+  private moduleVariables = new Map<string, ts.Declaration>(); // of the file being lowered
   private strictNulls = false; // without it the checker leaves out null and undefined
   private aliasTypeArguments = new Map<string, IRType>();
   private currentFunctionIsAsync = false;
@@ -211,6 +219,8 @@ export class IRLowering {
     this.declaredVariables.clear();
     const declarations: IRDeclaration[] = [];
     const initStatements: IRStatement[] = [];
+    const globals: Array<{ name: string; type: IRType }> = [];
+    const usedInside = this.usedByFunctions(sourceFile);
     
     ts.forEachChild(sourceFile, (node) => {
       // Special handling for variable statements at top level
@@ -226,7 +236,29 @@ export class IRLowering {
           } else {
             // Treat as initialization statement in main() (either mutable or non-constant)
             const stmt = this.lowerStatementAST(node, sourceFile);
-            if (stmt) initStatements.push(stmt);
+            if (stmt?.kind === 'variableDeclaration' && usedInside.has(varDecl)) {
+              // main() cannot lend a function its locals: declare it outside,
+              // which means writing out its type
+              if (stmt.variableType.kind === 'primitive' &&
+                  stmt.variableType.type === PrimitiveType.Void) {
+                this.unsupported(
+                  varDecl, sourceFile,
+                  'a module variable used by a function needs a type annotation'
+                );
+              }
+              if (this.isBuiltInObject(varDecl, stmt.variableType)) {
+                this.unsupported(
+                  varDecl, sourceFile,
+                  'a module variable holding a built-in object cannot be used by a function yet'
+                );
+              }
+              globals.push({ name: stmt.name, type: stmt.variableType });
+              if (stmt.initializer) {
+                initStatements.push({ kind: 'assignment', target: stmt.name, value: stmt.initializer });
+              }
+            } else if (stmt) {
+              initStatements.push(stmt);
+            }
           }
         }
       } else {
@@ -248,7 +280,52 @@ export class IRLowering {
       declarations,
       imports: [],
       initStatements: initStatements.length > 0 ? initStatements : undefined,
+      globals: globals.length > 0 ? globals : undefined,
     };
+  }
+
+  /** The module's variables that a function, method or arrow refers to */
+  private usedByFunctions(sourceFile: ts.SourceFile): Set<ts.Declaration> {
+    this.moduleVariables = new Map(sourceFile.statements
+      .filter(ts.isVariableStatement)
+      .flatMap(s => s.declarationList.declarations.map(d => [d.name.getText(sourceFile), d])));
+    const used = new Set<ts.Declaration>();
+    const visit = (node: ts.Node, inside: boolean) => {
+      if (inside && ts.isIdentifier(node)) {
+        const declaration = this.moduleVariableOf(node);
+        if (declaration) used.add(declaration);
+      }
+      // Property initializers run in the constructor
+      const enters = ts.isFunctionLike(node) || ts.isClassLike(node);
+      ts.forEachChild(node, child => visit(child, inside || enters));
+    };
+    visit(sourceFile, false);
+    return used;
+  }
+
+  /** An Error, Date and the like, for which no C++ type can be written yet */
+  private isBuiltInObject(node: ts.VariableDeclaration, type: IRType): boolean {
+    if (type.kind !== 'struct' && type.kind !== 'class' && type.kind !== 'interface') return false;
+    const symbol = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node)).symbol;
+    return !!symbol?.declarations?.some(d => d.getSourceFile().isDeclarationFile);
+  }
+
+  /** The module variable an identifier refers to, if it refers to one */
+  private moduleVariableOf(node: ts.Identifier): ts.Declaration | undefined {
+    const declarations = this.symbolOf(node)?.declarations;
+    // The checker takes a name the browser also has, such as `status`, to be the
+    // browser's. Nothing nearer binds it, or the checker would have found that
+    if (declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+      return this.moduleVariables.get(node.text);
+    }
+    return declarations?.find(isModuleVariable);
+  }
+
+  /** The variable an identifier refers to. In `{ x }` it also names a property */
+  private symbolOf(node: ts.Identifier): ts.Symbol | undefined {
+    return ts.isShorthandPropertyAssignment(node.parent)
+      ? this.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
+      : this.typeChecker.getSymbolAtLocation(node);
   }
 
   /**
@@ -1306,10 +1383,7 @@ export class IRLowering {
         // 3. Not a built-in global
         // 4. Has a binding in the type checker (is a local variable)
         if (!paramNames.has(name) && !captureSet.has(name) && !builtins.has(name)) {
-          // In `{ x }` the identifier names both a property and the variable
-          const symbol = ts.isShorthandPropertyAssignment(node.parent)
-            ? this.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
-            : this.typeChecker.getSymbolAtLocation(node);
+          const symbol = this.symbolOf(node);
           if (symbol) {
             const declarations = symbol.getDeclarations();
             // Only capture if it's a local variable (not a global or built-in)
@@ -1317,7 +1391,9 @@ export class IRLowering {
               const decl = declarations[0];
               // Check if it's a parameter or variable declaration in an outer scope
               const outside = decl.pos < arrow.pos || decl.end > arrow.end;
-              if (outside && (ts.isParameter(decl) || ts.isVariableDeclaration(decl))) {
+              // A module variable is in scope everywhere, so it is not captured
+              if (outside && !this.moduleVariableOf(node) &&
+                  (ts.isParameter(decl) || ts.isVariableDeclaration(decl))) {
                 // Get the type and convert to IR type
                 const type = this.typeChecker.getTypeAtLocation(node);
                 const irType = this.convertTsTypeToIRType(type);

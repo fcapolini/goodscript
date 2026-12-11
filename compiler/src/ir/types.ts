@@ -70,6 +70,8 @@ export interface IRModule {
   declarations: IRDeclaration[];
   imports: IRImport[];
   initStatements?: IRStatement[];  // Top-level statements (executed in main())
+  /** Module variables that functions use: declared outside main(), assigned in it */
+  globals?: Array<{ name: string; type: IRType }>;
 }
 
 export interface IRImport {

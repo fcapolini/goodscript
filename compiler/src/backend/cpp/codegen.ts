@@ -240,6 +240,9 @@ export class CppCodegen {
     // Anonymous struct definitions (from object literals)
     // Pre-scan declarations and init statements to populate the struct registry
     this.preScanDeclarations(module.declarations);
+    for (const { type } of module.globals ?? []) {
+      if (type.kind === 'struct') this.getOrCreateStructType(type.fields);
+    }
     if (module.initStatements) {
       for (const stmt of module.initStatements) {
         this.preScanStatement(stmt);
@@ -266,6 +269,13 @@ export class CppCodegen {
       this.emit('');
     };
     module.declarations.forEach(declare);
+
+    for (const { name, type } of module.globals ?? []) {
+      this.emit(`extern ${this.generateCppType(type)} ${this.sanitizeIdentifier(name)};`);
+    }
+    if (module.globals) {
+      this.emit('');
+    }
 
     // Lambda literal definitions (inline in header since they can't be forward-declared)
     // Only emit lambda literals, not function calls that return lambdas
@@ -481,6 +491,14 @@ export class CppCodegen {
     }
     this.emit('');
 
+    for (const { name, type } of module.globals ?? []) {
+      this.variableTypes.set(name, type);
+      this.emit(`${this.generateCppType(type)} ${this.sanitizeIdentifier(name)}{};`);
+    }
+    if (module.globals) {
+      this.emit('');
+    }
+
     // Implementations
     for (const decl of module.declarations) {
       this.generateSourceDeclaration(decl);
@@ -505,6 +523,10 @@ export class CppCodegen {
         this.emit(`// Import module namespace`);
         this.emit(`using namespace ${this.currentNamespace.join('::')}; `);
         this.emit('');
+      }
+      // Naming these outright keeps them clear of C's own, such as y1 or index
+      for (const { name } of module.globals ?? []) {
+        this.emit(`using ${this.currentNamespace.join('::')}::${this.sanitizeIdentifier(name)};`);
       }
       this.emit('// Execute top-level statements');
       for (const stmt of module.initStatements) {

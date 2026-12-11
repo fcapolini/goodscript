@@ -1,11 +1,11 @@
 # Closure Captures: Plan
 
-**Status**: all four recommendations accepted; not started. The collection work (decision 4) is done: see `SHARED-COLLECTIONS-PLAN.md`.
+**Status**: all four recommendations accepted; step 1 done. The collection work (decision 4) is done: see `SHARED-COLLECTIONS-PLAN.md`.
 **Written**: December 11, 2026
 
 ## Where we are
 
-A generated closure holds a **copy** of each variable it uses. TypeScript closures share the variable itself. Fourteen small programs were compiled and run, with the same results in GC and ownership mode: 3 worked, 2 printed the wrong value, 9 did not compile. Sharing collections has since fixed programs 4 and 5.
+A generated closure holds a **copy** of each variable it uses. TypeScript closures share the variable itself. Fourteen small programs were compiled and run, with the same results in GC and ownership mode: 3 worked, 2 printed the wrong value, 9 did not compile. Sharing collections has since fixed programs 4 and 5, and step 1 programs 8 and 9.
 
 | # | Program does | Result |
 |---|---|---|
@@ -16,8 +16,8 @@ A generated closure holds a **copy** of each variable it uses. TypeScript closur
 | 5 | pushes to an array after creating the arrow that reads it | works (was: saw the old array) |
 | 6 | changes a field of a captured object | works |
 | 7 | uses `this` in an arrow | does not compile |
-| 8 | uses a module-level `const` in an arrow | does not compile |
-| 9 | uses a module-level `let` in a function | does not compile |
+| 8 | uses a module-level `const` in an arrow | works (was: did not compile) |
+| 9 | uses a module-level `let` in a function | works (was: did not compile) |
 | 10 | returns a counter (`() => ++n`) | does not compile |
 | 11 | uses a local in a nested `function` | does not compile |
 | 12 | calls itself from an arrow | does not compile |
@@ -72,7 +72,8 @@ The alternative is a weak reference: no leaks through `this`, but a returned cal
 
 Each step ends with its programs running in both modes, and can be committed on its own.
 
-1. **Module-level variables.** A variable used by a function or arrow is declared at namespace scope, assigned in `main()` in source order, and not captured. Programs 8 and 9.
+1. **Done. Module-level variables.** A variable used by a function or arrow is declared at namespace scope, assigned in `main()` in source order, and not captured. Programs 8 and 9.
+   A function called before the assignment sees the type's default value, where JavaScript throws. A variable holding a built-in object such as an `Error` or a `Date` cannot be used by a function yet, and says so. Found on the way: the compiler loads the browser's type declarations, so a module variable called `status`, `name` or the like is given the browser's *type* where one is inferred (`const g = () => status` is taken to return a string).
 2. **Local closures capture by reference.** Add the "stays local" analysis, including `this`, and use it for arrows and nested functions. Programs 2, 3, 7 and 11; 4 and 5 must keep working.
 3. **Escaping closures.** Cells for reassigned variables, and `this` as settled in decision 2. A `for` loop variable keeps one value per iteration, so program 14 must not start sharing a cell. Program 10.
 4. **Recursion and stored closures.** Pass a recursive closure to itself as a parameter, which avoids a cell that owns itself. Make function-typed fields callable. Programs 12 and 13.
