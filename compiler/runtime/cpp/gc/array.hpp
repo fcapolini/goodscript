@@ -18,6 +18,10 @@ class StringBuilder;
 
 /**
  * GC-allocated Array implementation (Optimized).
+ *
+ * An Array is a handle: copying one copies a pointer, so every holder sees the
+ * same elements, as in TypeScript. Methods that change the elements are const,
+ * as they would be through a pointer. Use slice() for a copy.
  * 
  * Optimizations:
  * - 1.5x growth factor (less memory waste than 2x)
@@ -27,9 +31,13 @@ class StringBuilder;
 template<typename T>
 class Array {
 private:
-    T* data_;
-    size_t length_;
-    size_t capacity_;
+    struct Storage {
+        T* data = nullptr;
+        size_t length = 0;
+        size_t capacity = 0;
+    };
+
+    Storage* storage_;
 
     // Growth factor: 1.5x is optimal balance between:
     // - Memory waste (2x wastes 50%, 1.5x wastes 33%)
@@ -44,137 +52,95 @@ private:
         return std::max(growth, current + 1);  // Ensure at least +1
     }
 
-    void resize_capacity(size_t new_capacity) {
+    void resize_capacity(size_t new_capacity) const {
         T* new_data = gc::Allocator::alloc_array<T>(new_capacity);
         
-        if (data_ && length_ > 0) {
+        if (storage_->data && storage_->length > 0) {
             // Use memcpy for POD types (10-50x faster than element copy)
             if (std::is_trivially_copyable<T>::value) {
-                std::memcpy(new_data, data_, length_ * sizeof(T));
+                std::memcpy(new_data, storage_->data, storage_->length * sizeof(T));
             } else {
                 // Move existing elements for non-POD types
-                for (size_t i = 0; i < length_; ++i) {
-                    new_data[i] = std::move(data_[i]);
+                for (size_t i = 0; i < storage_->length; ++i) {
+                    new_data[i] = std::move(storage_->data[i]);
                 }
             }
         }
         
-        data_ = new_data;
-        capacity_ = new_capacity;
+        storage_->data = new_data;
+        storage_->capacity = new_capacity;
     }
 
 public:
-    Array() : data_(nullptr), length_(0), capacity_(0) {}
+    Array() : storage_(gc::Allocator::alloc<Storage>()) {}
 
-    explicit Array(size_t initial_capacity) {
-        length_ = 0;
-        capacity_ = initial_capacity;
-        if (capacity_ > 0) {
-            data_ = gc::Allocator::alloc_array<T>(capacity_);
-        } else {
-            data_ = nullptr;
-        }
-    }
-
-    // Copy constructor
-    Array(const Array& other) {
-        length_ = other.length_;
-        capacity_ = other.capacity_;
-        if (capacity_ > 0) {
-            data_ = gc::Allocator::alloc_array<T>(capacity_);
-            for (size_t i = 0; i < length_; ++i) {
-                data_[i] = other.data_[i];
-            }
-        } else {
-            data_ = nullptr;
-        }
+    explicit Array(size_t initial_capacity) : Array() {
+        reserve(initial_capacity);
     }
 
     // Initializer list constructor
-    Array(std::initializer_list<T> init) {
-        length_ = init.size();
-        capacity_ = length_;
-        if (capacity_ > 0) {
-            data_ = gc::Allocator::alloc_array<T>(capacity_);
-            size_t i = 0;
-            for (const T& elem : init) {
-                data_[i++] = elem;
-            }
-        } else {
-            data_ = nullptr;
+    Array(std::initializer_list<T> init) : Array() {
+        reserve(init.size());
+        for (const T& elem : init) {
+            push(elem);
         }
     }
 
-    // Assignment
-    Array& operator=(const Array& other) {
-        if (this != &other) {
-            length_ = other.length_;
-            capacity_ = other.capacity_;
-            if (capacity_ > 0) {
-                data_ = gc::Allocator::alloc_array<T>(capacity_);
-                for (size_t i = 0; i < length_; ++i) {
-                    data_[i] = other.data_[i];
-                }
-            } else {
-                data_ = nullptr;
-            }
-        }
-        return *this;
-    }
+    // Copying and assigning share the storage
 
     // Element access with optimized auto-resize
     T& operator[](size_t index) {
         // Auto-resize if needed (1.5x growth for efficiency)
-        if (index >= capacity_) {
-            size_t new_capacity = std::max(index + 1, calculate_growth(capacity_));
+        if (index >= storage_->capacity) {
+            size_t new_capacity = std::max(index + 1, calculate_growth(storage_->capacity));
             resize_capacity(new_capacity);
         }
-        if (index >= length_) {
-            length_ = index + 1;
+        if (index >= storage_->length) {
+            storage_->length = index + 1;
         }
-        return data_[index];
+        return storage_->data[index];
     }
 
     const T& operator[](size_t index) const {
-        if (index >= length_) {
+        if (index >= storage_->length) {
             throw std::out_of_range("Array index out of bounds");
         }
-        return data_[index];
+        return storage_->data[index];
     }
 
     // Properties
-    size_t length() const { return length_; }
-    size_t size() const { return length_; }
+    size_t length() const { return storage_->length; }
+    size_t size() const { return storage_->length; }
     
     /**
      * Sets the length of the array (JavaScript semantics)
      * Equivalent to TypeScript: arr.length = newLength
      * Truncates if newLength < current length, pads with default values if larger
      */
-    void setLength(int newLength) {
+    void setLength(int newLength) const {
         if (newLength < 0) {
             throw std::invalid_argument("Array length must be non-negative");
         }
         size_t new_len = static_cast<size_t>(newLength);
         
-        if (new_len > capacity_) {
+        if (new_len > storage_->capacity) {
             resize_capacity(new_len);
         }
         
         // Initialize new elements to default values if expanding
-        for (size_t i = length_; i < new_len; ++i) {
-            data_[i] = T{};
+        for (size_t i = storage_->length; i < new_len; ++i) {
+            storage_->data[i] = T{};
         }
         
-        length_ = new_len;
+        storage_->length = new_len;
     }
 
     /**
      * Reserves capacity for at least the specified number of elements
      * This is a performance optimization to avoid reallocations during push()
      */
-    void reserve(size_t new_capacity) {
-        if (new_capacity > capacity_) {
+    void reserve(size_t new_capacity) const {
+        if (new_capacity > storage_->capacity) {
             resize_capacity(new_capacity);
         }
     }
@@ -183,84 +149,84 @@ public:
      * Returns the current capacity (number of elements that can be stored without reallocation)
      */
     size_t capacity() const {
-        return capacity_;
+        return storage_->capacity;
     }
 
     // Methods with optimized growth
-    void push(const T& value) {
-        if (length_ >= capacity_) {
-            resize_capacity(calculate_growth(capacity_));
+    void push(const T& value) const {
+        if (storage_->length >= storage_->capacity) {
+            resize_capacity(calculate_growth(storage_->capacity));
         }
-        data_[length_++] = value;
+        storage_->data[storage_->length++] = value;
     }
 
-    void push_back(const T& value) {
+    void push_back(const T& value) const {
         push(value);
     }
 
-    T pop() {
-        if (length_ == 0) {
+    T pop() const {
+        if (storage_->length == 0) {
             throw std::runtime_error("Cannot pop from empty array");
         }
-        return data_[--length_];
+        return storage_->data[--storage_->length];
     }
 
-    void unshift(const T& value) {
-        if (length_ >= capacity_) {
-            resize_capacity(calculate_growth(capacity_));
+    void unshift(const T& value) const {
+        if (storage_->length >= storage_->capacity) {
+            resize_capacity(calculate_growth(storage_->capacity));
         }
         
         // Shift elements right - use memmove for POD types
-        if (std::is_trivially_copyable<T>::value && length_ > 0) {
-            std::memmove(data_ + 1, data_, length_ * sizeof(T));
+        if (std::is_trivially_copyable<T>::value && storage_->length > 0) {
+            std::memmove(storage_->data + 1, storage_->data, storage_->length * sizeof(T));
         } else {
-            for (size_t i = length_; i > 0; --i) {
-                data_[i] = data_[i - 1];
+            for (size_t i = storage_->length; i > 0; --i) {
+                storage_->data[i] = storage_->data[i - 1];
             }
         }
         
-        data_[0] = value;
-        ++length_;
+        storage_->data[0] = value;
+        ++storage_->length;
     }
 
-    T shift() {
-        if (length_ == 0) {
+    T shift() const {
+        if (storage_->length == 0) {
             throw std::runtime_error("Cannot shift from empty array");
         }
         
-        T result = data_[0];
+        T result = storage_->data[0];
         
         // Shift elements left - use memmove for POD types
-        if (std::is_trivially_copyable<T>::value && length_ > 1) {
-            std::memmove(data_, data_ + 1, (length_ - 1) * sizeof(T));
+        if (std::is_trivially_copyable<T>::value && storage_->length > 1) {
+            std::memmove(storage_->data, storage_->data + 1, (storage_->length - 1) * sizeof(T));
         } else {
-            for (size_t i = 1; i < length_; ++i) {
-                data_[i - 1] = data_[i];
+            for (size_t i = 1; i < storage_->length; ++i) {
+                storage_->data[i - 1] = storage_->data[i];
             }
         }
         
-        --length_;
+        --storage_->length;
         return result;
     }
 
     // Resize array to new size
-    void resize(size_t new_size) {
-        if (new_size > capacity_) {
+    void resize(size_t new_size) const {
+        if (new_size > storage_->capacity) {
             resize_capacity(new_size);
         }
         // If shrinking, elements beyond new_size are abandoned
         // If growing, new elements are default-initialized
-        if (new_size > length_) {
-            for (size_t i = length_; i < new_size; ++i) {
-                data_[i] = T();  // Default-initialize new elements
+        if (new_size > storage_->length) {
+            for (size_t i = storage_->length; i < new_size; ++i) {
+                storage_->data[i] = T();  // Default-initialize new elements
             }
         }
-        length_ = new_size;
+        storage_->length = new_size;
     }
 
     int64_t indexOf(const T& value) const {
-        for (size_t i = 0; i < length_; ++i) {
-            if (data_[i] == value) {
+        for (size_t i = 0; i < storage_->length; ++i) {
+            if (storage_->data[i] == value) {
                 return static_cast<int64_t>(i);
             }
         }
@@ -269,47 +235,47 @@ public:
 
     // Concatenate arrays (returns new array)
     Array<T> concat(const Array<T>& other) const {
-        Array<T> result(length_ + other.length_);
+        Array<T> result(storage_->length + other.storage_->length);
         // Copy elements from this array
-        for (size_t i = 0; i < length_; ++i) {
-            result.push(data_[i]);
+        for (size_t i = 0; i < storage_->length; ++i) {
+            result.push(storage_->data[i]);
         }
         // Copy elements from other array
-        for (size_t i = 0; i < other.length_; ++i) {
-            result.push(other.data_[i]);
+        for (size_t i = 0; i < other.storage_->length; ++i) {
+            result.push(other.storage_->data[i]);
         }
         return result;
     }
 
     // Join array elements into a string
     String join(const String& separator = String(",")) const {
-        if (length_ == 0) {
+        if (storage_->length == 0) {
             return String("");
         }
         
-        if (length_ == 1) {
-            return String::from(data_[0]);
+        if (storage_->length == 1) {
+            return String::from(storage_->data[0]);
         }
         
         // Use StringBuilder for efficient concatenation
         // Pre-calculate total size to allocate once
         size_t total_size = 0;
-        for (size_t i = 0; i < length_; ++i) {
-            String elem = String::from(data_[i]);
+        for (size_t i = 0; i < storage_->length; ++i) {
+            String elem = String::from(storage_->data[i]);
             total_size += elem.length();
         }
-        if (length_ > 1) {
-            total_size += separator.length() * (length_ - 1);
+        if (storage_->length > 1) {
+            total_size += separator.length() * (storage_->length - 1);
         }
         
         // Create StringBuilder with pre-calculated capacity
         StringBuilder sb(total_size + 1);
         
         // Build the result
-        sb.append(String::from(data_[0]));
-        for (size_t i = 1; i < length_; ++i) {
+        sb.append(String::from(storage_->data[0]));
+        for (size_t i = 1; i < storage_->length; ++i) {
             sb.append(separator);
-            sb.append(String::from(data_[i]));
+            sb.append(String::from(storage_->data[i]));
         }
         
         return sb.toString();
@@ -320,11 +286,12 @@ public:
     // A callback may change the array: walk it by position, stop at the length it
     // had at the start, and pass a copy of each element
     template<typename F>
-    auto map(F func) const -> Array<decltype(func(data_[0]))> {
-        using R = decltype(func(data_[0]));
-        Array<R> result(length_);
-        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
-            const T element = data_[i];
+    auto map(F func) const -> Array<decltype(func(std::declval<T>()))> {
+        const Array self = *this;
+        using R = decltype(func(std::declval<T>()));
+        Array<R> result(self.storage_->length);
+        for (size_t i = 0, n = self.storage_->length; i < n && i < self.storage_->length; ++i) {
+            const T element = self.storage_->data[i];
             result.push(func(element));
         }
         return result;
@@ -332,9 +299,10 @@ public:
 
     template<typename F>
     Array<T> filter(F predicate) const {
+        const Array self = *this;
         Array<T> result;
-        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
-            const T element = data_[i];
+        for (size_t i = 0, n = self.storage_->length; i < n && i < self.storage_->length; ++i) {
+            const T element = self.storage_->data[i];
             if (predicate(element)) {
                 result.push(element);
             }
@@ -344,9 +312,10 @@ public:
 
     template<typename R, typename F>
     R reduce(F func, R initial) const {
+        const Array self = *this;
         R accumulator = initial;
-        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
-            const T element = data_[i];
+        for (size_t i = 0, n = self.storage_->length; i < n && i < self.storage_->length; ++i) {
+            const T element = self.storage_->data[i];
             accumulator = func(accumulator, element);
         }
         return accumulator;
@@ -354,8 +323,9 @@ public:
 
     template<typename F>
     std::optional<T> find(F predicate) const {
-        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
-            const T element = data_[i];
+        const Array self = *this;
+        for (size_t i = 0, n = self.storage_->length; i < n && i < self.storage_->length; ++i) {
+            const T element = self.storage_->data[i];
             if (predicate(element)) {
                 return element;
             }
@@ -365,8 +335,9 @@ public:
 
     template<typename F>
     int64_t findIndex(F predicate) const {
-        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
-            const T element = data_[i];
+        const Array self = *this;
+        for (size_t i = 0, n = self.storage_->length; i < n && i < self.storage_->length; ++i) {
+            const T element = self.storage_->data[i];
             if (predicate(element)) {
                 return static_cast<int64_t>(i);
             }
@@ -376,8 +347,9 @@ public:
 
     template<typename F>
     bool some(F predicate) const {
-        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
-            const T element = data_[i];
+        const Array self = *this;
+        for (size_t i = 0, n = self.storage_->length; i < n && i < self.storage_->length; ++i) {
+            const T element = self.storage_->data[i];
             if (predicate(element)) {
                 return true;
             }
@@ -387,8 +359,9 @@ public:
 
     template<typename F>
     bool every(F predicate) const {
-        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
-            const T element = data_[i];
+        const Array self = *this;
+        for (size_t i = 0, n = self.storage_->length; i < n && i < self.storage_->length; ++i) {
+            const T element = self.storage_->data[i];
             if (!predicate(element)) {
                 return false;
             }
@@ -398,8 +371,9 @@ public:
 
     template<typename F>
     void forEach(F func) const {
-        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
-            const T element = data_[i];
+        const Array self = *this;
+        for (size_t i = 0, n = self.storage_->length; i < n && i < self.storage_->length; ++i) {
+            const T element = self.storage_->data[i];
             func(element);
         }
     }
@@ -413,11 +387,19 @@ public:
      * Returns default value for out-of-bounds or negative indices
      * Equivalent to JavaScript: arr[index] || defaultValue
      */
-    T get_or_default(int index, const T& defaultValue = T{}) const {
-        if (index < 0 || index >= static_cast<int>(length_)) {
+    // Two overloads: a default argument would build a T{} on every call
+    T get_or_default(int index) const {
+        if (index < 0 || index >= static_cast<int>(storage_->length)) {
+            return T{};
+        }
+        return storage_->data[static_cast<size_t>(index)];
+    }
+
+    T get_or_default(int index, const T& defaultValue) const {
+        if (index < 0 || index >= static_cast<int>(storage_->length)) {
             return defaultValue;
         }
-        return data_[static_cast<size_t>(index)];
+        return storage_->data[static_cast<size_t>(index)];
     }
 
     /**
@@ -425,11 +407,11 @@ public:
      * For performance-critical code where bounds are known to be valid
      */
     T& at_ref(int index) {
-        return data_[static_cast<size_t>(index)];
+        return storage_->data[static_cast<size_t>(index)];
     }
 
     const T& at_ref(int index) const {
-        return data_[static_cast<size_t>(index)];
+        return storage_->data[static_cast<size_t>(index)];
     }
 
     /**
@@ -448,66 +430,80 @@ public:
      * Direct element assignment without bounds checking or resize
      * For performance-critical code where bounds are known to be valid
      */
-    void set_unchecked(int index, const T& value) {
-        data_[static_cast<size_t>(index)] = value;
+    void set_unchecked(int index, const T& value) const {
+        storage_->data[static_cast<size_t>(index)] = value;
     }
 
     /**
      * Element assignment with inline bounds checking and auto-resize
      * More efficient than IIFE pattern for dynamic array access
      */
-    void set(int index, const T& value) {
+    void set(int index, const T& value) const {
         size_t idx = static_cast<size_t>(index);
-        if (idx >= length_) {
+        if (idx >= storage_->length) {
             resize(idx + 1);
         }
-        data_[idx] = value;
+        storage_->data[idx] = value;
     }
 
     Array<T> slice(int64_t start = 0, int64_t end = -1) const {
-        if (start < 0) start = std::max(int64_t(0), int64_t(length_) + start);
-        if (end < 0) end = length_;
-        if (end > int64_t(length_)) end = length_;
+        if (start < 0) start = std::max(int64_t(0), int64_t(storage_->length) + start);
+        if (end < 0) end = storage_->length;
+        if (end > int64_t(storage_->length)) end = storage_->length;
         if (start >= end) return Array<T>();
 
         Array<T> result;
         for (int64_t i = start; i < end; ++i) {
-            result.push(data_[i]);
+            result.push(storage_->data[i]);
         }
         return result;
     }
 
     template<typename F>
-    Array<T> sort(F comparator) {
+    Array<T> sort(F comparator) const {
+        // The comparator may grow the array, which moves it to a new buffer and
+        // leaves this one in place
+        const Array self = *this;
+        T* data = self.storage_->data;
+        const size_t n = self.storage_->length;
         // JavaScript comparators return number (negative/zero/positive)
         // C++ std::sort expects bool comparator
-        std::sort(data_, data_ + length_, [&](const T& a, const T& b) {
+        std::sort(data, data + n, [&](const T& a, const T& b) {
             auto result = comparator(a, b);
             return result < 0;
         });
-        return *this;
+        // As in TypeScript, the sorted elements go back and added ones stay
+        self.storage_->length = std::max(self.storage_->length, n);
+        if (self.storage_->data != data) {
+            std::copy(data, data + n, self.storage_->data);
+        }
+        return self;
     }
 
-    Array<T> reverse() {
-        std::reverse(data_, data_ + length_);
+    Array<T> reverse() const {
+        std::reverse(storage_->data, storage_->data + storage_->length);
         return *this;
     }
 
     // Check if array includes a value
     bool includes(const T& searchElement) const {
-        for (size_t i = 0; i < length_; ++i) {
-            if (data_[i] == searchElement) {
+        for (size_t i = 0; i < storage_->length; ++i) {
+            if (storage_->data[i] == searchElement) {
                 return true;
             }
         }
         return false;
     }
 
+    // As in TypeScript, === asks whether two values are the same array
+    bool operator==(const Array& other) const { return storage_ == other.storage_; }
+    bool operator!=(const Array& other) const { return storage_ != other.storage_; }
+
     // Iterators for range-based for loops
-    T* begin() { return data_; }
-    T* end() { return data_ + length_; }
-    const T* begin() const { return data_; }
-    const T* end() const { return data_ + length_; }
+    T* begin() { return storage_->data; }
+    T* end() { return storage_->data + storage_->length; }
+    const T* begin() const { return storage_->data; }
+    const T* end() const { return storage_->data + storage_->length; }
 };
 
 // String::split() implementation (must be after Array is defined)

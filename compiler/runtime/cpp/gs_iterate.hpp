@@ -34,11 +34,11 @@ struct Iterations {
 
 struct IterationEnd {};
 
-/** An array, by index. C is a reference unless the array is a temporary */
-template<typename C>
+/** An array, by index. Holds its own handle, so the loop keeps the array */
+template<typename T>
 class ArrayRange {
 public:
-  explicit ArrayRange(C&& array) : array_(std::forward<C>(array)) {}
+  explicit ArrayRange(const Array<T>& array) : array_(array) {}
 
   struct iterator {
     ArrayRange* range;
@@ -55,7 +55,7 @@ public:
   IterationEnd end() { return {}; }
 
 private:
-  C array_;
+  Array<T> array_;
 };
 
 /** A map or set, by slot, skipping the deleted ones */
@@ -86,14 +86,13 @@ private:
   C table_;
 };
 
+// All three, or the fallback below would be the better match for some arrays
 template<typename T>
-ArrayRange<Array<T>&> iterate(Array<T>& array) { return ArrayRange<Array<T>&>(array); }
+ArrayRange<T> iterate(Array<T>& array) { return ArrayRange<T>(array); }
 template<typename T>
-ArrayRange<const Array<T>&> iterate(const Array<T>& array) {
-  return ArrayRange<const Array<T>&>(array);
-}
+ArrayRange<T> iterate(const Array<T>& array) { return ArrayRange<T>(array); }
 template<typename T>
-ArrayRange<Array<T>> iterate(Array<T>&& array) { return ArrayRange<Array<T>>(std::move(array)); }
+ArrayRange<T> iterate(Array<T>&& array) { return ArrayRange<T>(array); }
 
 template<typename K, typename V>
 SlotRange<Map<K, V>&> iterate(Map<K, V>& map) { return SlotRange<Map<K, V>&>(map); }
