@@ -10,6 +10,20 @@ import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts } from '../ir/builder.js';
 import { DeclaredOwnership } from './declared-ownership.js';
 
+/** `declare ...` describes something that exists elsewhere */
+function isAmbient(node: ts.Statement): boolean {
+  return ts.canHaveModifiers(node) &&
+    !!ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.DeclareKeyword);
+}
+
+/** A statement that only concerns types and names */
+function isTypeOnly(node: ts.Statement): boolean {
+  return ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) ||
+    ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ||
+    (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) ||
+    (ts.isFunctionDeclaration(node) && !node.body) || isAmbient(node);
+}
+
 export class IRLowering {
   private builder = new IRBuilder();
   private typeChecker!: ts.TypeChecker;
@@ -120,11 +134,11 @@ export class IRLowering {
     ts.forEachChild(sourceFile, (node) => {
       // Special handling for variable statements at top level
       if (ts.isVariableStatement(node)) {
-        const varDecl = node.declarationList.declarations[0];
-        if (varDecl && varDecl.initializer) {
+        if (!isAmbient(node)) {
+          const varDecl = this.singleDeclaration(node.declarationList, sourceFile);
           // Check if variable is immutable (const) AND initializer is compile-time constant
           const isConst = (node.declarationList.flags & ts.NodeFlags.Const) !== 0;
-          if (isConst && this.isCompileTimeConstant(varDecl.initializer)) {
+          if (isConst && varDecl.initializer && this.isCompileTimeConstant(varDecl.initializer)) {
             // Treat as const declaration
             const decl = this.lowerDeclaration(node, sourceFile);
             if (decl) declarations.push(decl);
@@ -282,6 +296,9 @@ export class IRLowering {
 
     for (const member of node.members) {
       if (ts.isPropertyDeclaration(member)) {
+        if (member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)) {
+          this.unsupported(member, sourceFile, 'static properties are not supported yet');
+        }
         const fieldName = member.name.getText(sourceFile);
         const fieldType = this.lowerTypeNode(member.type, sourceFile);
         const isReadonly = member.modifiers?.some(m => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false;
@@ -320,6 +337,9 @@ export class IRLowering {
       } else if (ts.isMethodDeclaration(member)) {
         const method = this.lowerMethod(member, sourceFile);
         if (method) methods.push(method);
+      } else if (!ts.isSemicolonClassElement(member) && !ts.isIndexSignatureDeclaration(member)) {
+        // Getters, setters and static blocks
+        this.unsupported(member, sourceFile, 'this class member is not supported yet');
       }
     }
 
@@ -411,10 +431,12 @@ export class IRLowering {
    * Lower a TypeScript statement to AST-level IR statement
    */
   private lowerStatementAST(node: ts.Statement, sourceFile: ts.SourceFile): IRStatement | null {
+    // Nothing to run
+    if (ts.isEmptyStatement(node) || isTypeOnly(node)) return null;
+
     // Variable declaration
     if (ts.isVariableStatement(node)) {
-      const decl = node.declarationList.declarations[0];
-      if (!decl) return null;
+      const decl = this.singleDeclaration(node.declarationList, sourceFile);
 
       const name = decl.name.getText(sourceFile);
       const type = this.lowerType(decl, sourceFile);
@@ -565,8 +587,8 @@ export class IRLowering {
       let init: IRStatement | null = null;
       if (node.initializer) {
         if (ts.isVariableDeclarationList(node.initializer)) {
-          const decl = node.initializer.declarations[0];
-          if (decl) {
+          const decl = this.singleDeclaration(node.initializer, sourceFile);
+          {
             const name = decl.name.getText(sourceFile);
             const type = this.lowerType(decl, sourceFile);
             const initializer = decl.initializer ? this.lowerExpression(decl.initializer, sourceFile, type) : undefined;
@@ -598,6 +620,7 @@ export class IRLowering {
     
     // For-of statement
     if (ts.isForOfStatement(node)) {
+      if (node.awaitModifier) this.unsupported(node, sourceFile, 'for await is not supported yet');
       // Get the loop variable
       const varDecl = node.initializer;
       let varName: string;
@@ -611,8 +634,7 @@ export class IRLowering {
         // Track variable type for identifier lookups
         this.declaredVariables.set(varName, varType);
       } else {
-        // Shouldn't happen for valid for-of
-        return null;
+        this.unsupported(node, sourceFile, 'declare the loop variable in the for statement');
       }
       
       // Get the iterable expression
@@ -624,6 +646,10 @@ export class IRLowering {
         : [this.lowerStatementAST(node.statement, sourceFile)].filter((s): s is IRStatement => s !== null);
       
       return stmts.forOf(varName, varType, iterable, body);
+    }
+
+    if ((ts.isBreakStatement(node) || ts.isContinueStatement(node)) && node.label) {
+      this.unsupported(node, sourceFile, 'labels are not supported yet');
     }
 
     // Break statement
@@ -658,7 +684,21 @@ export class IRLowering {
       return stmts.functionDecl(name, params, returnType, body, async);
     }
 
-    return null;
+    // Anything left would otherwise disappear from the program
+    return this.unsupported(node, sourceFile);
+  }
+
+  /** The declaration of `const a = 1`; lists and patterns are not translated */
+  private singleDeclaration(
+    list: ts.VariableDeclarationList,
+    sourceFile: ts.SourceFile
+  ): ts.VariableDeclaration {
+    const [first, second] = list.declarations;
+    if (second) this.unsupported(list, sourceFile, 'declare one variable per statement');
+    if (!ts.isIdentifier(first.name)) {
+      this.unsupported(list, sourceFile, 'destructuring is not supported yet');
+    }
+    return first;
   }
 
   /**
@@ -828,38 +868,8 @@ export class IRLowering {
         break; // No more statements after return
       }
       
-      // Check if this is a throw statement
       if (ts.isThrowStatement(stmt)) {
-        // For now, treat throw like return (terminates the block)
-        // In the future, this needs proper exception handling IR
-        if (stmt.expression) {
-          this.lowerExpr(stmt.expression, sourceFile); // Evaluate expression but don't use yet
-        }
-        // TODO: Add proper throw terminator or instruction
-        // For now, just skip the throw statement to prevent empty bodies
-        console.warn('Warning: throw statement not yet implemented in IR');
-        continue;
-      }
-      
-      // Check if this is a try statement
-      if (ts.isTryStatement(stmt)) {
-        // For now, lower the try block contents directly
-        // In the future, need proper exception handling IR
-        console.warn('Warning: try/catch statement not yet fully implemented in IR');
-        
-        // Lower try block
-        for (const tryStmt of stmt.tryBlock.statements) {
-          if (ts.isReturnStatement(tryStmt)) {
-            const returnValue = tryStmt.expression ? this.lowerExpr(tryStmt.expression, sourceFile) : undefined;
-            terminator = { kind: 'return', value: returnValue };
-            break;
-          }
-          const instr = this.lowerStatement(tryStmt, sourceFile);
-          if (instr) instructions.push(instr);
-        }
-        
-        // TODO: Handle catch clause and finally block properly
-        continue;
+        this.unsupportedInArrow(stmt, sourceFile);
       }
       
       const instr = this.lowerStatement(stmt, sourceFile);
@@ -869,10 +879,18 @@ export class IRLowering {
     return this.builder.block(instructions, terminator);
   }
 
+  private unsupportedInArrow(node: ts.Statement, sourceFile: ts.SourceFile): never {
+    return this.unsupported(
+      node, sourceFile, 'not supported in an arrow function yet; use a function declaration'
+    );
+  }
+
   private lowerStatement(node: ts.Statement, sourceFile: ts.SourceFile): IRInstruction | null {
+    if (ts.isEmptyStatement(node) || isTypeOnly(node)) return null;
+
     if (ts.isVariableStatement(node)) {
-      const decl = node.declarationList.declarations[0];
-      if (!decl || !decl.initializer) return null;
+      const decl = this.singleDeclaration(node.declarationList, sourceFile);
+      if (!decl.initializer) this.unsupportedInArrow(node, sourceFile);
 
       const name = decl.name.getText(sourceFile);
       const type = this.lowerType(decl, sourceFile);
@@ -1029,15 +1047,8 @@ export class IRLowering {
       };
     }
 
-    // If statements are handled at block level, not as instructions
-    // They generate multiple blocks with branch terminators
-    if (ts.isIfStatement(node)) {
-      // TODO: Implement if/else lowering with block generation
-      // For now, return null and handle at a higher level
-      return null;
-    }
-
-    return null;
+    // if, loops, try and the rest have no translation here
+    return this.unsupportedInArrow(node, sourceFile);
   }
 
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
