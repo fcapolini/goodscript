@@ -132,6 +132,48 @@ console.log(h.node === null);
 `)).toEqual(['true', 'true', 'true']);
   });
 
+  it('should turn constructor parameter properties into fields', () => {
+    expect(run(`
+class Point {
+  sum: number = 100;
+  constructor(public x: number, private y: number, readonly z: number, scale: number) {
+    this.sum = this.x + this.y + this.z + scale;
+  }
+  getY(): number { return this.y; }
+}
+const p = new Point(1, 2, 3, 4);
+console.log(p.x);
+console.log(p.getY());
+console.log(p.z);
+console.log(p.sum);
+`)).toEqual(['1', '2', '3', '10']);
+  });
+
+  it('should set parameter properties before other field initializers', () => {
+    expect(run(`
+class Square {
+  area: number = this.side * this.side;
+  constructor(public side: number) {}
+}
+const s = new Square(3);
+console.log(s.area);
+`)).toEqual(['9']);
+  });
+
+  it('should support parameter properties in a hierarchy', () => {
+    expect(run(`
+interface Named { name: string; }
+class Base { constructor(public id: number) {} }
+class Entry extends Base implements Named {
+  constructor(id: number, public name: string) { super(id + 1); }
+}
+function describe_(n: Named): string { return n.name; }
+const e = new Entry(1, "entry");
+console.log(e.id);
+console.log(describe_(e));
+`)).toEqual(['2', 'entry']);
+  });
+
   it('should inherit fields and their initial values', () => {
     expect(run(`
 class Item { id: number = 7; }

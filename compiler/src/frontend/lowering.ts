@@ -266,6 +266,7 @@ export class IRLowering {
     if (!name) return null;
 
     const fields: IRField[] = [];
+    const parameterFields: IRField[] = [];
     const methods: Array<{ name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; isStatic: boolean }> = [];
     let constructor: { params: { name: string; type: IRType }[]; body: IRFunctionBody; superArgs?: IRExpression[] } | undefined = undefined;
 
@@ -293,6 +294,19 @@ export class IRLowering {
           body.statements.shift();
         }
         constructor = { params, body, superArgs };
+
+        // constructor(public x: T) declares a field and assigns it
+        member.parameters.forEach((p, i) => {
+          if (!ts.isParameterPropertyDeclaration(p, member)) return;
+          const { name, type } = params[i];
+          parameterFields.push({
+            name,
+            type,
+            isReadonly: p.modifiers?.some(m => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false,
+            isOptional: !!p.questionToken,
+            initializer: { kind: 'identifier', name, type },
+          });
+        });
       } else if (ts.isMethodDeclaration(member)) {
         const method = this.lowerMethod(member, sourceFile);
         if (method) methods.push(method);
@@ -302,7 +316,8 @@ export class IRLowering {
     return {
       kind: 'class',
       name,
-      fields,
+      // Parameter properties first: other initializers may read them
+      fields: [...parameterFields, ...fields],
       methods,
       constructor,
       extends: this.baseNames(node, ts.SyntaxKind.ExtendsKeyword)[0],
