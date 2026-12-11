@@ -4,8 +4,9 @@
  * Verify that the compiler infrastructure is working
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { compile } from '../src/compiler.js';
+import { Parser } from '../src/frontend/parser.js';
 import { IRBuilder, types, expr } from '../src/ir/builder.js';
 import { BinaryOp, Ownership } from '../src/ir/types.js';
 
@@ -29,6 +30,46 @@ describe('Compiler Infrastructure', () => {
 
     // Should succeed even with empty input
     expect(result.success).toBe(true);
+  });
+});
+
+describe('Ownership analysis in compile()', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // compile() does not read files from disk yet, so supply the sources here
+  function compileSource(source: string, mode: 'gc' | 'ownership') {
+    const createProgram = Parser.prototype.createProgram;
+    vi.spyOn(Parser.prototype, 'createProgram').mockImplementation(function (this: Parser) {
+      return createProgram.call(this, new Map([['main-gs.ts', source]]));
+    });
+    return compile({ files: ['main-gs.ts'], mode });
+  }
+
+  // An unqualified field behind an alias: needs lowered types, not source text
+  const cycle = `
+type Parent = share<A>;
+class A { child?: B; }
+class B { parent?: Parent; }
+`;
+
+  it('should reject a share<T> cycle in ownership mode', async () => {
+    const result = await compileSource(cycle, 'ownership');
+
+    expect(result.success).toBe(false);
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({ code: 'GS302', severity: 'error' }),
+    ]);
+  });
+
+  it('should only warn about a share<T> cycle in GC mode', async () => {
+    const result = await compileSource(cycle, 'gc');
+
+    expect(result.success).toBe(true);
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({ code: 'GS302', severity: 'warning' }),
+    ]);
   });
 });
 

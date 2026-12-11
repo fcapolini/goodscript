@@ -1376,6 +1376,10 @@ export class IRLowering {
         return types.void();
     }
 
+    if (ts.isParenthesizedTypeNode(typeNode)) {
+      return this.lowerTypeNode(typeNode.type, sourceFile);
+    }
+
     // Handle union types (A | B)
     if (ts.isUnionTypeNode(typeNode)) {
       const types_arr = typeNode.types.map(t => this.lowerTypeNode(t, sourceFile));
@@ -1404,9 +1408,7 @@ export class IRLowering {
         
         if (typeNode.typeArguments && typeNode.typeArguments.length > 0) {
           const inner = this.lowerTypeNode(typeNode.typeArguments[0], sourceFile);
-          if (inner.kind === 'class') {
-            return { ...inner, ownership };
-          }
+          return this.withOwnership(inner, ownership);
         }
       }
 
@@ -1445,6 +1447,27 @@ export class IRLowering {
     }
 
     return types.void();
+  }
+
+  /**
+   * Apply an own<T>, share<T> or use<T> wrapper to the lowered T.
+   * Types that hold no references (primitives, functions) are unchanged.
+   */
+  private withOwnership(type: IRType, ownership: Ownership): IRType {
+    switch (type.kind) {
+      case 'class':
+      case 'interface':
+      case 'struct':
+      case 'array':
+      case 'map':
+        return { ...type, ownership };
+      case 'union':
+        return { ...type, types: type.types.map(t => this.withOwnership(t, ownership)) };
+      case 'nullable':
+        return { ...type, inner: this.withOwnership(type.inner, ownership) };
+      default:
+        return type;
+    }
   }
 
   /**

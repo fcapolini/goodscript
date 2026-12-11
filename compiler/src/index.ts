@@ -6,6 +6,7 @@
 
 export * from './ir/index.js';
 export * from './frontend/index.js';
+export * from './analysis/ownership.js';
 export * from './backend/index.js';
 export * from './optimizer/index.js';
 

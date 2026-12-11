@@ -426,6 +426,27 @@ class Node {
 
   const cpp = ['--gsTarget', 'cpp', '--gsCodegen'];
 
+  it.each([
+    ['share<> around an array', 'share<Node[]>'],
+    ['share<> around Array<T>', 'share<Array<Node>>'],
+    ['share<> around a Map', 'share<Map<string, Node>>'],
+    ['share<> around a nullable array', 'share<Node[] | null>'],
+    ['a parenthesized element type', '(share<Node> | null)[]'],
+  ])('should detect a cycle through %s', async (_, type) => {
+    const source = `class Node {\n  next?: ${type};\n}\n`;
+    const result = await compileSource(source, [...cpp, '--gsMemory', 'ownership']);
+
+    expect(result.success).toBe(false);
+    expect(result.errors).toEqual([expect.stringContaining('GS301')]);
+  });
+
+  it('should not treat use<> around an array as ownership', async () => {
+    const source = 'class Node {\n  peers?: use<share<Node>[]>;\n}\n';
+    const result = await compileSource(source, [...cpp, '--gsMemory', 'ownership']);
+
+    expect(result.success).toBe(true);
+  });
+
   it('should reject self-referencing share<T> in ownership mode', async () => {
     const result = await compileSource(selfReference, [...cpp, '--gsMemory', 'ownership']);
 
