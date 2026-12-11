@@ -310,6 +310,8 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
     outDir: options.outDir || 'dist',
     sourceMap: options.sourceMap,
     skipLibCheck: true, // Skip type checking of declaration files
+    // The C++ backend reads from the types where a value can be absent
+    ...(options.gsTarget === 'cpp' ? { strictNullChecks: true } : {}),
   };
   
   return ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions);

@@ -16,6 +16,59 @@ function isAmbient(node: ts.Statement): boolean {
     !!ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.DeclareKeyword);
 }
 
+/** The types a std::optional holds: references can be null by themselves */
+function isValueType(type: IRType): boolean {
+  return type.kind === 'primitive' &&
+    type.type !== PrimitiveType.Void && type.type !== PrimitiveType.Never;
+}
+
+function isAbsentType(type: IRType): boolean {
+  return (type.kind === 'primitive' && type.type === PrimitiveType.Void) ||
+    (type.kind === 'nullable' && isAbsentType(type.inner));
+}
+
+/** T | undefined (or null) for a primitive T */
+function isOptionalType(type: IRType): boolean {
+  if (type.kind !== 'union') return false;
+  const present = type.types.filter(t => !isAbsentType(t));
+  return present.length === 1 && present.length < type.types.length && isValueType(present[0]);
+}
+
+function presentType(type: IRType): IRType {
+  return type.kind === 'union' ? type.types.find(t => !isAbsentType(t)) ?? type : type;
+}
+
+function optionalOf(type: IRType): IRType {
+  return isValueType(type) ? types.union([type, types.void()]) : type;
+}
+
+/** A type the checker could not work out, which says nothing about absence */
+function isUnknown(type: ts.Type): boolean {
+  return !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
+}
+
+/** Is this the target of `=`, or being compared with null or undefined? */
+function isAssignedOrTested(node: ts.Expression): boolean {
+  let child: ts.Node = node;
+  while (ts.isParenthesizedExpression(child.parent)) child = child.parent;
+  const parent = child.parent;
+  if (!ts.isBinaryExpression(parent)) return false;
+  const operator = parent.operatorToken.kind;
+  if (operator === ts.SyntaxKind.EqualsToken) return parent.left === child;
+  if (operator !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
+      operator !== ts.SyntaxKind.ExclamationEqualsEqualsToken) return false;
+  const other = parent.left === child ? parent.right : parent.left;
+  return other.kind === ts.SyntaxKind.NullKeyword ||
+    (ts.isIdentifier(other) && other.text === 'undefined');
+}
+
+/** Is the expression under a `!`? */
+function isAsserted(node: ts.Expression): boolean {
+  let parent = node.parent;
+  while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  return ts.isNonNullExpression(parent);
+}
+
 const ARITHMETIC = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
   ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken,
@@ -54,6 +107,7 @@ export class IRLowering {
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
   private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
+  private strictNulls = false; // without it the checker leaves out null and undefined
   private aliasTypeArguments = new Map<string, IRType>();
   private currentFunctionIsAsync = false;
   private ownershipLookup: DeclaredOwnership | undefined;
@@ -68,6 +122,8 @@ export class IRLowering {
 
   lower(program: ts.Program): IRProgram {
     this.typeChecker = program.getTypeChecker();
+    const options = program.getCompilerOptions();
+    this.strictNulls = options.strictNullChecks ?? options.strict ?? false;
     this.ownershipLookup = undefined;
     this.findNominalInterfaces(program);
     const modules: IRModule[] = [];
@@ -288,7 +344,7 @@ export class IRLowering {
 
     const params = node.parameters.map(p => ({
       name: p.name.getText(sourceFile),
-      type: this.lowerTypeNode(p.type, sourceFile),
+      type: this.lowerDeclared(p, sourceFile),
     }));
 
     const returnType = this.lowerTypeNode(node.type, sourceFile);
@@ -325,7 +381,7 @@ export class IRLowering {
           this.unsupported(member, sourceFile, 'static properties are not supported yet');
         }
         const fieldName = member.name.getText(sourceFile);
-        const fieldType = this.lowerTypeNode(member.type, sourceFile);
+        const fieldType = this.lowerDeclared(member, sourceFile);
         const isReadonly = member.modifiers?.some(m => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false;
         const initializer = member.initializer ? this.lowerExpression(member.initializer, sourceFile, fieldType) : undefined;
         const isOptional = !!member.questionToken;
@@ -333,7 +389,7 @@ export class IRLowering {
       } else if (ts.isConstructorDeclaration(member)) {
         const params = member.parameters.map(p => ({
           name: p.name.getText(sourceFile),
-          type: this.lowerTypeNode(p.type, sourceFile),
+          type: this.lowerDeclared(p, sourceFile),
         }));
         const body = member.body ? this.lowerFunctionBody(member.body, sourceFile) : this.builder.functionBody([]);
 
@@ -390,13 +446,13 @@ export class IRLowering {
     for (const member of node.members) {
       if (ts.isPropertySignature(member)) {
         const propName = member.name.getText(sourceFile);
-        const propType = this.lowerTypeNode(member.type, sourceFile);
+        const propType = this.lowerDeclared(member, sourceFile);
         properties.push({ name: propName, type: propType });
       } else if (ts.isMethodSignature(member)) {
         const methodName = member.name.getText(sourceFile);
         const params = member.parameters.map(p => ({
           name: p.name.getText(sourceFile),
-          type: this.lowerTypeNode(p.type, sourceFile),
+          type: this.lowerDeclared(p, sourceFile),
         }));
         const returnType = this.lowerTypeNode(member.type, sourceFile);
         methods.push({ name: methodName, params, returnType });
@@ -418,7 +474,7 @@ export class IRLowering {
     
     const params = node.parameters.map(p => ({
       name: p.name.getText(sourceFile),
-      type: this.lowerTypeNode(p.type, sourceFile),
+      type: this.lowerDeclared(p, sourceFile),
     }));
 
     const returnType = this.lowerTypeNode(node.type, sourceFile);
@@ -697,7 +753,7 @@ export class IRLowering {
 
       const params = node.parameters.map(p => ({
         name: p.name.getText(sourceFile),
-        type: this.lowerTypeNode(p.type, sourceFile),
+        type: this.lowerDeclared(p, sourceFile),
       }));
 
       const returnType = this.lowerTypeNode(node.type, sourceFile);
@@ -885,6 +941,51 @@ export class IRLowering {
    * TODO: Phase out once we convert AST-level statements to SSA blocks
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
+    return this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
+  }
+
+  /**
+   * A variable or property held as std::optional gives its value where
+   * TypeScript has established that there is one
+   */
+  private narrowed(node: ts.Expression, value: IRExpr): IRExpr {
+    const isRead = (ts.isIdentifier(node) && node.text !== 'undefined') ||
+      ts.isPropertyAccessExpression(node);
+    if (!this.strictNulls || !isRead || !isOptionalType(value.type)) return value;
+    const here = this.typeChecker.getTypeAtLocation(node);
+    if (isAssignedOrTested(node) || isUnknown(here) || this.mayBeAbsent(here)) return value;
+    return this.unwrap(value);
+  }
+
+  private unwrap(value: IRExpr): IRExpr {
+    const present = presentType(value.type);
+    const method = expr.fieldAccess(value, 'value', types.function([], present), false);
+    return expr.call(method, [], present);
+  }
+
+  private mayBeAbsent(type: ts.Type): boolean {
+    const parts = type.isUnion() ? type.types : [type];
+    return parts.some(p => p.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null));
+  }
+
+  /**
+   * How a variable or property is held, which narrowing does not change: the
+   * inferred type, made optional or not as its declaration says
+   */
+  private asDeclared(name: ts.Node, inferred: IRType): IRType {
+    const symbol = this.strictNulls ? this.typeChecker.getSymbolAtLocation(name) : undefined;
+    if (!symbol?.valueDeclaration) return inferred;
+    const declared = this.typeChecker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration);
+    if (isUnknown(declared)) return inferred;
+    if (!this.mayBeAbsent(declared)) {
+      return isOptionalType(inferred) ? presentType(inferred) : inferred;
+    }
+    if (isOptionalType(inferred)) return inferred;
+    const converted = this.convertTsTypeToIRType(declared);
+    return isOptionalType(converted) ? converted : inferred;
+  }
+
+  private lowerValue(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
     // Literals
     if (ts.isNumericLiteral(node)) {
       return expr.literal(parseFloat(node.text), types.number());
@@ -908,7 +1009,7 @@ export class IRLowering {
     }
 
     if (node.kind === ts.SyntaxKind.NullKeyword) {
-      return expr.literal(null, types.nullable(types.void()));
+      return expr.literal(null, this.emptyOptional(node) ?? types.nullable(types.void()));
     }
 
     if (node.kind === ts.SyntaxKind.UndefinedKeyword) {
@@ -968,7 +1069,7 @@ export class IRLowering {
       
       // Handle undefined as a special literal (it's an identifier in TypeScript, not a keyword)
       if (name === 'undefined') {
-        return expr.literal(null, types.void());
+        return expr.literal(null, this.emptyOptional(node) ?? types.void());
       }
       
       // Handle 'this' keyword - keep it as-is, it's valid in C++ class methods
@@ -983,7 +1084,7 @@ export class IRLowering {
       // That table is keyed by name alone, so ownership comes from the symbol
       const declared = this.declaredVariables.get(name);
       const type = declared ? this.declaredOwnership.apply(declared, node) : this.inferType(node);
-      return expr.variable(name, 0, type);
+      return expr.variable(name, 0, this.asDeclared(node, type));
     }
 
     // Call expression
@@ -995,7 +1096,7 @@ export class IRLowering {
     if (ts.isPropertyAccessExpression(node)) {
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
-      const type = this.inferType(node);
+      const type = this.asDeclared(node.name, this.inferType(node));
       const optional = !!node.questionDotToken;  // true for optional chaining (obj?.field)
       return expr.fieldAccess(object, property, type, optional);
     }
@@ -1053,9 +1154,10 @@ export class IRLowering {
       return this.lowerAssertion(node, sourceFile, expectedType);
     }
 
-    // `x!` only informs the type checker: the value is x
+    // `x!` says there is a value: an optional gives it up
     if (ts.isNonNullExpression(node)) {
-      return this.lowerExpr(node.expression, sourceFile, expectedType);
+      const value = this.lowerExpr(node.expression, sourceFile, expectedType);
+      return this.strictNulls && isOptionalType(value.type) ? this.unwrap(value) : value;
     }
 
     // New expression
@@ -1242,7 +1344,8 @@ export class IRLowering {
       if (!p.type && paramType.kind === 'primitive' && paramType.type === PrimitiveType.Void) {
         // If we have a contextual type from the parent call expression
         if (contextualType) {
-          const callSignatures = contextualType.getCallSignatures();
+          // An optional callback, such as sort's, is a function or undefined
+          const callSignatures = this.typeChecker.getNonNullableType(contextualType).getCallSignatures();
           if (callSignatures.length > 0) {
             const sig = callSignatures[0];
             if (sig.parameters.length > paramIndex) {
@@ -1334,6 +1437,20 @@ export class IRLowering {
     return expr.unary(op, operand, type);
   }
 
+  /** Is the method one of TypeScript's own, rather than the program's? */
+  private isLibraryCall(node: ts.CallExpression): boolean {
+    const declaration = this.typeChecker.getResolvedSignature(node)?.declaration;
+    return !!declaration?.getSourceFile().isDeclarationFile;
+  }
+
+  /** The type of a null or undefined that stands for an empty optional */
+  private emptyOptional(node: ts.Expression): IRType | undefined {
+    if (!this.strictNulls) return undefined;
+    const expected = this.typeChecker.getContextualType(node);
+    const type = expected && this.convertTsTypeToIRType(expected);
+    return type && isOptionalType(type) ? type : undefined;
+  }
+
   private getCompoundAssignmentOp(kind: ts.SyntaxKind): BinaryOp | null {
     switch (kind) {
       case ts.SyntaxKind.PlusEqualsToken: return BinaryOp.Add;
@@ -1366,11 +1483,21 @@ export class IRLowering {
         return this.lowerExpr(arg, sourceFile);
       });
       
-      const type = this.inferType(node);
+      let type = this.inferType(node);
+      let name = method;
+      if (isOptionalType(type) && this.isLibraryCall(node)) {
+        // get(), pop() and shift() can say there was nothing. Under `!` they give
+        // the type's default instead, as reading past the end of an array does
+        const canSayNothing =
+          (object.type.kind === 'map' && method === 'get') ||
+          (object.type.kind === 'array' && (method === 'pop' || method === 'shift'));
+        if (isAsserted(node)) type = presentType(type);
+        else if (canSayNothing) name = `try_${method}`;
+      }
       
       // Convert to regular call with fieldAccess callee (preserves optional flag)
       const memberType = this.inferType(node.expression);
-      const callee = expr.fieldAccess(object, method, memberType, optional);
+      const callee = expr.fieldAccess(object, name, memberType, optional);
       return expr.call(callee, args, type);
     }
     
@@ -1607,6 +1734,15 @@ export class IRLowering {
     return types.union(unionTypes);
   }
 
+  /** The declared type of a parameter or property, where `?` adds undefined */
+  private lowerDeclared(
+    node: ts.ParameterDeclaration | ts.PropertyDeclaration | ts.PropertySignature,
+    sourceFile: ts.SourceFile
+  ): IRType {
+    const type = this.lowerTypeNode(node.type, sourceFile);
+    return node.questionToken ? optionalOf(type) : type;
+  }
+
   private lowerType(decl: ts.VariableDeclaration, sourceFile: ts.SourceFile): IRType {
     if (decl.type) {
       return this.lowerTypeNode(decl.type, sourceFile);
@@ -1685,6 +1821,15 @@ export class IRLowering {
     }
     if (tsType.flags & ts.TypeFlags.Null) {
       return types.void(); // Treat null as void in IR (will be enhanced with ownership system)
+    }
+    
+    // T | null and T | undefined: an optional for a primitive T, and for
+    // anything else just T, whose references can be null
+    if (tsType.isUnion() && this.mayBeAbsent(tsType)) {
+      const present = this.typeChecker.getNonNullableType(tsType);
+      if (present !== tsType) {
+        return optionalOf(this.convertTsTypeToIRType(present, visited));
+      }
     }
     
     // Cycle detection for STRUCTURAL types only (functions, objects, etc.)

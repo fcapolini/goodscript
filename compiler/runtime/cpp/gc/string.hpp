@@ -649,19 +649,19 @@ public:
     }
 
     static String from(const std::optional<double>& opt) {
-        return opt ? from(*opt) : String("null");
+        return opt ? from(*opt) : String("undefined");
     }
 
     static String from(const std::optional<int>& opt) {
-        return opt ? from(*opt) : String("null");
+        return opt ? from(*opt) : String("undefined");
     }
 
     static String from(const std::optional<bool>& opt) {
-        return opt ? from(*opt) : String("null");
+        return opt ? from(*opt) : String("undefined");
     }
 
     static String from(const std::optional<String>& opt) {
-        return opt ? *opt : String("null");
+        return opt ? *opt : String("undefined");
     }
 
     // Forward declaration required - Error defined in error.hpp

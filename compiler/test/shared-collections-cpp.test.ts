@@ -350,7 +350,7 @@ const items: Item[] = [new Item()];
 for (const item of items) { item.hit(); item.count += 1; }
 console.log(items[0].count);
 `, ['2']],
-  ['read a missing key as the default value', `
+  ['read a missing key as undefined', `
 class Item { id: number = 7; }
 class H { table: Map<string, use<Item>> = new Map(); }
 `, `
@@ -358,12 +358,13 @@ const numbers: Map<string, number> = new Map();
 const words: Map<string, string> = new Map();
 const items: Map<string, share<Item>> = new Map();
 console.log(numbers.get("x"));
+console.log(numbers.get("x")! + 1);
 console.log(words.get("x")!.length);
 console.log(items.get("x") === undefined);
 const h = new H();
 console.log(h.table.get("x") === undefined);
 console.log(numbers.size);
-`, ['0', '0', 'true', 'true', '0']],
+`, ['undefined', '1', '0', 'true', 'true', '0']],
   ['say that a missing key is absent to an optional destination', `
 function find(m: Map<string, number>): number | undefined { return m.get("x"); }
 `, `
@@ -390,12 +391,12 @@ console.log(last(a));
 const words: string[] = ["ab"];
 console.log(words.pop()!.length);
 `, ['4', '1', '6', '2', '2']],
-  ['take from an empty array without stopping', `
+  ['take undefined from an empty array', `
 class Item { id: number = 7; }
 `, `
 const numbers: number[] = [];
 console.log(numbers.pop());
-console.log(numbers.shift());
+console.log(numbers.shift()! + 1);
 const flags: boolean[] = [];
 console.log(flags.pop());
 const items: Item[] = [new Item()];
@@ -404,7 +405,7 @@ const none = items.pop();
 console.log(none === undefined);
 console.log(items.shift() === undefined);
 console.log(items.length);
-`, ['0', '0', 'false', '7', 'true', 'true', '0']],
+`, ['undefined', '1', 'undefined', '7', 'true', 'true', '0']],
   ['say that an empty array had nothing to an optional destination', `
 class H { constructor(public xs: string[]) {} next(): string | undefined { return this.xs.shift(); } }
 `, `

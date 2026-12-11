@@ -149,6 +149,15 @@ private:
   }
   
   template<typename T>
+  static void log_impl(const std::optional<T>& value) {
+    if (value.has_value()) {
+      log_impl(*value);
+    } else {
+      std::cout << "undefined";
+    }
+  }
+  
+  template<typename T>
   static void log_impl(const T& value) {
     std::cout << value;
   }
@@ -179,6 +188,15 @@ private:
   
   static void error_impl(bool value) {
     std::cerr << (value ? "true" : "false");
+  }
+  
+  template<typename T>
+  static void error_impl(const std::optional<T>& value) {
+    if (value.has_value()) {
+      error_impl(*value);
+    } else {
+      std::cerr << "undefined";
+    }
   }
   
   template<typename T>

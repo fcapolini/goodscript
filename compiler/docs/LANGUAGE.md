@@ -105,6 +105,23 @@ GoodScript supports the following primitive types:
 
 **Note**: For arbitrary precision integers beyond `integer53` range, use `BigInt` explicitly.
 
+### Absent Values
+
+`T | undefined`, `T | null` and optional parameters and properties (`x?: T`) work as in TypeScript, and C++ builds check them with `strictNullChecks`. Test a value before using it, or assert it with `!`:
+
+```typescript
+function describe(count?: number): string {
+  if (count === undefined) { return "unknown"; }
+  return `${count + 1} items`;
+}
+```
+
+Differences from TypeScript:
+
+- `null` and `undefined` are the same value. A number, string or boolean that is absent prints as `undefined`, whichever was written.
+- Using a value that TypeScript took to be present but is not, because something reset it after the test, stops the program.
+- `integer | undefined` and `integer53 | undefined` are not narrowed by a test: write `x!` after it.
+
 ### Ownership System
 
 Three annotations say how a reference holds an object:
@@ -330,9 +347,7 @@ table.set(1000000, 1);  // O(1) space, O(1) lookup
 
 #### When there is nothing to return
 
-`m.get(key)` for a missing key, `pop()` and `shift()` on an empty array, and reading past the end of an array all give the default value (`0`, `false`, `""`, `null` for objects), where TypeScript gives `undefined`. For objects, `=== undefined` tells you which happened. For other values, test with `m.has(key)` or `length` first.
-
-A variable declared `T | undefined`, or a function returning it, receives `undefined` directly from `get`, `pop` and `shift` (not from an array read). For numbers, strings and booleans, such a value can so far only be compared with `undefined`.
+As in TypeScript, `m.get(key)` for a missing key and `pop()` or `shift()` on an empty array give `undefined`. Written with `!`, they give the type's default value instead (`0`, `false`, `""`, `null` for objects). Reading past the end of an array also gives the default, and is not `undefined`.
 
 #### Not yet working
 

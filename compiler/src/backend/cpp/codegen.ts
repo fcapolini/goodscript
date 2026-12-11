@@ -345,7 +345,7 @@ export class CppCodegen {
   private generateHeaderFunction(func: IRFunctionDecl): void {
     // For functions returning lambdas, use auto to avoid std::function overhead
     const returnType = func.returnType.kind === 'function' ? 'auto' : this.generateCppType(func.returnType);
-    const params = func.params.map(p => this.generateParam(p)).join(', ');
+    const params = this.generateDeclaredParams(func.params);
     this.emit(`${returnType} ${this.sanitizeIdentifier(func.name)}(${params});`);
   }
 
@@ -368,8 +368,7 @@ export class CppCodegen {
     // Constructor
     const ctorParams = this.constructorParams(cls);
     if (ctorParams) {
-      const params = ctorParams.map(p => this.generateCppParam(p)).join(', ');
-      this.emit(`${className}(${params});`);
+      this.emit(`${className}(${this.generateDeclaredParams(ctorParams)});`);
       this.emit('');
     }
     if (this.hierarchy.isExtended(cls)) {
@@ -380,7 +379,7 @@ export class CppCodegen {
     for (const method of cls.methods) {
       const modifier = method.isStatic ? 'static ' : related ? 'virtual ' : '';
       const returnType = this.generateCppType(method.returnType);
-      const params = method.params.map(p => this.generateParam(p)).join(', ');
+      const params = this.generateDeclaredParams(method.params);
       this.emit(`${modifier}${returnType} ${this.sanitizeIdentifier(method.name)}(${params});`);
     }
     for (const { method, from } of this.hierarchy.forwardedMethods(cls)) {
@@ -428,7 +427,7 @@ export class CppCodegen {
     // Methods (pure virtual)
     for (const method of iface.methods) {
       const returnType = this.generateCppType(method.returnType);
-      const params = method.params.map(p => this.generateCppParam(p)).join(', ');
+      const params = this.generateDeclaredParams(method.params);
       this.emit(`virtual ${returnType} ${this.sanitizeIdentifier(method.name)}(${params}) = 0;`);
     }
 
@@ -841,26 +840,6 @@ export class CppCodegen {
   }
 
   /**
-   * pop(), shift() and get() give a default value when there is nothing to give.
-   * A destination held as a std::optional can be told so instead
-   */
-  private generateInto(value: IRExpression, destination: IRType | null): string {
-    if (destination && value.kind === 'call' && value.callee.kind === 'memberAccess') {
-      const { object, member } = value.callee;
-      const held =
-        object.type.kind === 'array' && (member === 'pop' || member === 'shift') ? object.type.element
-        : object.type.kind === 'map' && member === 'get' ? object.type.value
-        : undefined;
-      const isOptional = (type: IRType) => this.generateCppType(type).startsWith('std::optional<');
-      if (held && isOptional(destination) && !isOptional(held)) {
-        const callee = { ...value.callee, member: `try_${member}` };
-        return this.generateExpression({ ...value, callee });
-      }
-    }
-    return this.generateExpression(value);
-  }
-
-  /**
    * Generate C++ code from AST-level statement
    */
   private generateStatement(stmt: IRStatement): void {
@@ -902,7 +881,7 @@ export class CppCodegen {
           if (isOptionalType && isNullLiteral) {
             initValue = 'std::nullopt';
           } else {
-            initValue = this.generateInto(stmt.initializer, stmt.variableType);
+            initValue = this.generateExpression(stmt.initializer);
           }
         } else {
           initValue = isOptionalType ? 'std::nullopt' : (needsExplicitType ? '0' : 'nullptr');
@@ -923,9 +902,14 @@ export class CppCodegen {
         break;
       }
       
-      case 'assignment':
-        this.emit(`${this.sanitizeIdentifier(stmt.target)} = ${this.generateExpression(stmt.value)};`);
+      case 'assignment': {
+        const held = this.variableTypes.get(stmt.target);
+        const empties = stmt.value.kind === 'literal' && stmt.value.value === null &&
+          !!held && this.isUnionWithNull(held);
+        const value = empties ? 'std::nullopt' : this.generateExpression(stmt.value);
+        this.emit(`${this.sanitizeIdentifier(stmt.target)} = ${value};`);
         break;
+      }
       
       case 'expressionStatement':
         // Skip void expressions (like console.log) which generate nullptr
@@ -959,7 +943,7 @@ export class CppCodegen {
           if (isNullReturn && returnTypeIsOptional) {
             valueCode = 'std::nullopt';
           } else {
-            valueCode = this.generateInto(stmt.value, this.currentFunctionReturnType);
+            valueCode = this.generateExpression(stmt.value);
           }
           
           // For void async functions, don't emit nullptr/undefined
@@ -1435,7 +1419,7 @@ export class CppCodegen {
     switch (expr.kind) {
       case 'literal':
         if (expr.value === null) {
-          return 'nullptr';
+          return this.isUnionWithNull(expr.type) ? 'std::nullopt' : 'nullptr';
         } else if (typeof expr.value === 'string') {
           // Escape string literals properly for C++
           const escaped = expr.value
@@ -1468,9 +1452,10 @@ export class CppCodegen {
           return `${array}.set(static_cast<int>(${index}), ${this.generateExpression(expr.right)})`;
         }
 
-        // Assigning null empties a field stored as std::optional
+        // Assigning null empties what is stored as a std::optional
         if (expr.operator === BinaryOp.Assign && expr.right.kind === 'literal' &&
-            expr.right.value === null && this.isOptionalField(expr.left)) {
+            expr.right.value === null &&
+            (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type))) {
           return `(${this.generateExpression(expr.left)} = std::nullopt)`;
         }
 
@@ -1492,15 +1477,15 @@ export class CppCodegen {
           }
           
           const leftIsOptional = this.isOptionalField(expr.left) ||
-                                (leftType && leftType.kind === 'union' && 
-                                 this.isUnionWithNull(leftType));
+                                this.isUnionWithNull(expr.left.type) ||
+                                (leftType && this.isUnionWithNull(leftType));
           const rightIsNull = expr.right.kind === 'literal' && 
                              (expr.right as any).value === null;
           const leftIsNull = expr.left.kind === 'literal' && 
                             (expr.left as any).value === null;
           const rightIsOptional = this.isOptionalField(expr.right) ||
-                                 (rightType && rightType.kind === 'union' && 
-                                  this.isUnionWithNull(rightType));
+                                 this.isUnionWithNull(expr.right.type) ||
+                                 (rightType && this.isUnionWithNull(rightType));
           
           if ((leftIsOptional && rightIsNull) || (leftIsNull && rightIsOptional)) {
             // Generate the optional expression and compare with std::nullopt
@@ -2462,6 +2447,19 @@ export class CppCodegen {
 
   private generateParam(param: IRParam): string {
     return `${this.generateCppType(param.type)} ${this.sanitizeIdentifier(param.name)}`;
+  }
+
+  /**
+   * Parameters as a declaration lists them: trailing optional ones can be left
+   * out of a call
+   */
+  private generateDeclaredParams(params: IRParam[]): string {
+    const required = params.reduce(
+      (count, p, i) => this.isUnionWithNull(p.type) ? count : i + 1, 0
+    );
+    return params
+      .map((p, i) => this.generateParam(p) + (i < required ? '' : ' = {}'))
+      .join(', ');
   }
 
   // Alias for consistency

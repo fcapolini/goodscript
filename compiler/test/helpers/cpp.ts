@@ -42,6 +42,7 @@ export class CppHarness {
     const program = ts.createProgram([input, OWNERSHIP_TYPES], {
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.ES2022,
+      strictNullChecks: true,
     });
     return { out, files: new CppCodegen().generate(new IRLowering().lower(program), mode) };
   }

@@ -78,7 +78,7 @@ Each step ends with its programs running in both modes, and can be committed on 
    `new Set(values)` copies from an array or another set. Storage is counted in both modes. Also fixed here: a `for ... of` variable without an annotation had no type, so using a member of an object taken from any collection did not compile.
    Not covered: `ReadonlySet` (nor `ReadonlyMap`) in annotations; a set of `use<T>`, or a map keyed by one, in ownership mode, since weak references cannot be hashed; and `values()` returns a copy, so a loop over it does not see values added during the loop.
 6. **Done. Documents.** State the semantics in `LANGUAGE.md`. In the closure plan, captured collections then need no cells, and its programs 4 and 5 should already work.
-   They do. Checking the document against both modes found older faults, among them: `get` on a missing key crashed in ownership mode, `pop` and `shift` on an empty array stopped a GC program (and their results could not be used in ownership mode), and `push` returned nothing in GC mode. All since fixed.
+   They do. Checking the document against both modes found older faults, among them: `get` on a missing key crashed in ownership mode, `pop` and `shift` on an empty array stopped a GC program (and their results could not be used in ownership mode), and `push` returned nothing in GC mode. All since fixed. `number | undefined` values can now be used once tested, so `get`, `pop` and `shift` give `undefined` as in TypeScript.
 
 ## How to verify
 
