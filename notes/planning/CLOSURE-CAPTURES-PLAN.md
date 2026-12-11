@@ -1,19 +1,19 @@
 # Closure Captures: Plan
 
-**Status**: all four recommendations accepted; not started. The array work (decision 4) comes first.
+**Status**: all four recommendations accepted; not started. The collection work (decision 4) is done: see `SHARED-COLLECTIONS-PLAN.md`.
 **Written**: December 11, 2026
 
 ## Where we are
 
-A generated closure holds a **copy** of each variable it uses. TypeScript closures share the variable itself. Fourteen small programs were compiled and run, with the same results in GC and ownership mode: 3 work, 2 print the wrong value, 9 do not compile.
+A generated closure holds a **copy** of each variable it uses. TypeScript closures share the variable itself. Fourteen small programs were compiled and run, with the same results in GC and ownership mode: 3 worked, 2 printed the wrong value, 9 did not compile. Sharing collections has since fixed programs 4 and 5.
 
 | # | Program does | Result |
 |---|---|---|
 | 1 | reads a local `const` | works |
 | 2 | changes a `let` after creating the arrow that reads it | **wrong**: prints the old value |
 | 3 | assigns a local inside an arrow | does not compile |
-| 4 | pushes to a local array inside an arrow | does not compile |
-| 5 | pushes to an array after creating the arrow that reads it | **wrong**: sees the old array |
+| 4 | pushes to a local array inside an arrow | works (was: did not compile) |
+| 5 | pushes to an array after creating the arrow that reads it | works (was: saw the old array) |
 | 6 | changes a field of a captured object | works |
 | 7 | uses `this` in an arrow | does not compile |
 | 8 | uses a module-level `const` in an arrow | does not compile |
@@ -26,7 +26,7 @@ A generated closure holds a **copy** of each variable it uses. TypeScript closur
 
 Two related findings shape the plan:
 
-- **Arrays are copied everywhere, not only into closures.** `const b = a; b.push(1)` and `add(a)`, where `add` pushes, leave `a` unchanged. Both modes.
+- **Arrays were copied everywhere, not only into closures.** Fixed: arrays, maps and sets are now shared, so a captured collection needs no cell. A captured variable that is *reassigned* to another collection is still one of the reassigned variables below.
 - **GC mode never frees memory.** Objects are made with plain `new`, and arrays come from a manually managed MPS pool (MVFF) that nothing releases. A loop creating 8 million short-lived objects peaks at 260 MB; ownership mode stays at 2 MB.
 
 ## The idea
@@ -66,17 +66,17 @@ The alternative is a weak reference: no leaks through `this`, but a returned cal
 
 ### 4. Fix arrays first?
 
-**Recommended: yes**, in its own plan. Once arrays, maps and sets are shared by reference, only reassigned variables need cells. Doing closures first means giving captured collections cells too, then removing that, while `add(a)` stays wrong.
+**Recommended: yes**, in its own plan (now done). Once arrays, maps and sets are shared by reference, only reassigned variables need cells. Doing closures first means giving captured collections cells too, then removing that, while `add(a)` stays wrong.
 
 ## Steps
 
 Each step ends with its programs running in both modes, and can be committed on its own.
 
 1. **Module-level variables.** A variable used by a function or arrow is declared at namespace scope, assigned in `main()` in source order, and not captured. Programs 8 and 9.
-2. **Local closures capture by reference.** Add the "stays local" analysis, including `this`, and use it for arrows and nested functions. Programs 2-5, 7 and 11.
+2. **Local closures capture by reference.** Add the "stays local" analysis, including `this`, and use it for arrows and nested functions. Programs 2, 3, 7 and 11; 4 and 5 must keep working.
 3. **Escaping closures.** Cells for reassigned variables, and `this` as settled in decision 2. A `for` loop variable keeps one value per iteration, so program 14 must not start sharing a cell. Program 10.
 4. **Recursion and stored closures.** Pass a recursive closure to itself as a parameter, which avoids a cell that owns itself. Make function-typed fields callable. Programs 12 and 13.
-5. **Leak rule and documents.** Implement decision 3, and rewrite Rule 1.10 of `DAG-ANALYSIS.md` to say what is captured and how.
+5. **Leak rule and documents.** Implement decision 3, including the same mistake through a collection (`fns.push(() => fns.length)` makes `fns` hold itself), and rewrite Rule 1.10 of `DAG-ANALYSIS.md` to say what is captured and how.
 
 ## How to verify
 
@@ -88,4 +88,3 @@ Each step ends with its programs running in both modes, and can be committed on 
 
 - A collector for GC mode. When one is added, closures stored in `std::function` live on the C++ heap, which it will not scan: that needs designing then.
 - `async` arrow functions. `async` does not currently build with the system compiler, for ordinary functions either.
-- Assigning an array element (`a[0] = 9`) generates C++ that does not compile.

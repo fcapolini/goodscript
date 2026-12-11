@@ -1,6 +1,6 @@
 # Shared Arrays, Maps and Sets: Plan
 
-**Status**: all four recommendations accepted; steps 1 to 5 done. Comes before `CLOSURE-CAPTURES-PLAN.md`.
+**Status**: all four recommendations accepted; all six steps done. Comes before `CLOSURE-CAPTURES-PLAN.md`.
 **Written**: December 11, 2026
 
 ## Where we are
@@ -77,7 +77,8 @@ Each step ends with its programs running in both modes, and can be committed on 
 5. **Done. Sets.** The compiler has no set type yet: add it to lowering and the generator, as a handle from the start. Program 15.
    `new Set(values)` copies from an array or another set. Storage is counted in both modes. Also fixed here: a `for ... of` variable without an annotation had no type, so using a member of an object taken from any collection did not compile.
    Not covered: `ReadonlySet` (nor `ReadonlyMap`) in annotations; a set of `use<T>`, or a map keyed by one, in ownership mode, since weak references cannot be hashed; and `values()` returns a copy, so a loop over it does not see values added during the loop.
-6. **Documents.** State the semantics in `LANGUAGE.md`. In the closure plan, captured collections then need no cells, and its programs 4 and 5 should already work.
+6. **Done. Documents.** State the semantics in `LANGUAGE.md`. In the closure plan, captured collections then need no cells, and its programs 4 and 5 should already work.
+   They do. Checking the document against both modes found older faults, listed there under "Not yet working": `get` on a missing key crashes in ownership mode, `pop` and `shift` on an empty array stop a GC program, and `push` returns nothing in GC mode.
 
 ## How to verify
 

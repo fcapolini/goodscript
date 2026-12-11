@@ -204,14 +204,48 @@ Type signatures are canonicalized at compile time for efficient compatibility ch
 
 ### Arrays and Collections
 
-- `Array<T>` - Dynamic array with ownership semantics
-- `Map<K, V>` - Hash map for dynamic key-value storage
-- `Set<T>` - Unordered collection of unique values
+- `Array<T>` - Dynamic array
+- `Map<K, V>` - Key-value storage, iterated in insertion order
+- `Set<T>` - Unique values, iterated in insertion order
 
 ```typescript
 const numbers: integer[] = [1, 2, 3];
 const cache: Map<string, own<Data>> = new Map();
+const seen: Set<string> = new Set();
 ```
+
+#### Collections are shared
+
+As in TypeScript, a variable, field or parameter refers to a collection; it does not contain one. Assigning, passing, returning or capturing a collection never copies it, and `===` asks whether two names refer to the same one.
+
+```typescript
+function add(list: number[]): void { list.push(1); }
+
+const a: number[] = [];
+const b = a;
+add(b);
+console.log(a.length);    // 1
+console.log(a === b);     // true
+
+const copy = a.slice();   // a copy has to be asked for
+console.log(a === copy);  // false
+```
+
+`slice()` and `concat()` make new arrays, and `new Set(values)` makes a new set from an array or a set. A map is copied by setting its entries into a new one. Copies are shallow: objects and collections inside are shared with the original.
+
+Ownership annotations go on the elements (`own<Item>[]`). The collection itself needs none, and the [assignment rules](#what-may-be-assigned-to-what) apply to what is put into it.
+
+#### Changing a collection during iteration
+
+A collection may be changed while it is iterated, with the same result as in TypeScript:
+
+| Iteration | Added during it | Removed before being reached |
+|---|---|---|
+| `for ... of` | visited | not visited |
+| `forEach` on a `Map` or `Set` | visited | not visited |
+| `forEach`, `map`, `filter` on an array | not visited | not visited |
+
+A loop keeps hold of the collection it started with, even if the variable or field it came from is given another one.
 
 #### Array Semantics and JavaScript Compatibility
 
@@ -234,15 +268,11 @@ const z = arr[-1];          // ✅ Returns 0, no crash
 arr[5] = 99;                // ✅ Auto-resizes: [1, 2, 3, 0, 0, 99]
 console.log(arr.length);    // 6
 
-// Length property assignment
-arr.length = 10;            // ✅ Extends array with default values
-arr.length = 2;             // ✅ Truncates to [1, 2]
-
 // Compound assignment on elements
 arr[0] += 5;                // ✅ Works: arr[0] = arr[0] + 5
 
 // Array methods
-arr.push(4);                // ✅ Adds element, returns new length
+arr.push(4);                // ✅ Adds an element
 arr.pop();                  // ✅ Removes last element
 arr[0] = arr[1] * 2;        // ✅ Assignment with expression
 ```
@@ -251,7 +281,7 @@ arr[0] = arr[1] * 2;        // ✅ Assignment with expression
 
 JavaScript's sparse arrays (with "holes") are **not** implemented in GoodScript. 
 Out-of-bounds writes auto-fill gaps with **default values** (`0` for numbers, 
-`false` for booleans, etc.), not `undefined`.
+`false` for booleans, `""` for strings, `null` for objects), not `undefined`.
 
 ```typescript
 // JavaScript behavior (with holes):
@@ -284,8 +314,8 @@ const sparse: number[] = [];
 sparse[1000000] = 1;  // Wastes 4MB+ memory!
 
 // ✅ Use Map for sparse data
-const sparse = new Map<number, number>();
-sparse.set(1000000, 1);  // O(1) space, O(1) lookup
+const table = new Map<number, number>();
+table.set(1000000, 1);  // O(1) space, O(1) lookup
 ```
 
 **Out-of-Bounds Behavior Summary:**
@@ -295,7 +325,21 @@ sparse.set(1000000, 1);  // O(1) space, O(1) lookup
 | `arr[999]` read | `undefined` | `0` (default) | Safe, no crash |
 | `arr[-1]` read | `undefined` | `0` (default) | Safe, no crash |
 | `arr[5] = x` write | Sparse array | Dense array | Auto-fills gaps |
+| `arr[-1] = x` write | Adds a property | Stops the program | `Array index must not be negative` |
 | Iteration | Skips holes | Iterates all | Includes defaults |
+
+#### Not yet working
+
+These differ from the behavior above or from TypeScript:
+
+- `m.get(key)` for a missing key crashes in ownership mode, and gives the default value in GC mode. Test with `m.has(key)` first.
+- `pop()` and `shift()` on an empty array stop the program in GC mode. Check `length` first.
+- In GC mode `push()` returns nothing, so its result cannot be used.
+- `arr.length = n` and `arr[i]++` do not compile. To shorten an array use `pop`, and write `arr[i] += 1`.
+- A compound assignment such as `arr[next()] += 1` is rejected: the index may not contain a call, `++` or `--`.
+- Writing into a missing row (`grid[9][0] = 1`) is silently dropped, where TypeScript throws.
+- In ownership mode, a `Set<use<T>>` and a map keyed by `use<T>` do not compile.
+- `values()` on a set returns a copy, so a loop over it does not see later additions.
 
 ### Immutability
 
@@ -329,6 +373,8 @@ class DeepImmutable {
 const obj = new DeepImmutable();
 obj.items.push("new");  // ❌ Error: Property 'push' does not exist on ReadonlyArray
 ```
+
+These types, and `readonly T[]`, are checked by TypeScript but do not yet compile to C++.
 
 **C++ Mapping**:
 - `readonly field: T` → `const T field_` (shallow const)
