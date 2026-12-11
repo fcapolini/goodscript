@@ -205,7 +205,7 @@ TypeScript Source
 - `compiler/src/ir/builder.ts` - IR construction helpers
 - `compiler/src/ir/signatures.ts` - Phase 2c: Structural type signatures
 - `compiler/src/analysis/ownership.ts` - Phase 2a: Ownership cycle detection
-- `compiler/src/analysis/null-checker.ts` - Phase 2b: use<T> lifetime safety
+- `compiler/src/analysis/ownership-rules.ts` - Phase 2b: ownership derivation rules
 - `compiler/src/optimizer/optimizer.ts` - Phase 4: IR optimization passes
 - `compiler/src/backend/cpp/codegen.ts` - Phase 5: C++ code generator
 - `compiler/src/backend/cpp/zig-compiler.ts` - Phase 6: Zig compiler integration
@@ -353,7 +353,7 @@ GoodScript uses two levels of IR:
 - Has `kind: 'variable'` with SSA version numbers
 - Block-based control flow with terminators
 - **Structure**: `IRBlock` with `instructions[]` and `terminator`
-- **Used by**: `ownership.ts`, `null-checker.ts`, future optimizer
+- **Used by**: `ownership.ts`, future optimizer
 - **Key types**: `IRVariable`, `IRAssign`, `IRTerminator`
 
 **Example**:
@@ -385,7 +385,7 @@ const body: IRBlock = {
 - `test/validator.test.ts` - Language restrictions (45 tests)
 - `test/signatures.test.ts` - Type signatures (11 tests)
 - `test/ownership.test.ts` - Ownership cycle detection (31 tests, including type alias and intersection type support)
-- `test/null-checker.test.ts` - use<T> lifetime safety (13 tests)
+- `test/ownership-rules.test.ts` - Ownership derivation rules (53 tests)
 - `test/optimizer.test.ts` - IR optimization passes (15 tests, 15 currently failing - pre-existing)
 - `test/cpp-codegen.test.ts` - C++ code generation (28 tests, includes source maps)
 - `test/zig-compiler.test.ts` - Zig compiler integration (10 tests)

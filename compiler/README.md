@@ -65,7 +65,7 @@ TypeScript Source
       ↓
 [Phase 2: Analysis]
   - Ownership Analyzer (DAG for share<T>)
-  - Null Checker (use<T> lifetime safety)
+  - Ownership Rules (GS304, GS305)
   - Type Signatures (structural typing)
       ↓
 [Phase 3: IR Lowering]

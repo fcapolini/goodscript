@@ -248,29 +248,20 @@ Error GS105: "var" keyword is forbidden - use "const" or "let"
 
 **Error Codes**: GS301-GS399
 
-### Phase 2b: Null Safety
+### Phase 2b: Ownership Derivation Rules
 
-**Purpose**: Verify `use<T>` references are always valid
+**Purpose**: Keep an owned object down to one owner
 
-**Input**: Ownership-validated AST  
-**Output**: Null-safety diagnostics
+**Input**: TypeScript program  
+**Output**: Ownership diagnostics (errors in ownership mode, warnings in GC mode)
 
 **Checks**:
-- `use<T>` must point to live `own<T>` or `share<T>`
-- No dangling references
-- Proper initialization order
+- GS304: Assignments, initializers, returns and container inserts
+- GS305: Call arguments
 
-**Implementation**: `src/analysis/null-checker.ts` (✅ complete)
+A `use<T>` whose target has been destroyed is detected at runtime, so `use<T>` may be stored in fields and returned.
 
-**Features**:
-- GS401: Forbids `use<T>` in class fields and interface properties
-- GS402: Forbids `use<T>` in function return types
-- GS403: Forbids returning `use<T>` variables from functions
-- Tracks variable ownership across scopes (function, block)
-- Analyzes SSA-level IR (IRBlock instructions and terminators)
-- 13 comprehensive test cases covering all safety rules
-
-**Error Codes**: GS401-GS499
+**Implementation**: `src/analysis/ownership-rules.ts` (rules and known gaps in `DAG-ANALYSIS.md`)
 
 ### Phase 2c: Type Signatures
 
@@ -1600,7 +1591,7 @@ compiler/test/
 ├── validator.test.ts           - Language restrictions
 ├── signatures.test.ts          - Type signature system
 ├── ownership.test.ts           - Ownership analysis
-├── null-checker.test.ts        - Null safety
+├── ownership-rules.test.ts     - Ownership derivation rules
 ├── optimizer.test.ts           - IR optimization passes
 ├── cpp-codegen.test.ts         - C++ code generation
 ├── zig-compiler.test.ts        - Zig compiler integration
@@ -1634,13 +1625,13 @@ compiler/test/
 
 **Current Status**: 394 tests passing, 19 skipped (33 test files)
 
-**Core Compiler** (114 tests):
+**Core Compiler** (154 tests):
 - ✅ **IR Infrastructure** (11 tests) - Type system, builders, visitors
 - ✅ **IR Lowering** (14 tests) - AST to IR conversion
 - ✅ **Validator** (45 tests) - All 16 language restrictions
 - ✅ **Type Signatures** (11 tests) - Structural typing
 - ✅ **Ownership Analysis** (31 tests) - DAG cycle detection, type aliases, intersections
-- ✅ **Null Checker** (13 tests) - use<T> lifetime safety
+- ✅ **Ownership Rules** (53 tests) - GS304/GS305 derivation rules
 - ✅ **Optimizer** (15 tests) - Constant folding, DCE, multi-pass
 
 **Code Generation** (40 tests):

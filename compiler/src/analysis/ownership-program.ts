@@ -12,6 +12,7 @@
 
 import ts from 'typescript';
 import { analyzeOwnership, OwnershipAnalysisResult, OwnershipDiagnostic } from './ownership.js';
+import { checkOwnershipRules } from './ownership-rules.js';
 import { IRClassDecl, IRInterfaceDecl, IRModule, IRType, Ownership } from '../ir/types.js';
 import { types } from '../ir/builder.js';
 
@@ -32,7 +33,8 @@ export function analyzeProgramOwnership(
 ): OwnershipAnalysisResult {
   const { modules, unsupported } = new OwnershipModelBuilder(program).build();
   const result = analyzeOwnership(modules, memoryMode);
-  (memoryMode === 'ownership' ? result.errors : result.warnings).push(...unsupported);
+  (memoryMode === 'ownership' ? result.errors : result.warnings)
+    .push(...unsupported, ...checkOwnershipRules(program));
   return result;
 }
 

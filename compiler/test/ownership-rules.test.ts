@@ -1,0 +1,123 @@
+/**
+ * Derivation rules: where a reference may be put (GS304, GS305)
+ */
+
+import { describe, it, expect, afterAll } from 'vitest';
+import ts from 'typescript';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { analyzeProgramOwnership } from '../src/analysis/ownership-program.js';
+import { OWNERSHIP_TYPES } from '../src/frontend/parser.js';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-rules-'));
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+let count = 0;
+
+const prelude = `
+class N { id: number = 1; }
+class H {
+  owned: own<N> | null = null;
+  shared: share<N> | null = null;
+  borrowed?: use<N>;
+  owners: own<N>[] = [];
+  sharers: share<N>[] = [];
+  index: Map<string, own<N>> = new Map();
+}
+const h = new H();
+`;
+
+function analyze(source: string, mode: 'gc' | 'ownership' = 'ownership') {
+  const file = path.join(dir, `case${count++}-gs.ts`);
+  fs.writeFileSync(file, `${prelude}${source}\nexport {};`);
+  const program = ts.createProgram([file, OWNERSHIP_TYPES], {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ES2022,
+  });
+  return analyzeProgramOwnership(program, mode);
+}
+
+const codes = (source: string) => analyze(source).errors.map(e => e.code);
+
+describe('Ownership derivation rules', () => {
+  it.each([
+    ['a second owner of a field', 'h.owned = h.owned;'],
+    ['an owner copied into a variable', 'const a: own<N> = new N(); const b: own<N> = a;'],
+    ['a local put into an owning field', 'const n = new N(); h.owned = n;'],
+    ['a local pushed into a list of owners', 'const n = new N(); h.owners.push(n);'],
+    ['a local put into a map of owners', 'const n = new N(); h.index.set("a", n);'],
+    ['an element moved between owning lists', 'h.owners.push(h.owners[0]);'],
+    ['a list of owners copied', 'const other = new H(); other.owners = h.owners;'],
+    ['a filtered copy of owners', 'const other = new H(); other.owners = h.owners.filter(n => true);'],
+    ['owners spread into another list', 'const other = new H(); other.owners = [...h.owners];'],
+    ['an owner turned into a sharer', 'h.shared = h.owned;'],
+    ['a borrow turned into a sharer', 'h.shared = h.borrowed;'],
+    ['a sharer turned into an owner', 'const s: share<N> = new N(); h.owned = s;'],
+    ['a new object held only by use<T>', 'h.borrowed = new N();'],
+    ['a new object in a use<T> local', 'const a: use<N> = new N();'],
+    ['a choice with one bad branch', 'h.owned = true ? new N() : h.owned;'],
+    ['a field initializer that copies', 'class C { n: own<N> | null = h.owned; }'],
+    ['an object stored in itself', 'class L { next: own<L> | null = null; } const l = new L(); l.next = l;'],
+    ['a returned field', 'function f(): own<N> { return h.owned; }'],
+    ['a returned field without a return type', 'function f() { return h.owned; }'],
+    ['a returned parameter', 'function f(n: N): N { return n; }'],
+    ['a new object returned as use<T>', 'function f(): use<N> { const n = new N(); return n; }'],
+    ['an arrow body that returns a field', 'const f = (): own<N> => h.owned;'],
+    ['a parameter stored as owner', 'function f(n: N) { h.owned = n; }'],
+    ['an own<T> parameter stored again', 'function f(n: own<N>) { h.owned = n; }'],
+    ['borrowed elements returned as owners',
+      'function f(): N[] { const r: N[] = []; for (const n of h.owners) r.push(n); return r; }'],
+    ['an owner kept by a callback', 'h.owners.forEach(n => { h.owned = n; });'],
+    ['an untyped parameter stored', 'class C { set(n = new N()) { h.owned = n; } }'],
+    ['owners destructured into another place', 'const o = new H(); [o.owned] = h.owners;'],
+    ['owners copied by Array.from', 'const o = new H(); o.owners = Array.from(h.owners);'],
+    ['this stored as a sharer', 'class C { me?: share<C>; keep() { this.me = this; } }'],
+  ])('should reject %s (GS304)', (_, source) => {
+    expect(codes(source)).toContain('GS304');
+  });
+
+  it.each([
+    ['a local given to own<T>', 'function f(n: own<N>) {} const a = new N(); f(a);'],
+    ['a field given to own<T>', 'function f(n: own<N>) {} f(h.owned);'],
+    ['a borrow given to share<T>', 'function f(n: share<N>) {} f(h.borrowed);'],
+    ['an owner given to a constructor', 'class C { constructor(public n: N) {} } new C(h.owned);'],
+    ['an owner given to a method', 'class C { take(n: share<N>) {} } new C().take(h.owned);'],
+    ['an owner passed to super',
+      'class A { constructor(public n: own<N>) {} } class B extends A { constructor() { super(h.owned); } }'],
+  ])('should reject %s (GS305)', (_, source) => {
+    expect(codes(source)).toContain('GS305');
+  });
+
+  it.each([
+    ['new objects anywhere that holds them',
+      'h.owned = new N(); h.shared = new N(); h.owners.push(new N()); h.index.set("a", new N()); h.sharers = [new N()];'],
+    ['function results', 'function make(): own<N> { return new N(); } h.owned = make(); h.shared = make();'],
+    ['a factory that sets up a local',
+      'function make(): N { const n = new N(); n.id = 2; return n; } h.owned = make();'],
+    ['a factory that returns a list it built',
+      'function make(): own<N>[] { const r: own<N>[] = []; r.push(new N()); return r; } h.owners = make();'],
+    ['borrowing an owner', 'h.borrowed = h.owned; const a = h.owned; const b = a; h.borrowed = b;'],
+    ['borrowing as an argument', 'function f(n: N) {} f(h.owned); f(h.shared); f(h.borrowed); f(new N());'],
+    ['sharing a share<T>', 'const s: share<N> = new N(); h.shared = s; const t = h.shared; h.sharers.push(t);'],
+    ['borrowing a list', 'const xs = h.owners; function f(ys: N[]) {} f(h.owners); for (const n of xs) h.borrowed = n;'],
+    ['taking an element out of a list', 'h.owned = h.owners.pop();'],
+    ['clearing an owner', 'h.owned = null; h.owned = undefined;'],
+    ['an own<T> parameter property',
+      'class C { constructor(public n: own<N>) {} } new C(new N());'],
+    ['returning a borrow as use<T>', 'function f(): use<N> { return h.owned; }'],
+    ['returning this as use<T>', 'class C { self(): use<C> { return this; } }'],
+    ['sharers kept by a callback', 'h.sharers.forEach(n => { h.shared = n; });'],
+    ['borrows taken by a callback', 'h.owners.forEach(n => { h.borrowed = n; });'],
+    ['plain values', 'class C { n = 0; set(v: number) { this.n = v; } copy(): number { return this.n; } }'],
+  ])('should accept %s', (_, source) => {
+    expect(codes(source)).toEqual([]);
+  });
+
+  it('should report where and why, and only warn in GC mode', () => {
+    const result = analyze('const n = new N();\nh.owned = n;', 'gc');
+
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0].message).toMatch(/-gs\.ts:\d+:\d+: cannot put a borrowed value into own<T>/);
+  });
+});

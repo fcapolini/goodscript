@@ -15,12 +15,35 @@ The DAG analysis rejects ownership cycles that involve `share<T>`. Both `own<T>`
 
 ### Ownership Derivation Rules
 
-Enforced on assignments and function arguments (error codes GS304, GS305):
+At runtime `own<T>` and `share<T>` are both counted references, so these rules are what keeps an owned object down to one owner. They are checked on the TypeScript program (`src/analysis/ownership-rules.ts`): GS305 for arguments, GS304 for everything else.
 
-- From `own<T>` → only `use<T>` (no aliasing of exclusive ownership)
-- From `share<T>` → `share<T>` or `use<T>` (can share or downgrade)
-- From `use<T>` → only `use<T>` (cannot upgrade to ownership)
-- `new T()` → implicitly `own<T>` (can only assign to `own<T>` fields)
+| Value | May become |
+|---|---|
+| `new T()`, or a function result that is not `share<T>` or `use<T>` | `own<T>`, `share<T>`, or a temporary borrow. Not `use<T>`: nothing would keep the object alive |
+| `own<T>` | `use<T>` or a borrow |
+| `share<T>` | `share<T>`, `use<T>` or a borrow |
+| `use<T>` or a borrow | `use<T>` or a borrow |
+
+An unannotated class type is `own<T>` on a field or a function result, and a borrow on a parameter or a local. An unannotated local that is given a `share<T>` or `use<T>` value keeps that qualifier.
+
+Ownership does not move between variables. Two transfers are allowed, because one owner remains afterwards:
+
+- A function may return a `const` it created itself, or one of its `own<T>` parameters.
+- An `own<T>` constructor parameter property is the field, so the argument goes straight into it.
+
+`pop()` and `shift()` remove an element and hand it over.
+
+Consequences:
+
+- `const n = new N(); list.push(n)` is an error for `own<N>[]`. Write `list.push(new N())`.
+- A method cannot store its `own<T>` parameter: `add(item: own<N>) { this.items.push(item); }` is an error.
+- A method without a return type cannot `return this`. Declare the return type as `use<T>`.
+
+Known gaps, where a second owner is not reported:
+
+- A value passed through a generic parameter, such as `box.set(h.n)` on a `Box<own<N>>`.
+- An object literal that copies an owned value into an inline object type: `c.p = { n: h.n }`.
+- Moving an owner under its own descendant: `roots[0].next.next = roots.pop()`.
 
 ---
 
@@ -333,58 +356,7 @@ Compute the strongly connected components of the graph. A component is a violati
 
 #### Step 3: Validate Ownership Derivation
 
-```typescript
-function validateOwnershipDerivation(ir: IRModule): DerivationError[] {
-  const errors: DerivationError[] = [];
-  
-  // Check all assignments
-  for (const stmt of ir.statements) {
-    if (stmt.kind === 'assignment') {
-      const lhs = stmt.left.type.ownership;
-      const rhs = stmt.right.type.ownership;
-      
-      if (!isValidDerivation(lhs, rhs)) {
-        errors.push({
-          code: 'GS304',
-          message: `Invalid ownership derivation in assignment: cannot assign ${rhs} to ${lhs}`,
-          location: stmt.source
-        });
-      }
-    }
-    
-    // Check function arguments
-    if (stmt.kind === 'call') {
-      for (let i = 0; i < stmt.args.length; i++) {
-        const paramOwnership = stmt.callee.params[i].type.ownership;
-        const argOwnership = stmt.args[i].type.ownership;
-        
-        if (!isValidDerivation(paramOwnership, argOwnership)) {
-          errors.push({
-            code: 'GS305',
-            message: `Invalid ownership derivation in function argument: cannot pass ${argOwnership} to ${paramOwnership}`,
-            location: stmt.source
-          });
-        }
-      }
-    }
-  }
-  
-  return errors;
-}
-
-function isValidDerivation(target: Ownership, source: Ownership): boolean {
-  // own<T> → use<T> only
-  if (source === Ownership.Own && target !== Ownership.Use) return false;
-  
-  // share<T> → share<T> or use<T>
-  if (source === Ownership.Share && target === Ownership.Own) return false;
-  
-  // use<T> → use<T> only
-  if (source === Ownership.Use && target !== Ownership.Use) return false;
-  
-  return true;
-}
-```
+Visit every place a reference is put somewhere (initializers, assignments, returns, container inserts, call arguments) and compare what the value is with what the place accepts, using the table under [Ownership Derivation Rules](#ownership-derivation-rules). Both are read from declarations, because the TypeScript checker erases the wrapper aliases.
 
 ### Complexity Analysis
 
@@ -458,30 +430,13 @@ Use 'use<Document>' for the back-reference, or refactor with the Pool Pattern.
 ### GS304: Invalid Assignment Derivation
 
 ```
-Error GS304: Invalid ownership derivation in assignment
-  const a: own<A> = b;  // b is own<B>
-           ^^^^^^ cannot assign own<B> to own<A> (ownership would be aliased)
-
-Valid derivations:
-  - own<T> → use<T> only
-  - share<T> → share<T> or use<T>
-  - use<T> → use<T> only
+main.ts:7:12: cannot put an own<T> value into own<T>. An owned object has one owner: create it where it is stored, or refer to it with use<T>
 ```
 
 ### GS305: Invalid Argument Derivation
 
 ```
-Error GS305: Invalid ownership derivation in function argument
-  function process(x: share<X>): void { ... }
-  
-  const y: use<Y> = ...;
-  process(y);
-          ^ cannot pass use<Y> to share<X> (cannot upgrade borrowed reference to ownership)
-
-Valid derivations:
-  - own<T> → use<T> only
-  - share<T> → share<T> or use<T>
-  - use<T> → use<T> only
+main.ts:9:9: cannot put a use<T> value into share<T>. Declare the original as share<T>, or refer to it with use<T>
 ```
 
 ---
@@ -494,7 +449,7 @@ Valid derivations:
 gsc --target cpp src/main.gs
 ```
 
-- **DAG violations**: Emit **warning** (not error)
+- **DAG and derivation violations**: Emit **warning** (not error)
 - **Runtime behavior**: Garbage collector handles cycles automatically
 - **Use case**: Rapid prototyping, TypeScript-like development
 
@@ -504,7 +459,7 @@ gsc --target cpp src/main.gs
 gsc --target cpp --memory ownership src/main.gs
 ```
 
-- **DAG violations**: Emit **error** (compilation fails)
+- **DAG and derivation violations**: Emit **error** (compilation fails)
 - **Runtime behavior**: Smart pointers (`std::shared_ptr`) with deterministic destruction
 - **Use case**: Performance-critical code, embedded systems, no GC overhead
 

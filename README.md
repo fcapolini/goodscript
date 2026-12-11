@@ -10,7 +10,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Language validation (15 "good parts" restrictions)  
 - ✅ SSA-based IR with ownership semantics
 - ✅ Ownership cycle detection (DAG enforcement)
-- ✅ Null safety checking (use<T> lifetime analysis)
+- ✅ Ownership derivation rules (GS304, GS305)
 - ✅ Type signatures (structural typing)
 - ✅ IR optimizer (constant folding, DCE, multi-pass)
 - ✅ C++ code generator (GC and ownership modes)
@@ -87,12 +87,12 @@ pnpm dev
 
 ## Roadmap
 
-**Phase 1-2: Frontend & Analysis** ✅ (109 tests)
+**Phase 1-2: Frontend & Analysis** ✅ (149 tests)
 - [x] Project structure and IR design
 - [x] Frontend: TS parsing and validation (45 tests)
 - [x] IR lowering (AST → SSA) (13 tests)
 - [x] Ownership analyzer (cycle detection) (16 tests)
-- [x] Null checker (use<T> lifetime safety) (13 tests)
+- [x] Ownership derivation rules (53 tests)
 - [x] Type signatures (structural typing) (11 tests)
 
 **Phase 3-4: Optimization** ✅ (15 tests)

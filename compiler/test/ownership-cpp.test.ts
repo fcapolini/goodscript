@@ -3,7 +3,10 @@
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
+import ts from 'typescript';
 import { CppHarness, hasCompiler } from './helpers/cpp.js';
+import { analyzeProgramOwnership } from '../src/analysis/ownership-program.js';
+import { OWNERSHIP_TYPES } from '../src/frontend/parser.js';
 
 const N = 'class N { id: number = 1; }\n';
 
@@ -58,6 +61,16 @@ describe.skipIf(!hasCompiler())('Ownership mode in generated C++', () => {
     ['a nullable local', 'let a: share<N> | null = null; a = new N(); console.log(a !== null);', ['true']],
   ])('should run %s', (_, source, output) => {
     expect(cpp.run(N + source, 'ownership')).toEqual(output);
+  });
+
+  it.each(programs)('should satisfy the ownership rules with %s', (_, source) => {
+    const { out } = cpp.generate(N + source, 'ownership');
+    const program = ts.createProgram([`${out}/main-gs.ts`, OWNERSHIP_TYPES], {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ES2022,
+    });
+
+    expect(analyzeProgramOwnership(program, 'ownership').errors).toEqual([]);
   });
 
   /** Make class N and P announce their destruction */
