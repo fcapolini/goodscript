@@ -1,6 +1,6 @@
 /**
- * Arrays and maps are shared, as in TypeScript: every name for one sees every
- * change
+ * Arrays, maps and sets are shared, as in TypeScript: every name for one sees
+ * every change
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
@@ -258,6 +258,98 @@ let seen = 0;
 for (const x of a) { if (x < 4) { a[x] = x + 1; } seen += 1; }
 console.log(seen);
 `, ['4']],
+  ['use a set', '', `
+const s = new Set<number>();
+s.add(1).add(2);
+s.add(1);
+console.log(s.size);
+console.log(s.has(1));
+console.log(s.delete(1));
+console.log(s.delete(1));
+console.log(s.has(1));
+s.clear();
+console.log(s.size);
+`, ['2', 'true', 'true', 'false', 'false', '0']],
+  ['share a set', `
+function add(s: Set<string>): void { s.add("a"); }
+class H {
+  constructor(public seen: Set<string>) {}
+  all(): Set<string> { return this.seen; }
+}
+`, `
+const s: Set<string> = new Set();
+const other = s;
+add(other);
+const h = new H(s);
+h.all().add("b");
+console.log(s.size);
+console.log(h.seen === s);
+console.log(s === new Set<string>());
+`, ['2', 'true', 'false']],
+  ['build a new set from an array or a set', '', `
+const a: number[] = [1, 2, 2, 3];
+const s = new Set<number>(a);
+const copy = new Set(s);
+copy.add(4);
+const none = new Set<string>([]);
+console.log(s.size);
+console.log(copy.size);
+console.log(s === copy);
+console.log(new Set([5, 6]).size);
+console.log(none.size);
+`, ['3', '4', 'false', '2', '0']],
+  ['visit values added to a set during a loop', '', `
+const s = new Set<number>([1]);
+let sum = 0;
+for (const x of s) { if (x < 5) { s.add(x + 1); } sum += x; }
+console.log(sum);
+console.log(s.size);
+`, ['15', '5']],
+  ['keep walking the same set when the field is replaced', `
+class H { seen: Set<number> = new Set(); sum: number = 0; }
+`, `
+const h = new H();
+h.seen.add(1);
+h.seen.add(2);
+for (const x of h.seen) { h.seen = new Set(); h.sum += x; }
+h.seen.add(4);
+h.seen.forEach(x => { h.seen = new Set<number>(); h.sum += x; });
+console.log(h.sum);
+console.log(h.seen.size);
+`, ['7', '0']],
+  ['hold sets in other collections', '', `
+const m: Map<string, Set<number>> = new Map();
+m.set("a", new Set<number>());
+m.get("a").add(1);
+const list: Set<number>[] = [new Set<number>()];
+list[0].add(1);
+console.log(m.get("a").size);
+console.log(list[0].size);
+`, ['1', '1']],
+  ['put objects in a set', `
+class Item { count: number = 0; }
+`, `
+const item = new Item();
+const s = new Set<Item>();
+s.add(item);
+s.add(item);
+s.add(new Item());
+console.log(s.size);
+console.log(s.has(item));
+for (const each of s) { each.count += 1; }
+console.log(item.count);
+`, ['2', 'true', '1']],
+  ['walk the values of a set', '', `
+const s = new Set<string>(["x", "y"]);
+for (const word of s.values()) { console.log(word); }
+`, ['x', 'y']],
+  ['use the members of objects met in a loop', `
+class Item { count: number = 0; hit(): void { this.count += 1; } }
+`, `
+const items: Item[] = [new Item()];
+for (const item of items) { item.hit(); item.count += 1; }
+console.log(items[0].count);
+`, ['2']],
   // Guards: these worked while collections were copied
   ['push to an array field', `
 class H { items: number[] = []; }
@@ -285,7 +377,7 @@ console.log(items[0].count);
 `, ['5']],
 ];
 
-describe.skipIf(!hasCompiler())('Shared arrays and maps', () => {
+describe.skipIf(!hasCompiler())('Shared collections', () => {
   const cpp = new CppHarness();
   afterAll(() => cpp.dispose());
 
@@ -310,12 +402,15 @@ run();
     expect(result.stderr).toContain('Array index must not be negative');
   }, 60000);
 
-  it('should free a local map in GC mode', () => {
-    // Two hundred maps of 20,000 entries, one at a time: about 200 MB if kept
+  it.each([
+    ['map', 'const m: Map<number, number> = new Map();', 'm.set(i, i)'],
+    ['set', 'const m = new Set<number>();', 'm.add(i)'],
+  ])('should free a local %s in GC mode', (_, declare, insert) => {
+    // Two hundred of 20,000 entries, one at a time: far over the limit if kept
     const binary = cpp.build(`
 function fill(): number {
-  const m: Map<number, number> = new Map();
-  for (let i = 0; i < 20000; i++) { m.set(i, i); }
+  ${declare}
+  for (let i = 0; i < 20000; i++) { ${insert}; }
   return m.size;
 }
 function run(): void {
@@ -377,6 +472,21 @@ int main(`));
     std::printf("%d\\n", value.expired() ? 0 : 1);
   }
   std::printf("%d\\n", value.expired() ? 0 : 1);
+
+  std::weak_ptr<int> member;
+  {
+    gs::Set<std::shared_ptr<int>> kept;
+    {
+      gs::Set<std::shared_ptr<int>> made;
+      std::shared_ptr<int> one = std::make_shared<int>(1);
+      member = one;
+      made.add(one);
+      kept = std::move(made);
+      std::printf("%d\\n", made.size());
+    }
+    std::printf("%d\\n", member.expired() ? 0 : 1);
+  }
+  std::printf("%d\\n", member.expired() ? 0 : 1);
 `],
   ])('should share storage safely in the %s runtime', (mode, header, lifetimes) => {
     const root = path.resolve(__dirname, '..');
@@ -434,7 +544,7 @@ ${lifetimes}
     ], { stdio: 'pipe' });
     const expected = mode === 'gc'
       ? ['1', '1', '3 7 1']
-      : ['1', '1', '3 7 1', '1', '1', '0', '1', '1', '0'];
+      : ['1', '1', '3 7 1', '1', '1', '0', '1', '1', '0', '1', '1', '0'];
     const output = execFileSync(binary).toString().trim().split('\n');
     expect(output).toEqual(expected);
     fs.rmSync(dir, { recursive: true, force: true });

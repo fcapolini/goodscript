@@ -20,15 +20,12 @@ template<typename T> class Set;
 
 /**
  * How many loops are walking a map or set. While there are any, deleted
- * entries keep their slots, so that positions stay put. A copy of a set starts
- * with none; handles to a map share one count.
+ * entries keep their slots, so that positions stay put. Handles to the same
+ * map or set share one count.
  */
 struct Iterations {
   mutable int count = 0;
 
-  Iterations() = default;
-  Iterations(const Iterations&) {}
-  Iterations& operator=(const Iterations&) { return *this; }
   bool active() const { return count > 0; }
 };
 
@@ -59,13 +56,13 @@ private:
 };
 
 /**
- * A map or set, by slot, skipping the deleted ones. For a map, C is a handle of
- * its own; a set is still a value, so C refers to it unless it is a temporary
+ * A map or set, by slot, skipping the deleted ones. Holds its own handle, so
+ * the loop keeps the collection
  */
 template<typename C>
 class SlotRange {
 public:
-  explicit SlotRange(C table) : table_(std::forward<C>(table)) { ++table_.iterations().count; }
+  explicit SlotRange(const C& table) : table_(table) { ++table_.iterations().count; }
   ~SlotRange() { --table_.iterations().count; }
   SlotRange(const SlotRange&) = delete;
   SlotRange& operator=(const SlotRange&) = delete;
@@ -105,11 +102,11 @@ template<typename K, typename V>
 SlotRange<Map<K, V>> iterate(Map<K, V>&& map) { return SlotRange<Map<K, V>>(map); }
 
 template<typename T>
-SlotRange<Set<T>&> iterate(Set<T>& set) { return SlotRange<Set<T>&>(set); }
+SlotRange<Set<T>> iterate(Set<T>& set) { return SlotRange<Set<T>>(set); }
 template<typename T>
-SlotRange<const Set<T>&> iterate(const Set<T>& set) { return SlotRange<const Set<T>&>(set); }
+SlotRange<Set<T>> iterate(const Set<T>& set) { return SlotRange<Set<T>>(set); }
 template<typename T>
-SlotRange<Set<T>> iterate(Set<T>&& set) { return SlotRange<Set<T>>(std::move(set)); }
+SlotRange<Set<T>> iterate(Set<T>&& set) { return SlotRange<Set<T>>(set); }
 
 /** Anything else is walked as it is. A temporary is kept for the whole loop */
 template<typename C>

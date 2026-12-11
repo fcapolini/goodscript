@@ -114,6 +114,10 @@ export const types = {
     return { kind: 'map', key, value, ownership: ownership ?? Ownership.Value };
   },
 
+  set(element: IRType, ownership?: Ownership): IRType {
+    return { kind: 'set', element, ownership: ownership ?? Ownership.Value };
+  },
+
   promise(resultType: IRType): IRType {
     return { kind: 'promise', resultType };
   },

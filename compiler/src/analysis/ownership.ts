@@ -243,6 +243,7 @@ export class OwnershipAnalyzer {
         }
         break;
       case 'array':
+      case 'set':
         visit(resolved.element);
         break;
       case 'map':

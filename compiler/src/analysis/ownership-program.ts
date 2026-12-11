@@ -383,6 +383,7 @@ function withOwnership(type: IRType, ownership: Ownership): IRType {
     case 'struct':
     case 'array':
     case 'map':
+    case 'set':
       return { ...type, ownership };
     case 'union':
     case 'intersection':

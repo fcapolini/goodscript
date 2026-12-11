@@ -864,6 +864,7 @@ export class CppCodegen {
         // apply 'const' to these types because it would make the object itself immutable.
         // Only apply 'const' to primitive types and simple values.
         const isObjectType = stmt.variableType.kind === 'map' || 
+                            stmt.variableType.kind === 'set' || 
                             stmt.variableType.kind === 'array' ||
                             stmt.variableType.kind === 'class' ||
                             stmt.variableType.kind === 'struct';
@@ -1680,7 +1681,7 @@ export class CppCodegen {
           
           // Check if this is a known zero-arg method (length, size)
           if ((member === 'length' && (objType.kind === 'array' || (objType.kind === 'primitive' && objType.type === PrimitiveType.String))) ||
-              (member === 'size' && objType.kind === 'map')) {
+              (member === 'size' && (objType.kind === 'map' || objType.kind === 'set'))) {
             // memberAccess already generates .length() or .size(), so just use it directly
             // For zero-argument calls, don't add ()
             if (expr.arguments.length === 0) {
@@ -1774,14 +1775,14 @@ export class CppCodegen {
         const objectType = expr.object.type;
         let accessExpr = member;
         if (member === 'size' || member === 'length') {
-          // Check if the object type is a Map or Array
-          const isMapOrArray = objectType.kind === 'map' || objectType.kind === 'array';
+          // Check if the object type is a collection
+          const isCollection = objectType.kind === 'map' || objectType.kind === 'set' || objectType.kind === 'array';
           // Also check for String.length - be more permissive to catch all string types
           const isString = member === 'length' && (
             (objectType.kind === 'primitive' && objectType.type === 'string') ||
             (objectType.kind === 'primitive' && objectType.type === PrimitiveType.String)
           );
-          const isMethodProperty = isMapOrArray || isString;
+          const isMethodProperty = isCollection || isString;
           accessExpr = isMethodProperty ? `${member}()` : member;
         }
         
@@ -1864,6 +1865,10 @@ export class CppCodegen {
           }
           // Fallback: Map without type info (shouldn't happen but let's handle it)
           return `gs::Map<gs::String, double>(${args})`;
+        }
+        
+        if (className === 'Set' && expr.type.kind === 'set') {
+          return this.generateSet(expr.type.element, args);
         }
         
         // For Array, use direct construction
@@ -2113,7 +2118,7 @@ export class CppCodegen {
         // Special case: Map.size and Array.length are methods in C++
         // Only apply this for actual Map/Array types, not for struct fields
         const objType = expr.object.type;
-        if (expr.member === 'size' && objType.kind === 'map') {
+        if (expr.member === 'size' && (objType.kind === 'map' || objType.kind === 'set')) {
           return `${obj}.size()`;
         }
         if (expr.member === 'length') {
@@ -2150,7 +2155,7 @@ export class CppCodegen {
           
           // Check if this is a known zero-arg method (length, size)
           if ((member === 'length' && (objType.kind === 'array' || (objType.kind === 'primitive' && objType.type === PrimitiveType.String))) ||
-              (member === 'size' && objType.kind === 'map')) {
+              (member === 'size' && (objType.kind === 'map' || objType.kind === 'set'))) {
             // member access already generates .length() or .size(), so just use it directly
             // For zero-argument calls, don't add ()
             if (expr.args.length === 0) {
@@ -2212,6 +2217,12 @@ export class CppCodegen {
     }
   }
 
+  private generateSet(element: IRType, source: string): string {
+    const type = `gs::Set<${this.generateCppType(element)}>`;
+    // new Set(other) copies what is in other; the C++ copy constructor would share it
+    return source ? `${type}::from(${source})` : `${type}()`;
+  }
+
   private generateNew(className: string, args: IRExpr[], type?: IRType): string {
     const argsList = args.map(a => this.generateExpr(a)).join(', ');
     
@@ -2220,6 +2231,10 @@ export class CppCodegen {
       const keyType = this.generateCppType(type.key);
       const valueType = this.generateCppType(type.value);
       return `gs::Map<${keyType}, ${valueType}>(${argsList})`;
+    }
+    
+    if (className === 'Set' && type && type.kind === 'set') {
+      return this.generateSet(type.element, argsList);
     }
     
     // Special handling for Array - use direct construction
@@ -2324,6 +2339,8 @@ export class CppCodegen {
         return `gs::Array<${this.generateCppType(type.element)}>`;
       case 'map':
         return `gs::Map<${this.generateCppType(type.key)}, ${this.generateCppType(type.value)}>`;
+      case 'set':
+        return `gs::Set<${this.generateCppType(type.element)}>`;
       case 'promise':
         // Promise<T> → cppcoro::task<T>
         return `cppcoro::task<${this.generateCppType(type.resultType)}>`;

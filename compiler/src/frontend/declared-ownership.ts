@@ -91,12 +91,15 @@ export class DeclaredOwnership {
     return this.read(decl.type);
   }
 
-  /** new Map<K, V>() and new Array<T>() say what they hold */
+  /** new Map<K, V>(), new Set<T>() and new Array<T>() say what they hold */
   private containerOf(node: ts.NewExpression): IRType | undefined {
     const name = node.expression.getText();
     const [first, second] = node.typeArguments ?? [];
     if (name === 'Map' && first && second) {
       return { kind: 'map', key: this.read(first), value: this.read(second), ownership: Ownership.Value };
+    }
+    if (name === 'Set' && first) {
+      return { kind: 'set', element: this.read(first), ownership: Ownership.Value };
     }
     if (name === 'Array' && first) {
       return { kind: 'array', element: this.read(first), ownership: Ownership.Value };
@@ -119,7 +122,7 @@ function alternatives(type: IRType): IRType[] {
 
 function elementOf(type: IRType | undefined): IRType | undefined {
   for (const option of type ? alternatives(type) : []) {
-    if (option.kind === 'array') return option.element;
+    if (option.kind === 'array' || option.kind === 'set') return option.element;
     if (option.kind === 'map') return option.value;
   }
   return undefined;
@@ -144,6 +147,12 @@ function overlay(inferred: IRType, declared: IRType): IRType {
     case 'array': {
       const match = options.find(o => o.kind === 'array');
       return match?.kind === 'array'
+        ? { ...inferred, ownership: match.ownership, element: overlay(inferred.element, match.element) }
+        : inferred;
+    }
+    case 'set': {
+      const match = options.find(o => o.kind === 'set');
+      return match?.kind === 'set'
         ? { ...inferred, ownership: match.ownership, element: overlay(inferred.element, match.element) }
         : inferred;
     }

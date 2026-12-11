@@ -654,7 +654,10 @@ export class IRLowering {
       if (ts.isVariableDeclarationList(varDecl)) {
         const decl = varDecl.declarations[0];
         varName = decl.name.getText(sourceFile);
-        varType = this.lowerType(decl, sourceFile);
+        // Without an annotation, the type is that of what is iterated
+        varType = !decl.type && ts.isIdentifier(decl.name)
+          ? this.inferType(decl.name)
+          : this.lowerType(decl, sourceFile);
         
         // Track variable type for identifier lookups
         this.declaredVariables.set(varName, varType);
@@ -1058,8 +1061,6 @@ export class IRLowering {
     // New expression
     if (ts.isNewExpression(node)) {
       const className = node.expression.getText(sourceFile);
-      const args = node.arguments ? Array.from(node.arguments).map(arg => this.lowerExpr(arg, sourceFile)) : [];
-      
       // For Map/Array/etc., use expectedType from variable declaration if available
       // This handles `const x: Map<K,V> = new Map()` correctly
       let type: IRType;
@@ -1071,6 +1072,8 @@ export class IRLowering {
           const keyType = this.lowerTypeNode(node.typeArguments[0], sourceFile);
           const valueType = this.lowerTypeNode(node.typeArguments[1], sourceFile);
           type = types.map(keyType, valueType);
+        } else if (className === 'Set' && node.typeArguments.length === 1) {
+          type = types.set(this.lowerTypeNode(node.typeArguments[0], sourceFile));
         } else if (className === 'Array' && node.typeArguments.length === 1) {
           const elementType = this.lowerTypeNode(node.typeArguments[0], sourceFile);
           type = types.array(elementType);
@@ -1083,6 +1086,12 @@ export class IRLowering {
         const contextualType = this.typeChecker.getContextualType(node);
         type = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
       }
+      
+      // new Set([]) needs to know what the empty literal holds
+      const expected = type.kind === 'set' ? types.array(type.element) : undefined;
+      const args = Array.from(node.arguments ?? []).map(arg =>
+        this.lowerExpr(arg, sourceFile, ts.isArrayLiteralExpression(arg) ? expected : undefined)
+      );
       
       return expr.new(className, args, type);
     }
@@ -1493,6 +1502,12 @@ export class IRLowering {
         return types.map(key, value, Ownership.Value);
       }
 
+      // Set type
+      if (name === 'Set' && typeNode.typeArguments?.length === 1) {
+        const element = this.lowerTypeNode(typeNode.typeArguments[0], sourceFile);
+        return types.set(element, Ownership.Value);
+      }
+
       return this.expandTypeAlias(typeNode, sourceFile) ?? types.class(name, Ownership.Own);
     }
 
@@ -1522,6 +1537,7 @@ export class IRLowering {
       case 'struct':
       case 'array':
       case 'map':
+      case 'set':
         return { ...type, ownership };
       case 'union':
         return { ...type, types: type.types.map(t => this.withOwnership(t, ownership)) };
@@ -1617,6 +1633,8 @@ export class IRLowering {
           const keyType = this.lowerTypeNode(decl.initializer.typeArguments[0], sourceFile);
           const valueType = this.lowerTypeNode(decl.initializer.typeArguments[1], sourceFile);
           return types.map(keyType, valueType);
+        } else if (className === 'Set' && decl.initializer.typeArguments.length === 1) {
+          return types.set(this.lowerTypeNode(decl.initializer.typeArguments[0], sourceFile));
         } else if (className === 'Array' && decl.initializer.typeArguments.length === 1) {
           const elementType = this.lowerTypeNode(decl.initializer.typeArguments[0], sourceFile);
           return types.array(elementType);
@@ -1718,6 +1736,11 @@ export class IRLowering {
         return types.map(keyType, valueType);
       }
       return types.map(types.void(), types.void());
+    }
+    
+    if (tsType.symbol && tsType.symbol.name === 'Set') {
+      const [element] = (tsType as ts.TypeReference).typeArguments ?? [];
+      return types.set(element ? this.convertTsTypeToIRType(element, visited) : types.void());
     }
     
     // Check for class types (BEFORE general Object check!)

@@ -1,6 +1,6 @@
 # Shared Arrays, Maps and Sets: Plan
 
-**Status**: all four recommendations accepted; steps 1 to 4 done. Comes before `CLOSURE-CAPTURES-PLAN.md`.
+**Status**: all four recommendations accepted; steps 1 to 5 done. Comes before `CLOSURE-CAPTURES-PLAN.md`.
 **Written**: December 11, 2026
 
 ## Where we are
@@ -74,7 +74,9 @@ Each step ends with its programs running in both modes, and can be committed on 
    `array-ops` and `map-ops` take no longer than before step 2.
 4. **Done. Element assignment.** Generate `a[i] = v` as a runtime call that grows the array, and allow `a[i] += v` where `i` is safe to read twice. Programs 8 and 9.
    Writing past the end fills the gap with default values (0, `""`, a null object), where TypeScript leaves holes. A negative index stops the program. Not covered: `a[i]++`, `a.length = n`, and writing into a missing row (`grid[9][0] = 1` is silently dropped, where TypeScript throws).
-5. **Sets.** The compiler has no set type yet: add it to lowering and the generator, as a handle from the start. Program 15.
+5. **Done. Sets.** The compiler has no set type yet: add it to lowering and the generator, as a handle from the start. Program 15.
+   `new Set(values)` copies from an array or another set. Storage is counted in both modes. Also fixed here: a `for ... of` variable without an annotation had no type, so using a member of an object taken from any collection did not compile.
+   Not covered: `ReadonlySet` (nor `ReadonlyMap`) in annotations; a set of `use<T>`, or a map keyed by one, in ownership mode, since weak references cannot be hashed; and `values()` returns a copy, so a loop over it does not see values added during the loop.
 6. **Documents.** State the semantics in `LANGUAGE.md`. In the closure plan, captured collections then need no cells, and its programs 4 and 5 should already work.
 
 ## How to verify

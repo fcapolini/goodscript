@@ -472,27 +472,32 @@ public:
 template<typename T>
 class Set {
 private:
-  std::vector<T> items_;               // Insertion-ordered storage
-  std::unordered_map<T, size_t> index_; // Value -> index in items_ for O(1) lookup
+  struct Storage {
+    std::vector<T> items;               // Insertion-ordered storage
+    std::unordered_map<T, size_t> index; // Value -> index in items for O(1) lookup
+    Iterations iterations;
+  };
 
-  // Compact the items_ vector by removing tombstones
-  void compact() {
+  std::shared_ptr<Storage> storage_;
+
+  // Compact the storage_->items vector by removing tombstones
+  void compact() const {
     std::vector<T> new_items;
-    new_items.reserve(index_.size());
+    new_items.reserve(storage_->index.size());
     std::unordered_map<T, size_t> new_index;
-    new_index.reserve(index_.size());
+    new_index.reserve(storage_->index.size());
     
-    for (size_t i = 0; i < items_.size(); ++i) {
+    for (size_t i = 0; i < storage_->items.size(); ++i) {
       // Check if this position is the canonical one for this value
-      auto it = index_.find(items_[i]);
-      if (it != index_.end() && it->second == i) {
-        new_index[items_[i]] = new_items.size();
-        new_items.push_back(std::move(items_[i]));
+      auto it = storage_->index.find(storage_->items[i]);
+      if (it != storage_->index.end() && it->second == i) {
+        new_index[storage_->items[i]] = new_items.size();
+        new_items.push_back(std::move(storage_->items[i]));
       }
     }
     
-    items_ = std::move(new_items);
-    index_ = std::move(new_index);
+    storage_->items = std::move(new_items);
+    storage_->index = std::move(new_index);
   }
 
 public:
@@ -618,23 +623,29 @@ public:
   // iterator and const_iterator are defined as classes above
   
   // Constructors
-  Set() = default;
-  Set(std::initializer_list<T> init) {
+  Set() : storage_(std::make_shared<Storage>()) {}
+  Set(std::initializer_list<T> init) : Set() {
     for (const auto& value : init) {
       add(value);
     }
   }
-  Set(std::unordered_set<T> set) {
+  Set(std::unordered_set<T> set) : Set() {
     for (auto& value : set) {
       add(std::move(value));
     }
   }
+  // A Set is a handle: copying one shares the values, as in TypeScript. No
+  // move is declared, so a moved-from Set still has storage
   Set(const Set& other) = default;
-  Set(Set&& other) noexcept = default;
-  
-  // Assignment
   Set& operator=(const Set& other) = default;
-  Set& operator=(Set&& other) noexcept = default;
+
+  /** new Set(values), from an array or another set */
+  template<typename Source>
+  static Set from(const Source& source) {
+    Set result;
+    for (const auto& value : gs::iterate(source)) result.add(value);
+    return result;
+  }
   
   // TypeScript/JavaScript Set API
   
@@ -643,7 +654,7 @@ public:
    * Equivalent to TypeScript: set.size
    */
   int size() const {
-    return static_cast<int>(index_.size());
+    return static_cast<int>(storage_->index.size());
   }
   
   /**
@@ -651,37 +662,37 @@ public:
    * Equivalent to TypeScript: set.add(value)
    * Returns the set itself for chaining
    */
-  Set<T>& add(const T& value) {
+  const Set& add(const T& value) const {
     // Check if already exists
-    if (index_.find(value) != index_.end()) {
+    if (storage_->index.find(value) != storage_->index.end()) {
       return *this; // Already in set, maintain original insertion order
     }
     
     // Add to vector and index
-    index_[value] = items_.size();
-    items_.push_back(value);
+    storage_->index[value] = storage_->items.size();
+    storage_->items.push_back(value);
     
     // Compact if too many tombstones (same threshold as Map)
-    if (!iterations_.active() && items_.size() > index_.size() * 2) {
+    if (!storage_->iterations.active() && storage_->items.size() > storage_->index.size() * 2) {
       compact();
     }
     
     return *this;
   }
   
-  Set<T>& add(T&& value) {
+  const Set& add(T&& value) const {
     // Check if already exists
-    if (index_.find(value) != index_.end()) {
+    if (storage_->index.find(value) != storage_->index.end()) {
       return *this;
     }
     
     // Add to vector and index
-    size_t idx = items_.size();
-    items_.push_back(std::move(value));
-    index_[items_.back()] = idx;
+    size_t idx = storage_->items.size();
+    storage_->items.push_back(std::move(value));
+    storage_->index[storage_->items.back()] = idx;
     
     // Compact if too many tombstones
-    if (!iterations_.active() && items_.size() > index_.size() * 2) {
+    if (!storage_->iterations.active() && storage_->items.size() > storage_->index.size() * 2) {
       compact();
     }
     
@@ -693,7 +704,7 @@ public:
    * Equivalent to TypeScript: set.has(value)
    */
   bool has(const T& value) const {
-    return index_.find(value) != index_.end();
+    return storage_->index.find(value) != storage_->index.end();
   }
   
   /**
@@ -703,17 +714,17 @@ public:
    * 
    * Uses tombstone pattern - marks slot as deleted but preserves indices
    */
-  bool delete_(const T& value) {
-    auto it = index_.find(value);
-    if (it == index_.end()) {
+  bool delete_(const T& value) const {
+    auto it = storage_->index.find(value);
+    if (it == storage_->index.end()) {
       return false;
     }
     
-    // Remove from index (creates tombstone in items_)
-    index_.erase(it);
+    // Remove from index (creates tombstone in storage_->items)
+    storage_->index.erase(it);
     
     // Compact if too many tombstones
-    if (!iterations_.active() && items_.size() > index_.size() * 2) {
+    if (!storage_->iterations.active() && storage_->items.size() > storage_->index.size() * 2) {
       compact();
     }
     
@@ -724,10 +735,10 @@ public:
    * Removes all elements from the set
    * Equivalent to TypeScript: set.clear()
    */
-  void clear() {
-    if (iterations_.active()) { index_.clear(); return; }
-    items_.clear();
-    index_.clear();
+  void clear() const {
+    if (storage_->iterations.active()) { storage_->index.clear(); return; }
+    storage_->items.clear();
+    storage_->index.clear();
   }
   
   /**
@@ -748,49 +759,35 @@ public:
   Array<T> values() const {
     Array<T> result;
     for (const auto& value : *this) {
-      result.push_back(value);
+      result.push(value);
     }
     return result;
   }
   
   // STL-compatible iterators (skip tombstones, preserve insertion order)
   
-  iterator begin() { return iterator(items_.begin(), items_.begin(), items_.end(), &index_); }
-  iterator end() { return iterator(items_.begin(), items_.end(), items_.end(), &index_); }
-  const_iterator begin() const { return const_iterator(items_.begin(), items_.begin(), items_.end(), &index_); }
-  const_iterator end() const { return const_iterator(items_.begin(), items_.end(), items_.end(), &index_); }
-  const_iterator cbegin() const { return const_iterator(items_.begin(), items_.begin(), items_.end(), &index_); }
-  const_iterator cend() const { return const_iterator(items_.begin(), items_.end(), items_.end(), &index_); }
+  iterator begin() { return iterator(storage_->items.begin(), storage_->items.begin(), storage_->items.end(), &storage_->index); }
+  iterator end() { return iterator(storage_->items.begin(), storage_->items.end(), storage_->items.end(), &storage_->index); }
+  const_iterator begin() const { return const_iterator(storage_->items.begin(), storage_->items.begin(), storage_->items.end(), &storage_->index); }
+  const_iterator end() const { return const_iterator(storage_->items.begin(), storage_->items.end(), storage_->items.end(), &storage_->index); }
+  const_iterator cbegin() const { return const_iterator(storage_->items.begin(), storage_->items.begin(), storage_->items.end(), &storage_->index); }
+  const_iterator cend() const { return const_iterator(storage_->items.begin(), storage_->items.end(), storage_->items.end(), &storage_->index); }
   
   // Comparison operators
   
-  bool operator==(const Set<T>& other) const {
-    if (index_.size() != other.index_.size()) {
-      return false;
-    }
-    // Sets are equal if they contain the same elements (order doesn't matter for equality)
-    for (const auto& value : *this) {
-      if (!other.has(value)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  
-  bool operator!=(const Set<T>& other) const {
-    return !(*this == other);
-  }
+  // As in TypeScript, === asks whether this is the same set
+  bool operator==(const Set<T>& other) const { return storage_ == other.storage_; }
+  bool operator!=(const Set<T>& other) const { return storage_ != other.storage_; }
 
 public:
   // Walking by position: see gs_iterate.hpp
-  const Iterations& iterations() const { return iterations_; }
-  std::size_t slots() const { return items_.size(); }
+  const Iterations& iterations() const { return storage_->iterations; }
+  std::size_t slots() const { return storage_->items.size(); }
   bool live(std::size_t i) const {
-    auto it = index_.find(items_[i]);
-    return it != index_.end() && it->second == i;
+    auto it = storage_->index.find(storage_->items[i]);
+    return it != storage_->index.end() && it->second == i;
   }
-  auto slot(std::size_t i) const { return items_[i]; }
-  Iterations iterations_;
+  auto slot(std::size_t i) const { return storage_->items[i]; }
 };
 
 } // namespace gs
