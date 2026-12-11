@@ -443,13 +443,22 @@ export class IRLowering {
     return null;
   }
 
+  /** The declared return type, or else the one the type checker infers */
+  private lowerReturnType(node: ts.SignatureDeclaration, sourceFile: ts.SourceFile): IRType {
+    const signature = !node.type && this.typeChecker.getSignatureFromDeclaration(node);
+    if (!signature) return this.lowerTypeNode(node.type, sourceFile);
+    const inferred = this.typeChecker.getReturnTypeOfSignature(signature);
+    // `return x ? 1 : 2` is inferred as 1 | 2, which is just a number here
+    return this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(inferred));
+  }
+
   private lowerFunction(node: ts.FunctionDeclaration, sourceFile: ts.SourceFile): IRDeclaration | null {
     const name = node.name?.getText(sourceFile);
     if (!name) return null;
 
     const params = this.lowerParams(node, sourceFile);
 
-    const returnType = this.lowerTypeNode(node.type, sourceFile);
+    const returnType = this.lowerReturnType(node, sourceFile);
     const async = node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
     
     // Set async context before lowering body
@@ -570,7 +579,7 @@ export class IRLowering {
     
     const params = this.lowerParams(node, sourceFile);
 
-    const returnType = this.lowerTypeNode(node.type, sourceFile);
+    const returnType = this.lowerReturnType(node, sourceFile);
     const body = node.body ? this.lowerFunctionBody(node.body, sourceFile) : this.builder.functionBody([]);
     const isStatic = node.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword) ?? false;
     const async = node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
@@ -849,7 +858,7 @@ export class IRLowering {
 
       const params = this.lowerParams(node, sourceFile);
 
-      const returnType = this.lowerTypeNode(node.type, sourceFile);
+      const returnType = this.lowerReturnType(node, sourceFile);
       const async = node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
       
       // Set async context before lowering body
@@ -1500,10 +1509,9 @@ export class IRLowering {
 
     // C++ cannot work out the type of a closure that calls itself
     const self = selfReference(node, this.typeChecker);
-    const signature = self && this.typeChecker.getSignatureFromDeclaration(node);
-    const returnType = node.type || !signature
-      ? this.lowerTypeNode(node.type, sourceFile)
-      : this.convertTsTypeToIRType(this.typeChecker.getReturnTypeOfSignature(signature));
+    const returnType = self
+      ? this.lowerReturnType(node, sourceFile)
+      : this.lowerTypeNode(node.type, sourceFile);
 
     // Lower the body, the same way as a function's
     let body: IRFunctionBody;
