@@ -841,6 +841,26 @@ export class CppCodegen {
   }
 
   /**
+   * pop(), shift() and get() give a default value when there is nothing to give.
+   * A destination held as a std::optional can be told so instead
+   */
+  private generateInto(value: IRExpression, destination: IRType | null): string {
+    if (destination && value.kind === 'call' && value.callee.kind === 'memberAccess') {
+      const { object, member } = value.callee;
+      const held =
+        object.type.kind === 'array' && (member === 'pop' || member === 'shift') ? object.type.element
+        : object.type.kind === 'map' && member === 'get' ? object.type.value
+        : undefined;
+      const isOptional = (type: IRType) => this.generateCppType(type).startsWith('std::optional<');
+      if (held && isOptional(destination) && !isOptional(held)) {
+        const callee = { ...value.callee, member: `try_${member}` };
+        return this.generateExpression({ ...value, callee });
+      }
+    }
+    return this.generateExpression(value);
+  }
+
+  /**
    * Generate C++ code from AST-level statement
    */
   private generateStatement(stmt: IRStatement): void {
@@ -882,7 +902,7 @@ export class CppCodegen {
           if (isOptionalType && isNullLiteral) {
             initValue = 'std::nullopt';
           } else {
-            initValue = this.generateExpression(stmt.initializer);
+            initValue = this.generateInto(stmt.initializer, stmt.variableType);
           }
         } else {
           initValue = isOptionalType ? 'std::nullopt' : (needsExplicitType ? '0' : 'nullptr');
@@ -939,7 +959,7 @@ export class CppCodegen {
           if (isNullReturn && returnTypeIsOptional) {
             valueCode = 'std::nullopt';
           } else {
-            valueCode = this.generateExpression(stmt.value);
+            valueCode = this.generateInto(stmt.value, this.currentFunctionReturnType);
           }
           
           // For void async functions, don't emit nullptr/undefined
@@ -1693,14 +1713,6 @@ export class CppCodegen {
         const callee = this.generateExpression(expr.callee);
         const args = expr.arguments.map((arg: IRExpression) => this.generateExpression(arg)).join(', ');
         
-        // Special case: Map.get() in ownership mode returns a pointer, needs dereferencing
-        if (this.mode === 'ownership' && 
-            expr.callee.kind === 'memberAccess' && 
-            expr.callee.member === 'get' && 
-            expr.callee.object.type.kind === 'map') {
-          return `(*${callee}(${args}))`;
-        }
-        
         return `${callee}(${args})`;
       }
       
@@ -2180,10 +2192,6 @@ export class CppCodegen {
         // Special case: HTTP and HTTPAsync static methods
         if (obj === 'HTTP' || obj === 'HTTPAsync') {
           return `gs::http::${obj}::${expr.method}(${args})`;
-        }
-        // Special case: Map.get() in ownership mode returns a pointer, needs dereferencing
-        if (this.mode === 'ownership' && expr.method === 'get' && expr.object.type.kind === 'map') {
-          return `(*${obj}.${expr.method}(${args}))`;
         }
         return `${obj}.${expr.method}(${args})`;
       }

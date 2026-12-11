@@ -154,7 +154,8 @@ public:
     }
 
     // Methods with optimized growth
-    void push(const T& value) const {
+    // Returns the new length
+    int push(const T& value) const {
         if (storage_->length >= storage_->capacity) {
             // value may be one of our elements, which growing moves from. A
             // trivially copyable one stays readable in the old buffer
@@ -162,11 +163,12 @@ public:
                 const T copy = value;
                 resize_capacity(calculate_growth(storage_->capacity));
                 storage_->data[storage_->length++] = copy;
-                return;
+                return static_cast<int>(storage_->length);
             }
             resize_capacity(calculate_growth(storage_->capacity));
         }
         storage_->data[storage_->length++] = value;
+        return static_cast<int>(storage_->length);
     }
 
     void push_back(const T& value) const {
@@ -175,18 +177,17 @@ public:
 
     T pop() const {
         if (storage_->length == 0) {
-            throw std::runtime_error("Cannot pop from empty array");
+            return T{};
         }
         return storage_->data[--storage_->length];
     }
 
-    void unshift(const T& value) const {
+    int unshift(const T& value) const {
         if (storage_->length >= storage_->capacity) {
             // value may be one of our elements, which growing moves from
             const T copy = value;
             resize_capacity(calculate_growth(storage_->capacity));
-            unshift(copy);
-            return;
+            return unshift(copy);
         }
         
         // Shift elements right - use memmove for POD types
@@ -199,12 +200,23 @@ public:
         }
         
         storage_->data[0] = value;
-        ++storage_->length;
+        return static_cast<int>(++storage_->length);
+    }
+
+    // pop() and shift() for a destination that can hold "nothing"
+    std::optional<T> try_pop() const {
+        if (storage_->length == 0) return std::nullopt;
+        return pop();
+    }
+
+    std::optional<T> try_shift() const {
+        if (storage_->length == 0) return std::nullopt;
+        return shift();
     }
 
     T shift() const {
         if (storage_->length == 0) {
-            throw std::runtime_error("Cannot shift from empty array");
+            return T{};
         }
         
         T result = storage_->data[0];

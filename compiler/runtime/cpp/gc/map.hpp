@@ -199,6 +199,15 @@ public:
         return storage_->items[it->second].second;
     }
 
+    // get() for a destination that can hold "nothing"
+    std::optional<V> try_get(const K& key) const {
+        auto it = storage_->index.find(key);
+        if (it == storage_->index.end()) {
+            return std::nullopt;
+        }
+        return storage_->items[it->second].second;
+    }
+
     // Set key-value pair
     void set(const K& key, const V& value) const {
         auto it = storage_->index.find(key);

@@ -136,9 +136,9 @@ public:
    * Removes the last element from the array and returns it
    * Equivalent to TypeScript: arr.pop()
    */
-  std::optional<T> pop() const {
+  T pop() const {
     if (impl_->empty()) {
-      return std::nullopt;
+      return T{};
     }
     T value = std::move(impl_->back());
     impl_->pop_back();
@@ -149,13 +149,24 @@ public:
    * Removes the first element from the array and returns it
    * Equivalent to TypeScript: arr.shift()
    */
-  std::optional<T> shift() const {
+  T shift() const {
     if (impl_->empty()) {
-      return std::nullopt;
+      return T{};
     }
     T value = std::move(impl_->front());
     impl_->erase(impl_->begin());
     return value;
+  }
+  
+  /** pop() and shift() for a destination that can hold "nothing" */
+  std::optional<T> try_pop() const {
+    if (impl_->empty()) return std::nullopt;
+    return pop();
+  }
+  
+  std::optional<T> try_shift() const {
+    if (impl_->empty()) return std::nullopt;
+    return shift();
   }
   
   /**
@@ -673,23 +684,39 @@ public:
   }
   int length() const { return getLength(); }  // Alias for compatibility
   
-  void push(bool value) const { impl_->push_back(value ? 1 : 0); }
+  int push(bool value) const {
+    impl_->push_back(value ? 1 : 0);
+    return static_cast<int>(impl_->size());
+  }
   
-  std::optional<bool> pop() const {
-    if (impl_->empty()) return std::nullopt;
+  bool pop() const {
+    if (impl_->empty()) return false;
     bool value = impl_->back() != 0;
     impl_->pop_back();
     return value;
   }
   
-  std::optional<bool> shift() const {
-    if (impl_->empty()) return std::nullopt;
+  bool shift() const {
+    if (impl_->empty()) return false;
     bool value = impl_->front() != 0;
     impl_->erase(impl_->begin());
     return value;
   }
   
-  void unshift(bool value) const { impl_->insert(impl_->begin(), value ? 1 : 0); }
+  int unshift(bool value) const {
+    impl_->insert(impl_->begin(), value ? 1 : 0);
+    return static_cast<int>(impl_->size());
+  }
+  
+  std::optional<bool> try_pop() const {
+    if (impl_->empty()) return std::nullopt;
+    return pop();
+  }
+  
+  std::optional<bool> try_shift() const {
+    if (impl_->empty()) return std::nullopt;
+    return shift();
+  }
   
   Array<bool> slice(int start, std::optional<int> end = std::nullopt) const {
     int len = static_cast<int>(impl_->size());

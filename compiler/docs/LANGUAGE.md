@@ -328,13 +328,16 @@ table.set(1000000, 1);  // O(1) space, O(1) lookup
 | `arr[-1] = x` write | Adds a property | Stops the program | `Array index must not be negative` |
 | Iteration | Skips holes | Iterates all | Includes defaults |
 
+#### When there is nothing to return
+
+`m.get(key)` for a missing key, `pop()` and `shift()` on an empty array, and reading past the end of an array all give the default value (`0`, `false`, `""`, `null` for objects), where TypeScript gives `undefined`. For objects, `=== undefined` tells you which happened. For other values, test with `m.has(key)` or `length` first.
+
+A variable declared `T | undefined`, or a function returning it, receives `undefined` directly from `get`, `pop` and `shift` (not from an array read). For numbers, strings and booleans, such a value can so far only be compared with `undefined`.
+
 #### Not yet working
 
 These differ from the behavior above or from TypeScript:
 
-- `m.get(key)` for a missing key crashes in ownership mode, and gives the default value in GC mode. Test with `m.has(key)` first.
-- `pop()` and `shift()` on an empty array stop the program in GC mode. Check `length` first.
-- In GC mode `push()` returns nothing, so its result cannot be used.
 - `arr.length = n` and `arr[i]++` do not compile. To shorten an array use `pop`, and write `arr[i] += 1`.
 - A compound assignment such as `arr[next()] += 1` is rejected: the index may not contain a call, `++` or `--`.
 - Writing into a missing row (`grid[9][0] = 1`) is silently dropped, where TypeScript throws.

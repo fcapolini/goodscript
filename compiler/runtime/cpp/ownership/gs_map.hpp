@@ -262,16 +262,25 @@ public:
   }
   
   /**
-   * Returns the value associated with the key, or nullptr if not found
+   * Returns the value associated with the key, or the type's default value
+   * (0, "", a null reference) if there is none, as an array read does
    * Equivalent to TypeScript: map.get(key)
-   * Returns pointer to allow null return (matches JS undefined semantics)
    */
-  V* get(const K& key) const {
+  V get(const K& key) const {
     auto it = storage_->index.find(key);
     if (it != storage_->index.end()) {
-      return &storage_->items[it->second].second;
+      return storage_->items[it->second].second;
     }
-    return nullptr;
+    return V{};
+  }
+  
+  /** get() for a destination that can hold "nothing" */
+  std::optional<V> try_get(const K& key) const {
+    auto it = storage_->index.find(key);
+    if (it != storage_->index.end()) {
+      return storage_->items[it->second].second;
+    }
+    return std::nullopt;
   }
   
   /**

@@ -350,6 +350,84 @@ const items: Item[] = [new Item()];
 for (const item of items) { item.hit(); item.count += 1; }
 console.log(items[0].count);
 `, ['2']],
+  ['read a missing key as the default value', `
+class Item { id: number = 7; }
+class H { table: Map<string, use<Item>> = new Map(); }
+`, `
+const numbers: Map<string, number> = new Map();
+const words: Map<string, string> = new Map();
+const items: Map<string, share<Item>> = new Map();
+console.log(numbers.get("x"));
+console.log(words.get("x")!.length);
+console.log(items.get("x") === undefined);
+const h = new H();
+console.log(h.table.get("x") === undefined);
+console.log(numbers.size);
+`, ['0', '0', 'true', 'true', '0']],
+  ['say that a missing key is absent to an optional destination', `
+function find(m: Map<string, number>): number | undefined { return m.get("x"); }
+`, `
+const m: Map<string, number> = new Map();
+const direct: number | undefined = m.get("x");
+console.log(direct === undefined);
+m.set("x", 0);
+const found: number | undefined = m.get("x");
+console.log(found === undefined);
+`, ['true', 'false']],
+  ['take elements from an array and use them', `
+function double(n: number): number { return n * 2; }
+function last(xs: number[]): number { return xs.pop()!; }
+`, `
+const a: number[] = [1, 2, 3, 4];
+const x = a.pop();
+let total = 0;
+total += a.shift()!;
+const doubled = double(a.pop()!);
+console.log(x);
+console.log(total);
+console.log(doubled);
+console.log(last(a));
+const words: string[] = ["ab"];
+console.log(words.pop()!.length);
+`, ['4', '1', '6', '2', '2']],
+  ['take from an empty array without stopping', `
+class Item { id: number = 7; }
+`, `
+const numbers: number[] = [];
+console.log(numbers.pop());
+console.log(numbers.shift());
+const flags: boolean[] = [];
+console.log(flags.pop());
+const items: Item[] = [new Item()];
+console.log(items.pop()!.id);
+const none = items.pop();
+console.log(none === undefined);
+console.log(items.shift() === undefined);
+console.log(items.length);
+`, ['0', '0', 'false', '7', 'true', 'true', '0']],
+  ['say that an empty array had nothing to an optional destination', `
+class H { constructor(public xs: string[]) {} next(): string | undefined { return this.xs.shift(); } }
+`, `
+const a: number[] = [];
+const none: number | undefined = a.pop();
+console.log(none === undefined);
+a.push(0);
+const zero: number | undefined = a.shift();
+console.log(zero === undefined);
+const h = new H([]);
+const word: string | undefined = h.xs.pop();
+console.log(word === undefined);
+`, ['true', 'false', 'true']],
+  ['return the new length from push and unshift', '', `
+const a: number[] = [];
+const first = a.push(4);
+const second = a.unshift(3);
+console.log(first);
+console.log(second);
+const flags: boolean[] = [];
+console.log(flags.push(true));
+console.log(flags.unshift(false));
+`, ['1', '2', '1', '2']],
   // Guards: these worked while collections were copied
   ['push to an array field', `
 class H { items: number[] = []; }
@@ -465,7 +543,7 @@ int main(`));
     {
       gs::Map<int, std::shared_ptr<int>> made;
       made.set(1, std::make_shared<int>(1));
-      value = *made.get(1);
+      value = made.get(1);
       kept = std::move(made);
       std::printf("%d\\n", made.size());
     }
