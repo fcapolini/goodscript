@@ -432,6 +432,10 @@ export enum UnaryOp {
   Plus = '+',
   Typeof = 'typeof',
   Await = 'await',
+  PreIncrement = 'pre++',
+  PreDecrement = 'pre--',
+  PostIncrement = 'post++',
+  PostDecrement = 'post--',
 }
 
 // ============================================================================

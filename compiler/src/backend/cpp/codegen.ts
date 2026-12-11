@@ -25,7 +25,7 @@ import type {
   IRStatement,
   IRExpression,
 } from '../../ir/types.js';
-import { Ownership, PrimitiveType, BinaryOp, type IRLiteral } from '../../ir/types.js';
+import { Ownership, PrimitiveType, BinaryOp, UnaryOp, type IRLiteral } from '../../ir/types.js';
 import { types } from '../../ir/builder.js';
 
 type MemoryMode = 'ownership' | 'gc';
@@ -584,6 +584,16 @@ export class CppCodegen {
       const isThisObject = key === 'object' && n.kind === 'memberAccess' && child?.name === 'this';
       return key !== 'type' && !isThisObject && this.usesThisAsValue(child);
     });
+  }
+
+  private applyUnary(op: UnaryOp, operand: string): string {
+    switch (op) {
+      case UnaryOp.PostIncrement: return `${operand}++`;
+      case UnaryOp.PostDecrement: return `${operand}--`;
+      case UnaryOp.PreIncrement: return `++${operand}`;
+      case UnaryOp.PreDecrement: return `--${operand}`;
+      default: return `${op}${operand}`;
+    }
   }
 
   /**
@@ -1535,7 +1545,7 @@ export class CppCodegen {
           // typeof in GoodScript returns a string
           return `gs::typeOf(${operand})`;
         }
-        return `(${expr.operator}${operand})`;
+        return `(${this.applyUnary(expr.operator, operand)})`;
       }
       
       case 'await': {
@@ -2070,7 +2080,7 @@ export class CppCodegen {
         if (expr.op === 'typeof') {
           return this.generateTypeof(expr.operand);
         }
-        return `${expr.op}${this.generateExpr(expr.operand)}`;
+        return this.applyUnary(expr.op, this.generateExpr(expr.operand));
       case 'cast':
         return this.generateAssertion(this.generateExpr(expr.value), expr.value.type, expr.type);
       case 'conditional':

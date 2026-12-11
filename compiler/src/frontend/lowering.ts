@@ -808,12 +808,7 @@ export class IRLowering {
         };
       
       default:
-        // For other expression types, create a placeholder
-        return {
-          kind: 'literal',
-          value: null,
-          type: types.void(),
-        };
+        throw new Error(`Cannot compile a '${ssaExpr.kind}' expression`);
     }
   }
 
@@ -1092,6 +1087,13 @@ export class IRLowering {
       return this.lowerBinaryExpr(node, sourceFile);
     }
 
+    // ++ and --, before or after their target
+    if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken ||
+         node.operator === ts.SyntaxKind.MinusMinusToken)) {
+      return this.lowerIncrement(node, sourceFile);
+    }
+
     // Unary expressions
     if (ts.isPrefixUnaryExpression(node)) {
       return this.lowerUnaryExpr(node, sourceFile);
@@ -1248,17 +1250,48 @@ export class IRLowering {
     if (ts.isObjectLiteralExpression(node)) {
       const properties: Array<{ key: string; value: IRExpr }> = [];
       for (const prop of node.properties) {
-        if (ts.isPropertyAssignment(prop)) {
-          const key = prop.name.getText(sourceFile);
-          const value = this.lowerExpr(prop.initializer, sourceFile);
-          properties.push({ key, value });
+        if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) {
+          this.unsupported(prop, sourceFile, 'write each property as "name: value"');
         }
+        const key = prop.name.getText(sourceFile);
+        const initializer = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
+        const value = this.lowerExpr(initializer, sourceFile);
+        properties.push({ key, value });
       }
       const type = this.inferType(node);
       return expr.object(properties, type);
     }
 
-    return expr.literal(null, types.void());
+    // Anything left would otherwise turn into some other value
+    return this.unsupported(node, sourceFile);
+  }
+
+  private unsupported(
+    node: ts.Node,
+    sourceFile: ts.SourceFile,
+    hint = 'this is not supported yet'
+  ): never {
+    const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+    const text = node.getText(sourceFile).split('\n')[0].slice(0, 60);
+    throw new Error(
+      `${sourceFile.fileName}:${line + 1}:${character + 1}: cannot compile \`${text}\`: ${hint}`
+    );
+  }
+
+  private lowerIncrement(
+    node: ts.PrefixUnaryExpression | ts.PostfixUnaryExpression,
+    sourceFile: ts.SourceFile
+  ): IRExpr {
+    const target = node.operand;
+    if (!ts.isIdentifier(target) && !ts.isPropertyAccessExpression(target)) {
+      this.unsupported(node, sourceFile, '++ and -- need a variable or a property');
+    }
+    const increment = node.operator === ts.SyntaxKind.PlusPlusToken;
+    const op = ts.isPrefixUnaryExpression(node)
+      ? (increment ? UnaryOp.PreIncrement : UnaryOp.PreDecrement)
+      : (increment ? UnaryOp.PostIncrement : UnaryOp.PostDecrement);
+    const operand = this.lowerExpr(target, sourceFile);
+    return expr.unary(op, operand, operand.type);
   }
 
   /**
@@ -1409,19 +1442,15 @@ export class IRLowering {
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
     const left = this.lowerExpr(node.left, sourceFile);
     const right = this.lowerExpr(node.right, sourceFile);
-    const op = this.getBinaryOp(node.operatorToken.kind);
+    const op = this.getBinaryOp(node, sourceFile);
     const type = this.inferType(node);
 
     return expr.binary(op, left, right, type);
   }
 
   private lowerUnaryExpr(node: ts.PrefixUnaryExpression, sourceFile: ts.SourceFile): IRExpr {
-    // Handle prefix increment/decrement (++y, --y)
-    // Note: These modify the variable and return the new value
-    // For now, we'll treat them as expressions that return the incremented value
-    // TODO: Properly handle side effects in SSA
     const operand = this.lowerExpr(node.operand, sourceFile);
-    const op = this.getUnaryOp(node.operator);
+    const op = this.getUnaryOp(node, sourceFile);
     const type = this.inferType(node);
 
     return expr.unary(op, operand, type);
@@ -1489,8 +1518,8 @@ export class IRLowering {
     return expr.call(callee, args, type);
   }
 
-  private getBinaryOp(kind: ts.SyntaxKind): BinaryOp {
-    switch (kind) {
+  private getBinaryOp(node: ts.BinaryExpression, sourceFile: ts.SourceFile): BinaryOp {
+    switch (node.operatorToken.kind) {
       case ts.SyntaxKind.PlusToken: return BinaryOp.Add;
       case ts.SyntaxKind.MinusToken: return BinaryOp.Sub;
       case ts.SyntaxKind.AsteriskToken: return BinaryOp.Mul;
@@ -1506,17 +1535,18 @@ export class IRLowering {
       case ts.SyntaxKind.BarBarToken: return BinaryOp.Or;
       case ts.SyntaxKind.EqualsToken: return BinaryOp.Assign; // Assignment operator
       default:
-        throw new Error(`Unsupported binary operator: ${ts.SyntaxKind[kind]}`);
+        return this.unsupported(
+          node, sourceFile, `the ${node.operatorToken.getText(sourceFile)} operator is not supported yet`
+        );
     }
   }
 
-  private getUnaryOp(kind: ts.SyntaxKind): UnaryOp {
-    switch (kind) {
+  private getUnaryOp(node: ts.PrefixUnaryExpression, sourceFile: ts.SourceFile): UnaryOp {
+    switch (node.operator) {
       case ts.SyntaxKind.MinusToken: return UnaryOp.Neg;
       case ts.SyntaxKind.ExclamationToken: return UnaryOp.Not;
       case ts.SyntaxKind.PlusToken: return UnaryOp.Plus;
-      case ts.SyntaxKind.TypeOfKeyword: return UnaryOp.Typeof;
-      default: return UnaryOp.Not;
+      default: return this.unsupported(node, sourceFile);
     }
   }
 
