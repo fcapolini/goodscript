@@ -47,14 +47,19 @@ export class CppHarness {
   }
 
   /** Build the program; `edit` may adjust a generated file first */
-  build(source: string, mode: Mode, edit: (content: string) => string = c => c): string {
+  build(
+    source: string,
+    mode: Mode,
+    edit: (content: string) => string = c => c,
+    flags: string[] = []
+  ): string {
     const { out, files } = this.generate(source, mode);
     for (const [name, content] of files) {
       fs.writeFileSync(path.join(out, path.basename(name)), edit(content));
     }
     const binary = path.join(out, 'main');
     execFileSync('c++', [
-      '-std=c++20', '-w', '-I', root, '-I', out,
+      '-std=c++20', '-w', ...flags, '-I', root, '-I', out,
       '-I', path.join(root, 'vendor/mps/src'),
       '-I', path.join(root, 'vendor/cppcoro/include'),
       '-I', path.join(root, 'vendor/cpp-httplib'),

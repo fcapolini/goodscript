@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../gs_iterate.hpp"
 #include <vector>
 #include <deque>
 #include <algorithm>
@@ -219,7 +220,8 @@ public:
     Array<ResultType> result;
     result.impl_.reserve(impl_.size());
     
-    for (const auto& element : impl_) {
+    for (std::size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); ++i) {
+      const T element = impl_[i];
       result.impl_.push_back(callback(element));
     }
     
@@ -234,7 +236,8 @@ public:
   Array<T> filter(Fn&& callback) const {
     Array<T> result;
     
-    for (const auto& element : impl_) {
+    for (std::size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); ++i) {
+      const T element = impl_[i];
       if (callback(element)) {
         result.impl_.push_back(element);
       }
@@ -257,7 +260,8 @@ public:
     using ResultType = decltype(callback(std::declval<U>(), std::declval<T>()));
     ResultType accumulator = static_cast<ResultType>(std::move(initialValue));
     
-    for (const auto& element : impl_) {
+    for (std::size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); ++i) {
+      const T element = impl_[i];
       accumulator = callback(std::move(accumulator), element);
     }
     
@@ -270,7 +274,11 @@ public:
    */
   template<typename Fn>
   bool every(Fn&& callback) const {
-    return std::all_of(impl_.begin(), impl_.end(), std::forward<Fn>(callback));
+    for (std::size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); ++i) {
+      const T element = impl_[i];
+      if (!callback(element)) return false;
+    }
+    return true;
   }
   
   /**
@@ -279,7 +287,11 @@ public:
    */
   template<typename Fn>
   bool some(Fn&& callback) const {
-    return std::any_of(impl_.begin(), impl_.end(), std::forward<Fn>(callback));
+    for (std::size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); ++i) {
+      const T element = impl_[i];
+      if (callback(element)) return true;
+    }
+    return false;
   }
   
   /**
@@ -288,9 +300,9 @@ public:
    */
   template<typename Fn>
   std::optional<T> find(Fn&& callback) const {
-    auto it = std::find_if(impl_.begin(), impl_.end(), std::forward<Fn>(callback));
-    if (it != impl_.end()) {
-      return *it;
+    for (std::size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); ++i) {
+      const T element = impl_[i];
+      if (callback(element)) return element;
     }
     return std::nullopt;
   }
@@ -302,9 +314,9 @@ public:
    */
   template<typename Fn>
   int findIndex(Fn&& callback) const {
-    auto it = std::find_if(impl_.begin(), impl_.end(), std::forward<Fn>(callback));
-    if (it != impl_.end()) {
-      return static_cast<int>(std::distance(impl_.begin(), it));
+    for (std::size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); ++i) {
+      const T element = impl_[i];
+      if (callback(element)) return static_cast<int>(i);
     }
     return -1;
   }
@@ -407,18 +419,9 @@ public:
    * Equivalent to TypeScript: arr.forEach(callback)
    */
   template<typename Fn>
-  void forEach(Fn&& callback) {
-    for (auto& element : impl_) {
-      callback(element);
-    }
-  }
-  
-  /**
-   * Calls a function for each element in the array (const version)
-   */
-  template<typename Fn>
   void forEach(Fn&& callback) const {
-    for (const auto& element : impl_) {
+    for (std::size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); ++i) {
+      const T element = impl_[i];
       callback(element);
     }
   }
@@ -713,7 +716,7 @@ public:
   String join(const String& separator) const;
   
   void forEach(std::function<void(bool, int)> callback) const {
-    for (size_t i = 0; i < impl_.size(); i++) {
+    for (size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); i++) {
       callback(impl_[i] != 0, static_cast<int>(i));
     }
   }
@@ -722,7 +725,7 @@ public:
   Array<R> map(std::function<R(bool, int)> callback) const {
     std::vector<R> result;
     result.reserve(impl_.size());
-    for (size_t i = 0; i < impl_.size(); i++) {
+    for (size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); i++) {
       result.push_back(callback(impl_[i] != 0, static_cast<int>(i)));
     }
     return Array<R>(std::move(result));
@@ -730,7 +733,7 @@ public:
   
   Array<bool> filter(std::function<bool(bool, int)> predicate) const {
     Array<bool> result;
-    for (size_t i = 0; i < impl_.size(); i++) {
+    for (size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); i++) {
       bool val = impl_[i] != 0;
       if (predicate(val, static_cast<int>(i))) {
         result.impl_.push_back(impl_[i]);
@@ -740,7 +743,7 @@ public:
   }
   
   std::optional<bool> find(std::function<bool(bool, int)> predicate) const {
-    for (size_t i = 0; i < impl_.size(); i++) {
+    for (size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); i++) {
       bool val = impl_[i] != 0;
       if (predicate(val, static_cast<int>(i))) {
         return val;
@@ -750,7 +753,7 @@ public:
   }
   
   bool some(std::function<bool(bool, int)> predicate) const {
-    for (size_t i = 0; i < impl_.size(); i++) {
+    for (size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); i++) {
       if (predicate(impl_[i] != 0, static_cast<int>(i))) {
         return true;
       }
@@ -759,7 +762,7 @@ public:
   }
   
   bool every(std::function<bool(bool, int)> predicate) const {
-    for (size_t i = 0; i < impl_.size(); i++) {
+    for (size_t i = 0, n = impl_.size(); i < n && i < impl_.size(); i++) {
       if (!predicate(impl_[i] != 0, static_cast<int>(i))) {
         return false;
       }

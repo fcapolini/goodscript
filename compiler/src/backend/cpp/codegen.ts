@@ -1150,7 +1150,7 @@ export class CppCodegen {
           this.emit(`gs::StringBuilder ${sbName};`);
           
           // Generate loop with append instead of concatenation
-          this.emit(`for (auto ${varName} : ${iterableCode}) {`);
+          this.emit(`for (auto ${varName} : gs::iterate(${iterableCode})) {`);
           this.indent++;
           
           for (let i = 0; i < stmt.body.length; i++) {
@@ -1169,7 +1169,7 @@ export class CppCodegen {
           this.emit(`${this.sanitizeIdentifier(concatVarName)} = ${sbName}.toString();`);
         } else {
           // Normal for-of loop without StringBuilder optimization
-          this.emit(`for (auto ${varName} : ${iterableCode}) {`);
+          this.emit(`for (auto ${varName} : gs::iterate(${iterableCode})) {`);
           this.indent++;
           for (const bodyStmt of stmt.body) {
             this.generateStatement(bodyStmt);

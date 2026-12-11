@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../gs_iterate.hpp"
 #include "allocator.hpp"
 #include <vector>
 #include <unordered_map>
@@ -169,7 +170,7 @@ public:
         items_.push_back(value);
         
         // Compact if too many tombstones (same threshold as Map)
-        if (items_.size() > index_.size() * 2) {
+        if (!iterations_.active() && items_.size() > index_.size() * 2) {
             compact();
         }
     }
@@ -190,7 +191,7 @@ public:
         index_.erase(it);
         
         // Compact if too many tombstones
-        if (items_.size() > index_.size() * 2) {
+        if (!iterations_.active() && items_.size() > index_.size() * 2) {
             compact();
         }
         
@@ -199,6 +200,7 @@ public:
 
     // Clear all entries
     void clear() {
+        if (iterations_.active()) { index_.clear(); return; }
         items_.clear();
         index_.clear();
     }
@@ -219,6 +221,16 @@ public:
     iterator end() { return iterator(items_.begin(), items_.end(), items_.end(), &index_); }
     const_iterator begin() const { return const_iterator(items_.begin(), items_.begin(), items_.end(), &index_); }
     const_iterator end() const { return const_iterator(items_.begin(), items_.end(), items_.end(), &index_); }
+
+public:
+    // Walking by position: see gs_iterate.hpp
+    std::size_t slots() const { return items_.size(); }
+    bool live(std::size_t i) const {
+        auto it = index_.find(items_[i]);
+        return it != index_.end() && it->second == i;
+    }
+    auto slot(std::size_t i) const { return items_[i]; }
+    Iterations iterations_;
 };
 
 // Include Array for values() implementation

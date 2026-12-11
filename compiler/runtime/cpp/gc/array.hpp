@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../gs_iterate.hpp"
 #include "allocator.hpp"
 #include "string.hpp"
 #include "string-builder.hpp"
@@ -316,12 +317,15 @@ public:
 
     // Higher-order array methods
 
+    // A callback may change the array: walk it by position, stop at the length it
+    // had at the start, and pass a copy of each element
     template<typename F>
     auto map(F func) const -> Array<decltype(func(data_[0]))> {
         using R = decltype(func(data_[0]));
         Array<R> result(length_);
-        for (size_t i = 0; i < length_; ++i) {
-            result.push(func(data_[i]));
+        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
+            const T element = data_[i];
+            result.push(func(element));
         }
         return result;
     }
@@ -329,9 +333,10 @@ public:
     template<typename F>
     Array<T> filter(F predicate) const {
         Array<T> result;
-        for (size_t i = 0; i < length_; ++i) {
-            if (predicate(data_[i])) {
-                result.push(data_[i]);
+        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
+            const T element = data_[i];
+            if (predicate(element)) {
+                result.push(element);
             }
         }
         return result;
@@ -340,17 +345,19 @@ public:
     template<typename R, typename F>
     R reduce(F func, R initial) const {
         R accumulator = initial;
-        for (size_t i = 0; i < length_; ++i) {
-            accumulator = func(accumulator, data_[i]);
+        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
+            const T element = data_[i];
+            accumulator = func(accumulator, element);
         }
         return accumulator;
     }
 
     template<typename F>
     std::optional<T> find(F predicate) const {
-        for (size_t i = 0; i < length_; ++i) {
-            if (predicate(data_[i])) {
-                return data_[i];
+        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
+            const T element = data_[i];
+            if (predicate(element)) {
+                return element;
             }
         }
         return std::nullopt;
@@ -358,8 +365,9 @@ public:
 
     template<typename F>
     int64_t findIndex(F predicate) const {
-        for (size_t i = 0; i < length_; ++i) {
-            if (predicate(data_[i])) {
+        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
+            const T element = data_[i];
+            if (predicate(element)) {
                 return static_cast<int64_t>(i);
             }
         }
@@ -368,8 +376,9 @@ public:
 
     template<typename F>
     bool some(F predicate) const {
-        for (size_t i = 0; i < length_; ++i) {
-            if (predicate(data_[i])) {
+        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
+            const T element = data_[i];
+            if (predicate(element)) {
                 return true;
             }
         }
@@ -378,8 +387,9 @@ public:
 
     template<typename F>
     bool every(F predicate) const {
-        for (size_t i = 0; i < length_; ++i) {
-            if (!predicate(data_[i])) {
+        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
+            const T element = data_[i];
+            if (!predicate(element)) {
                 return false;
             }
         }
@@ -388,8 +398,9 @@ public:
 
     template<typename F>
     void forEach(F func) const {
-        for (size_t i = 0; i < length_; ++i) {
-            func(data_[i]);
+        for (size_t i = 0, n = length_; i < n && i < length_; ++i) {
+            const T element = data_[i];
+            func(element);
         }
     }
 

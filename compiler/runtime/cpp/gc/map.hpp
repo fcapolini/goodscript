@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../gs_iterate.hpp"
 #include "allocator.hpp"
 #include <unordered_map>
 #include <vector>
@@ -28,7 +29,7 @@ private:
         
         for (size_t i = 0; i < items_.size(); ++i) {
             // Check if this slot is occupied (not a tombstone)
-            if (index_.find(items_[i].first) != index_.end()) {
+            if (live(i)) {
                 new_index[items_[i].first] = new_items.size();
                 new_items.push_back(std::move(items_[i]));
             }
@@ -45,9 +46,23 @@ public:
         typename std::vector<std::pair<K, V>>::iterator current_;
         typename std::vector<std::pair<K, V>>::iterator end_;
         const std::unordered_map<K, size_t>* index_;
+        const std::pair<K, V>* first_;
+        
+        template<typename It>
+        
+        bool dead(It it) const {
+        
+          auto found = index_->find(it->first);
+        
+          return found == index_->end() ||
+        
+              found->second != static_cast<std::size_t>(&*it - first_);
+        
+        }
+
         
         void skip_tombstones() {
-            while (current_ != end_ && index_->find(current_->first) == index_->end()) {
+            while (current_ != end_ && dead(current_)) {
                 ++current_;
             }
         }
@@ -61,8 +76,9 @@ public:
         
         iterator(typename std::vector<std::pair<K, V>>::iterator current,
                  typename std::vector<std::pair<K, V>>::iterator end,
-                 const std::unordered_map<K, size_t>* index)
-          : current_(current), end_(end), index_(index) {
+                 const std::unordered_map<K, size_t>* index,
+            const std::pair<K, V>* first)
+          : current_(current), end_(end), index_(index), first_(first) {
             skip_tombstones();
         }
         
@@ -95,9 +111,23 @@ public:
         typename std::vector<std::pair<K, V>>::const_iterator current_;
         typename std::vector<std::pair<K, V>>::const_iterator end_;
         const std::unordered_map<K, size_t>* index_;
+        const std::pair<K, V>* first_;
+        
+        template<typename It>
+        
+        bool dead(It it) const {
+        
+          auto found = index_->find(it->first);
+        
+          return found == index_->end() ||
+        
+              found->second != static_cast<std::size_t>(&*it - first_);
+        
+        }
+
         
         void skip_tombstones() {
-            while (current_ != end_ && index_->find(current_->first) == index_->end()) {
+            while (current_ != end_ && dead(current_)) {
                 ++current_;
             }
         }
@@ -111,8 +141,9 @@ public:
         
         const_iterator(typename std::vector<std::pair<K, V>>::const_iterator current,
                        typename std::vector<std::pair<K, V>>::const_iterator end,
-                       const std::unordered_map<K, size_t>* index)
-          : current_(current), end_(end), index_(index) {
+                       const std::unordered_map<K, size_t>* index,
+            const std::pair<K, V>* first)
+          : current_(current), end_(end), index_(index), first_(first) {
             skip_tombstones();
         }
         
@@ -181,7 +212,7 @@ public:
             // Mark as deleted by clearing the pair (tombstone)
             items_[idx] = {};
             // Periodically compact if too many tombstones
-            if (index_.size() < items_.size() / 2 && items_.size() > 100) {
+            if (!iterations_.active() && index_.size() < items_.size() / 2 && items_.size() > 100) {
                 compact();
             }
             return true;
@@ -191,6 +222,7 @@ public:
 
     // Clear all entries
     void clear() {
+        if (iterations_.active()) { index_.clear(); return; }
         items_.clear();
         index_.clear();
     }
@@ -204,11 +236,8 @@ public:
     // Callback signature: (value, key) => void (matches JavaScript Map.forEach)
     template<typename Func>
     void forEach(Func callback) const {
-        for (size_t i = 0; i < items_.size(); ++i) {
-            // Check if this slot is occupied (key exists in index)
-            if (index_.find(items_[i].first) != index_.end()) {
-                callback(items_[i].second, items_[i].first);
-            }
+        for (auto [key, value] : gs::iterate(*this)) {
+            callback(value, key);
         }
     }
 
@@ -222,12 +251,22 @@ public:
     Array<V> values() const;
 
     // Iterators for range-based for loops (in insertion order, skip tombstones)
-    iterator begin() { return iterator(items_.begin(), items_.end(), &index_); }
-    iterator end() { return iterator(items_.end(), items_.end(), &index_); }
-    const_iterator begin() const { return const_iterator(items_.begin(), items_.end(), &index_); }
-    const_iterator end() const { return const_iterator(items_.end(), items_.end(), &index_); }
-    const_iterator cbegin() const { return const_iterator(items_.cbegin(), items_.cend(), &index_); }
-    const_iterator cend() const { return const_iterator(items_.cend(), items_.cend(), &index_); }
+    iterator begin() { return iterator(items_.begin(), items_.end(), &index_, items_.data()); }
+    iterator end() { return iterator(items_.end(), items_.end(), &index_, items_.data()); }
+    const_iterator begin() const { return const_iterator(items_.begin(), items_.end(), &index_, items_.data()); }
+    const_iterator end() const { return const_iterator(items_.end(), items_.end(), &index_, items_.data()); }
+    const_iterator cbegin() const { return const_iterator(items_.cbegin(), items_.cend(), &index_, items_.data()); }
+    const_iterator cend() const { return const_iterator(items_.cend(), items_.cend(), &index_, items_.data()); }
+
+public:
+    // Walking by position: see gs_iterate.hpp
+    std::size_t slots() const { return items_.size(); }
+    bool live(std::size_t i) const {
+        auto it = index_.find(items_[i].first);
+        return it != index_.end() && it->second == i;
+    }
+    auto slot(std::size_t i) const { return items_[i]; }
+    Iterations iterations_;
 };
 
 // Include Array for keys()/values() implementations

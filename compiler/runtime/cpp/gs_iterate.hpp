@@ -1,0 +1,118 @@
+#pragma once
+
+/**
+ * Iteration by position, for both memory modes.
+ *
+ * A loop body may change the collection it walks, which can move its storage.
+ * These ranges hold a position instead of a pointer into it, and hand out
+ * copies of the elements. As in TypeScript, elements added during a for-of
+ * loop are visited and deleted ones are not.
+ */
+
+#include <cstddef>
+#include <utility>
+
+namespace gs {
+
+template<typename T> class Array;
+template<typename K, typename V> class Map;
+template<typename T> class Set;
+
+/**
+ * How many loops are walking a map or set. While there are any, deleted
+ * entries keep their slots, so that positions stay put. A copy of the
+ * collection starts with none.
+ */
+struct Iterations {
+  mutable int count = 0;
+
+  Iterations() = default;
+  Iterations(const Iterations&) {}
+  Iterations& operator=(const Iterations&) { return *this; }
+  bool active() const { return count > 0; }
+};
+
+struct IterationEnd {};
+
+/** An array, by index. C is a reference unless the array is a temporary */
+template<typename C>
+class ArrayRange {
+public:
+  explicit ArrayRange(C&& array) : array_(std::forward<C>(array)) {}
+
+  struct iterator {
+    ArrayRange* range;
+    std::size_t index;
+
+    auto operator*() const { return range->array_.get_or_default(static_cast<int>(index)); }
+    iterator& operator++() { ++index; return *this; }
+    bool operator!=(IterationEnd) const {
+      return index < static_cast<std::size_t>(range->array_.length());
+    }
+  };
+
+  iterator begin() { return iterator{this, 0}; }
+  IterationEnd end() { return {}; }
+
+private:
+  C array_;
+};
+
+/** A map or set, by slot, skipping the deleted ones */
+template<typename C>
+class SlotRange {
+public:
+  explicit SlotRange(C&& table) : table_(std::forward<C>(table)) { ++table_.iterations_.count; }
+  ~SlotRange() { --table_.iterations_.count; }
+  SlotRange(const SlotRange&) = delete;
+  SlotRange& operator=(const SlotRange&) = delete;
+
+  struct iterator {
+    SlotRange* range;
+    std::size_t index;
+
+    auto operator*() const { return range->table_.slot(index); }
+    iterator& operator++() { ++index; return *this; }
+    bool operator!=(IterationEnd) {
+      while (index < range->table_.slots() && !range->table_.live(index)) ++index;
+      return index < range->table_.slots();
+    }
+  };
+
+  iterator begin() { return iterator{this, 0}; }
+  IterationEnd end() { return {}; }
+
+private:
+  C table_;
+};
+
+template<typename T>
+ArrayRange<Array<T>&> iterate(Array<T>& array) { return ArrayRange<Array<T>&>(array); }
+template<typename T>
+ArrayRange<const Array<T>&> iterate(const Array<T>& array) {
+  return ArrayRange<const Array<T>&>(array);
+}
+template<typename T>
+ArrayRange<Array<T>> iterate(Array<T>&& array) { return ArrayRange<Array<T>>(std::move(array)); }
+
+template<typename K, typename V>
+SlotRange<Map<K, V>&> iterate(Map<K, V>& map) { return SlotRange<Map<K, V>&>(map); }
+template<typename K, typename V>
+SlotRange<const Map<K, V>&> iterate(const Map<K, V>& map) {
+  return SlotRange<const Map<K, V>&>(map);
+}
+template<typename K, typename V>
+SlotRange<Map<K, V>> iterate(Map<K, V>&& map) { return SlotRange<Map<K, V>>(std::move(map)); }
+
+template<typename T>
+SlotRange<Set<T>&> iterate(Set<T>& set) { return SlotRange<Set<T>&>(set); }
+template<typename T>
+SlotRange<const Set<T>&> iterate(const Set<T>& set) { return SlotRange<const Set<T>&>(set); }
+template<typename T>
+SlotRange<Set<T>> iterate(Set<T>&& set) { return SlotRange<Set<T>>(std::move(set)); }
+
+/** Anything else is walked as it is. A temporary is kept for the whole loop */
+template<typename C>
+C iterate(C&& other) { return std::forward<C>(other); }
+
+} // namespace gs
