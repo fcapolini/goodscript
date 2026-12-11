@@ -959,20 +959,18 @@ describe('C++ Codegen - Source Maps', () => {
               {
                 kind: 'lambda',
                 params: [{ name: 'x', type: types.number() }],
-                body: createBlock(
-                  0,
-                  [],
-                  {
+                body: {
+                  statements: [{
                     kind: 'return',
                     value: {
                       kind: 'binary',
-                      op: '*' as BinaryOp,
-                      left: { kind: 'variable', name: 'x', version: 0, type: types.number() },
+                      operator: '*' as BinaryOp,
+                      left: { kind: 'identifier', name: 'x', type: types.number() },
                       right: { kind: 'literal', value: 2, type: types.number() },
                       type: types.number(),
                     },
-                  }
-                ),
+                  }],
+                },
                 captures: [],
                 type: types.function([types.number()], types.number()),
               },

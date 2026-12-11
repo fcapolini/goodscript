@@ -127,11 +127,7 @@ export abstract class IRVisitor<T = void> {
         expr.properties.forEach(prop => this.visitExpr(prop.value));
         return undefined as T;
       case 'lambda':
-        // Visit lambda body block (instructions only, terminator is implicit)
-        expr.body.instructions.forEach(inst => this.visitInstruction(inst));
-        if (expr.body.terminator.kind === 'return' && expr.body.terminator.value) {
-          this.visitExpr(expr.body.terminator.value);
-        }
+        // Like a function's body, made of statements, which this visitor skips
         return undefined as T;
       case 'move':
       case 'borrow':

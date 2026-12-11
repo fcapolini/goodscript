@@ -5,7 +5,7 @@
  */
 
 import ts from 'typescript';
-import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRBlock, IRInstruction, IRTerminator, IRStatement, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
+import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts } from '../ir/builder.js';
 import { DeclaredOwnership } from './declared-ownership.js';
@@ -14,6 +14,15 @@ import { DeclaredOwnership } from './declared-ownership.js';
 function isAmbient(node: ts.Statement): boolean {
   return ts.canHaveModifiers(node) &&
     !!ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.DeclareKeyword);
+}
+
+/** A variable or a property path: reading it twice has no effect */
+function isRepeatable(node: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
+    return isRepeatable(node.expression);
+  }
+  if (ts.isPropertyAccessExpression(node)) return isRepeatable(node.expression);
+  return ts.isIdentifier(node) || node.kind === ts.SyntaxKind.ThisKeyword;
 }
 
 /** A statement that only concerns types and names */
@@ -823,13 +832,13 @@ export class IRLowering {
         };
       
       case 'lambda':
-        // Lambda keeps its IRBlock body (SSA-level) even in AST context
-        // This is fine since lambdas are self-contained
         return {
           kind: 'lambda',
           params: ssaExpr.params,
           body: ssaExpr.body,
           captures: ssaExpr.captures,
+          returnType: ssaExpr.returnType,
+          async: ssaExpr.async,
           type: ssaExpr.type,
         };
       
@@ -856,201 +865,6 @@ export class IRLowering {
    * Lower SSA block (for backward compatibility)
    * TODO: Phase out once we convert AST-level statements to SSA blocks
    */
-  private lowerBlock(node: ts.Block, sourceFile: ts.SourceFile): IRBlock {
-    const instructions: IRInstruction[] = [];
-    let terminator: IRTerminator = { kind: 'return', value: undefined };
-    
-    for (const stmt of node.statements) {
-      // Check if this is a return statement
-      if (ts.isReturnStatement(stmt)) {
-        const returnValue = stmt.expression ? this.lowerExpr(stmt.expression, sourceFile) : undefined;
-        terminator = { kind: 'return', value: returnValue };
-        break; // No more statements after return
-      }
-      
-      if (ts.isThrowStatement(stmt)) {
-        this.unsupportedInArrow(stmt, sourceFile);
-      }
-      
-      const instr = this.lowerStatement(stmt, sourceFile);
-      if (instr) instructions.push(instr);
-    }
-
-    return this.builder.block(instructions, terminator);
-  }
-
-  private unsupportedInArrow(node: ts.Statement, sourceFile: ts.SourceFile): never {
-    return this.unsupported(
-      node, sourceFile, 'not supported in an arrow function yet; use a function declaration'
-    );
-  }
-
-  private lowerStatement(node: ts.Statement, sourceFile: ts.SourceFile): IRInstruction | null {
-    if (ts.isEmptyStatement(node) || isTypeOnly(node)) return null;
-
-    if (ts.isVariableStatement(node)) {
-      const decl = this.singleDeclaration(node.declarationList, sourceFile);
-      if (!decl.initializer) this.unsupportedInArrow(node, sourceFile);
-
-      const name = decl.name.getText(sourceFile);
-      const type = this.lowerType(decl, sourceFile);
-      const value = this.lowerExpr(decl.initializer, sourceFile);
-      const variable = this.builder.variable(name, type);
-      
-      // Track variable type for identifier lookups
-      this.declaredVariables.set(name, type);
-
-      return {
-        kind: 'assign',
-        target: variable,
-        value,
-        type,
-        isDeclaration: true,
-      };
-    }
-
-    if (ts.isExpressionStatement(node)) {
-      // Check for assignment expressions (=, +=, -=, etc.)
-      if (ts.isBinaryExpression(node.expression)) {
-        const op = node.expression.operatorToken.kind;
-        
-        // Simple assignment: y = value
-        if (op === ts.SyntaxKind.EqualsToken) {
-          const target = this.lowerExpr(node.expression.left, sourceFile);
-          const value = this.lowerExpr(node.expression.right, sourceFile);
-          
-          // Handle different assignment targets
-          if (target.kind === 'variable') {
-            const isReassignment = this.declaredVariables.has(target.name);
-            
-            return {
-              kind: 'assign',
-              target,
-              value,
-              type: value.type,
-              isDeclaration: !isReassignment,
-            };
-          } else if (target.kind === 'index') {
-            // Array index assignment: arr[index] = value
-            return {
-              kind: 'indexAssign',
-              object: target.object,
-              index: target.index,
-              value,
-            };
-          } else if (target.kind === 'member') {
-            // Property assignment: obj.prop = value or arr.length = value
-            return {
-              kind: 'memberAssign',
-              object: target.object,
-              member: target.member,
-              value,
-            };
-          } else {
-            throw new Error('Assignment target must be a variable, property, or array element');
-          }
-        }
-        
-        // Compound assignments: +=, -=, *=, /=, %=
-        const compoundOp = this.getCompoundAssignmentOp(op);
-        if (compoundOp) {
-          const target = this.lowerExpr(node.expression.left, sourceFile);
-          const right = this.lowerExpr(node.expression.right, sourceFile);
-          
-          // Handle different assignment targets
-          if (target.kind === 'variable') {
-            // Convert y += x to y = y + x
-            const value = expr.binary(compoundOp, target, right, target.type);
-            
-            return {
-              kind: 'assign',
-              target,
-              value,
-              type: target.type,
-              isDeclaration: false,
-            };
-          } else if (target.kind === 'index') {
-            // Convert arr[i] += x to arr[i] = arr[i] + x
-            const value = expr.binary(compoundOp, target, right, target.type);
-            return {
-              kind: 'indexAssign',
-              object: target.object,
-              index: target.index,
-              value,
-            };
-          } else if (target.kind === 'member') {
-            // Convert obj.prop += x to obj.prop = obj.prop + x
-            const value = expr.binary(compoundOp, target, right, target.type);
-            return {
-              kind: 'memberAssign',
-              object: target.object,
-              member: target.member,
-              value,
-            };
-          } else {
-            throw new Error('Compound assignment target must be a variable, property, or array element');
-          }
-        }
-      }
-      
-      // Check for postfix increment/decrement: y++, y--
-      if (ts.isPostfixUnaryExpression(node.expression)) {
-        const target = this.lowerExpr(node.expression.operand, sourceFile);
-        
-        if (target.kind !== 'variable') {
-          throw new Error('Increment/decrement target must be a variable');
-        }
-        
-        const op = node.expression.operator === ts.SyntaxKind.PlusPlusToken 
-          ? BinaryOp.Add 
-          : BinaryOp.Sub;
-        const one = expr.literal(1, types.number());
-        const value = expr.binary(op, target, one, target.type);
-        
-        return {
-          kind: 'assign',
-          target,
-          value,
-          type: target.type,
-          isDeclaration: false,
-        };
-      }
-      
-      // Check for prefix increment/decrement in statement position: ++y, --y
-      if (ts.isPrefixUnaryExpression(node.expression)) {
-        const op = node.expression.operator;
-        if (op === ts.SyntaxKind.PlusPlusToken || op === ts.SyntaxKind.MinusMinusToken) {
-          const target = this.lowerExpr(node.expression.operand, sourceFile);
-          
-          if (target.kind !== 'variable') {
-            throw new Error('Increment/decrement target must be a variable');
-          }
-          
-          const binaryOp = op === ts.SyntaxKind.PlusPlusToken ? BinaryOp.Add : BinaryOp.Sub;
-          const one = expr.literal(1, types.number());
-          const value = expr.binary(binaryOp, target, one, target.type);
-          
-          return {
-            kind: 'assign',
-            target,
-            value,
-            type: target.type,
-            isDeclaration: false,
-          };
-        }
-      }
-      
-      const value = this.lowerExpr(node.expression, sourceFile);
-      return {
-        kind: 'expr',
-        value,
-      };
-    }
-
-    // if, loops, try and the rest have no translation here
-    return this.unsupportedInArrow(node, sourceFile);
-  }
-
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
     // Literals
     if (ts.isNumericLiteral(node)) {
@@ -1355,6 +1169,7 @@ export class IRLowering {
       'Promise', 'undefined', 'null', 'NaN', 'Infinity'
     ]);
 
+    const arrow = node;
     const visit = (node: ts.Node) => {
       if (ts.isIdentifier(node)) {
         const name = node.getText(sourceFile);
@@ -1364,14 +1179,18 @@ export class IRLowering {
         // 3. Not a built-in global
         // 4. Has a binding in the type checker (is a local variable)
         if (!paramNames.has(name) && !captureSet.has(name) && !builtins.has(name)) {
-          const symbol = this.typeChecker.getSymbolAtLocation(node);
+          // In `{ x }` the identifier names both a property and the variable
+          const symbol = ts.isShorthandPropertyAssignment(node.parent)
+            ? this.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
+            : this.typeChecker.getSymbolAtLocation(node);
           if (symbol) {
             const declarations = symbol.getDeclarations();
             // Only capture if it's a local variable (not a global or built-in)
             if (declarations && declarations.length > 0) {
               const decl = declarations[0];
               // Check if it's a parameter or variable declaration in an outer scope
-              if (ts.isParameter(decl) || ts.isVariableDeclaration(decl)) {
+              const outside = decl.pos < arrow.pos || decl.end > arrow.end;
+              if (outside && (ts.isParameter(decl) || ts.isVariableDeclaration(decl))) {
                 // Get the type and convert to IR type
                 const type = this.typeChecker.getTypeAtLocation(node);
                 const irType = this.convertTsTypeToIRType(type);
@@ -1429,14 +1248,19 @@ export class IRLowering {
     // Analyze captures (free variables in the lambda body)
     const captures = this.analyzeLambdaCaptures(node, sourceFile, params);
 
-    // Lower the body
-    let body: IRBlock;
+    const returnType = this.lowerTypeNode(node.type, sourceFile);
+
+    // Lower the body, the same way as a function's
+    let body: IRFunctionBody;
     if (ts.isBlock(node.body)) {
-      body = this.lowerBlock(node.body, sourceFile);
+      body = this.lowerFunctionBody(node.body, sourceFile);
     } else {
-      // Expression body: x => x * 2
-      const returnValue = this.lowerExpr(node.body, sourceFile);
-      body = this.builder.block([], { kind: 'return', value: returnValue });
+      // Expression body: x => x * 2. Nothing is returned from a void arrow.
+      const value = this.lowerExpression(node.body, sourceFile);
+      const isVoid = node.type?.kind === ts.SyntaxKind.VoidKeyword;
+      body = this.builder.functionBody([
+        isVoid ? stmts.expressionStatement(value) : stmts.return(value),
+      ]);
     }
     
     // Restore previous async context
@@ -1444,13 +1268,30 @@ export class IRLowering {
 
     // Infer function type
     const paramTypes = params.map(p => p.type);
-    const returnType = this.lowerTypeNode(node.type, sourceFile);
     const functionType = types.function(paramTypes, returnType);
 
-    return expr.lambda(params, body, captures, functionType);
+    return expr.lambda(
+      params, body, captures, functionType, node.type ? returnType : undefined, isAsync
+    );
   }
 
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
+    const compound = this.getCompoundAssignmentOp(node.operatorToken.kind);
+    if (compound) {
+      // x += y is x = x + y, which needs a target that is safe to read twice
+      if (!isRepeatable(node.left)) {
+        this.unsupported(
+          node, sourceFile,
+          `${node.operatorToken.getText(sourceFile)} needs a variable or a property`
+        );
+      }
+      const target = this.lowerExpr(node.left, sourceFile);
+      const value = expr.binary(
+        compound, target, this.lowerExpr(node.right, sourceFile), target.type
+      );
+      return expr.binary(BinaryOp.Assign, target, value, target.type);
+    }
+
     const left = this.lowerExpr(node.left, sourceFile);
     const right = this.lowerExpr(node.right, sourceFile);
     const op = this.getBinaryOp(node, sourceFile);

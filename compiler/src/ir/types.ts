@@ -380,9 +380,11 @@ export interface IRObjectLiteral {
 export interface IRLambda {
   kind: 'lambda';
   params: IRParam[];
-  body: IRBlock;
+  body: IRFunctionBody;
   captures: Array<{ name: string; type: IRType }>; // Captured variables
   type: IRType; // Function type
+  returnType?: IRType; // Only if the arrow function declares one
+  async?: boolean;
 }
 
 /** `value as T` where the value has to be converted to a different class */
@@ -458,7 +460,7 @@ export type IRExpression =
   | { kind: 'objectLiteral'; properties: Array<{ key: string; value: IRExpression }>; type: IRType; location?: { line: number; column: number } }
   | { kind: 'newExpression'; className: string; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'conditional'; condition: IRExpression; thenExpr: IRExpression; elseExpr: IRExpression; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'lambda'; params: IRParam[]; body: IRBlock; captures: Array<{ name: string; type: IRType }>; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'lambda'; params: IRParam[]; body: IRFunctionBody; captures: Array<{ name: string; type: IRType }>; returnType?: IRType; async?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'cast'; value: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'await'; expression: IRExpression; type: IRType; location?: { line: number; column: number } };
 

@@ -192,8 +192,15 @@ export const expr = {
     return { kind: 'object', properties, type };
   },
 
-  lambda(params: IRParam[], body: IRBlock, captures: Array<{ name: string; type: IRType }>, type: IRType): IRExpr {
-    return { kind: 'lambda', params, body, captures, type };
+  lambda(
+    params: IRParam[],
+    body: IRFunctionBody,
+    captures: Array<{ name: string; type: IRType }>,
+    type: IRType,
+    returnType?: IRType,
+    async?: boolean
+  ): IRExpr {
+    return { kind: 'lambda', params, body, captures, type, returnType, async };
   },
 
   move(source: IRExpr, type: IRType): IRExpr {

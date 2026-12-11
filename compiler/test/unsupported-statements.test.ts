@@ -24,10 +24,8 @@ describe('Statements the compiler cannot translate', () => {
     ['a class inside a function', inFunction('class A {}'), 'class A'],
     ['a getter', 'class A { get v(): number { return 1; } }', 'get v()'],
     ['a static property', 'class A { static n: number = 1; }', 'static n'],
-    ['if in an arrow function', inArrow('if (n > 0) { return 1; }'), 'if (n > 0)'],
-    ['a loop in an arrow function', inArrow('while (n > 0) { n--; }'), 'while (n > 0)'],
-    ['try in an arrow function', inArrow('try { n++; } catch (e) {}'), 'try {'],
-    ['throw in an arrow function', inArrow('throw new Error("no");'), 'throw new Error'],
+    ['do ... while in an arrow function', inArrow('do { n++; } while (n < 2);'), 'do {'],
+    ['+= on an array element', inFunction('const a: number[] = [1]; a[0] += 5;'), 'a[0] += 5'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);
     expect(generate(source)).toThrow(text);

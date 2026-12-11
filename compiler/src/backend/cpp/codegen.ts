@@ -1886,30 +1886,8 @@ export class CppCodegen {
         return `(${cond} ? ${thenExpr} : ${elseExpr})`;
       }
       
-      case 'lambda': {
-        // Generate C++ lambda with auto return type (C++ will infer it)
-        const params = expr.params.map(p => `${this.generateCppType(p.type)} ${this.sanitizeIdentifier(p.name)}`).join(', ');
-        
-        // Generate capture list
-        const captureList = expr.captures.map(c => this.sanitizeIdentifier(c.name)).join(', ');
-        
-        // Generate lambda body (IRBlock format)
-        const savedOutput = this.output;
-        const savedIndent = this.indent;
-        this.output = [];
-        this.indent = 0;
-        
-        for (const inst of expr.body.instructions) {
-          this.generateInstruction(inst);
-        }
-        this.generateTerminator(expr.body.terminator);
-        
-        const bodyCode = this.output.join('\n');
-        this.output = savedOutput;
-        this.indent = savedIndent;
-        
-        return `[${captureList}](${params}) {\n${bodyCode}\n}`;
-      }
+      case 'lambda':
+        return this.generateLambda(expr);
 
       default:
         return '/* unknown expression */';
@@ -2253,48 +2231,34 @@ export class CppCodegen {
     }
   }
 
-  private generateLambda(lambda: IRExpr): string {
-    if (lambda.kind !== 'lambda') {
-      return 'nullptr';
-    }
+  private generateLambda(
+    lambda: Extract<IRExpr, { kind: 'lambda' }> | Extract<IRExpression, { kind: 'lambda' }>
+  ): string {
+    const params = lambda.params
+      .map(p => `${this.generateCppType(p.type)} ${this.sanitizeIdentifier(p.name)}`)
+      .join(', ');
+    const captures = lambda.captures.map(c => this.sanitizeIdentifier(c.name)).join(', ');
+    // Without one, C++ deduces the type from what is returned
+    const result = lambda.returnType ? ` -> ${this.generateCppType(lambda.returnType)}` : '';
 
-    // Generate C++ lambda: [captures](params) -> returnType { body }
-    const params = lambda.params.map(p => `${this.generateCppType(p.type)} ${this.sanitizeIdentifier(p.name)}`).join(', ');
-    
-    // Generate explicit capture list
-    // Capture by value for primitives and stack values, by reference for heap types
-    const captureList = lambda.captures.map(c => {
-      const name = this.sanitizeIdentifier(c.name);
-      // Capture by value (copy) - C++ will handle copying correctly
-      return name;
-    }).join(', ');
-    const capture = captureList || '';
-    
-    // Check for simple expression body (no instructions, just return)
-    if (lambda.body.instructions.length === 0 && lambda.body.terminator.kind === 'return' && lambda.body.terminator.value) {
-      // Simple expression lambda: (x) => x * 2
-      const returnExpr = this.generateExpr(lambda.body.terminator.value);
-      return `[${capture}](${params}) { return ${returnExpr}; }`;
-    }
-    
-    // Multi-statement lambda
-    const savedIndent = this.indent;
-    const savedOutput = this.output;
+    const saved = {
+      output: this.output,
+      indent: this.indent,
+      returnType: this.currentFunctionReturnType,
+    };
     this.output = [];
     this.indent = 0;
-    
-    // Generate statements from block
-    for (const inst of lambda.body.instructions) {
-      this.generateInstruction(inst);
-    }
-    this.generateTerminator(lambda.body.terminator);
-    
-    const bodyLines = this.output;
-    this.output = savedOutput;
-    this.indent = savedIndent;
-    
-    const body = bodyLines.map(line => '  ' + line).join('\n');
-    return `[${capture}](${params}) {\n${body}\n}`;
+    this.currentFunctionReturnType = lambda.returnType ?? null;
+    this.generateFunctionBody(lambda.body, lambda.async);
+    const lines = this.output;
+    this.output = saved.output;
+    this.indent = saved.indent;
+    this.currentFunctionReturnType = saved.returnType;
+
+    const head = `[${captures}](${params})${result}`;
+    return lines.length === 1
+      ? `${head} { ${lines[0]} }`
+      : `${head} {\n${lines.map(line => '  ' + line).join('\n')}\n}`;
   }
 
   private generateTypeof(operand: IRExpr): string {
@@ -2520,36 +2484,6 @@ export class CppCodegen {
     }
   }
 
-  private preScanBlock(block: IRBlock): void {
-    for (const inst of block.instructions) {
-      if (inst.kind === 'assign') {
-        this.preScanExpr(inst.value);
-      } else if (inst.kind === 'call' && inst.target) {
-        this.preScanExpr(inst.callee);
-        for (const arg of inst.args) {
-          this.preScanExpr(arg);
-        }
-      } else if (inst.kind === 'fieldAssign') {
-        this.preScanExpr(inst.object);
-        this.preScanExpr(inst.value);
-      } else if (inst.kind === 'indexAssign') {
-        this.preScanExpr(inst.object);
-        this.preScanExpr(inst.index);
-        this.preScanExpr(inst.value);
-      } else if (inst.kind === 'memberAssign') {
-        this.preScanExpr(inst.object);
-        this.preScanExpr(inst.value);
-      }
-    }
-    
-    const term = block.terminator;
-    if (term.kind === 'return' && term.value) {
-      this.preScanExpr(term.value);
-    } else if (term.kind === 'branch') {
-      this.preScanExpr(term.condition);
-    }
-  }
-
   private preScanExpr(expr: IRExpr): void {
     switch (expr.kind) {
       case 'binary':
@@ -2601,7 +2535,7 @@ export class CppCodegen {
         }
         break;
       case 'lambda':
-        this.preScanBlock(expr.body);
+        expr.body.statements.forEach(s => this.preScanStatement(s));
         break;
       case 'move':
       case 'borrow':
@@ -2753,7 +2687,7 @@ export class CppCodegen {
         }
         break;
       case 'lambda':
-        // Lambda body is IRBlock (SSA-level), skip for now
+        expr.body.statements.forEach(s => this.preScanStatement(s));
         break;
       case 'await':
         this.preScanExpression(expr.expression);
