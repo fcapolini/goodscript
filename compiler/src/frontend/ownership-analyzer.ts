@@ -4,13 +4,13 @@
  * Phase 2a: DAG (Directed Acyclic Graph) Analysis
  * 
  * Validates ownership semantics:
- * 1. Detects cycles in share<T> relationships (prevents memory leaks)
+ * 1. Detects ownership cycles involving share<T> (prevents memory leaks)
  * 2. Validates ownership derivation rules (prevents logic errors)
  * 3. Ensures class fields have proper ownership annotations
  * 
  * Rules:
- * - share<T> creates an ownership edge (A → B)
- * - Cycles in the ownership graph are forbidden
+ * - own<T> and share<T> create ownership edges (A → B)
+ * - Cycles containing at least one share<T> edge are forbidden
  * - own<T> → only use<T> derivation allowed
  * - share<T> → share<T> or use<T> allowed
  * - use<T> → only use<T> allowed
@@ -23,6 +23,7 @@ interface OwnershipEdge {
   from: string;  // Type that owns
   to: string;    // Type that is owned
   via: string;   // Field name
+  shared: boolean;
   location: SourceLocation;
 }
 
@@ -84,7 +85,7 @@ export class OwnershipAnalyzer {
   }
 
   /**
-   * Collect ownership edges from share<T> fields
+   * Collect ownership edges from own<T> and share<T> fields
    */
   private collectOwnershipEdges(sourceFile: ts.SourceFile, checker: ts.TypeChecker): void {
     const visit = (node: ts.Node) => {
@@ -97,7 +98,7 @@ export class OwnershipAnalyzer {
   }
 
   /**
-   * Analyze a property for share<T> ownership
+   * Analyze a property for own<T> or share<T> ownership
    */
   private analyzeProperty(
     node: ts.PropertyDeclaration | ts.PropertySignature,
@@ -107,14 +108,14 @@ export class OwnershipAnalyzer {
     if (!node.type) return;
 
     const typeText = node.type.getText(sourceFile);
-    const shareMatch = typeText.match(/share<(\w+)>/);
+    const match = typeText.match(/(own|share)<(\w+)>/);
     
-    if (shareMatch) {
-      const ownedType = shareMatch[1];
+    if (match) {
+      const [, ownership, ownedType] = match;
       const ownerType = this.getContainingClass(node, sourceFile);
       
       if (ownerType && this.graph.nodes.has(ownedType)) {
-        this.addEdge(ownerType, ownedType, node.name.getText(sourceFile), sourceFile, node);
+        this.addEdge(ownerType, ownedType, node.name.getText(sourceFile), ownership === 'share', sourceFile, node);
       }
     }
 
@@ -128,6 +129,7 @@ export class OwnershipAnalyzer {
     from: string,
     to: string,
     via: string,
+    shared: boolean,
     sourceFile: ts.SourceFile,
     node: ts.Node
   ): void {
@@ -135,6 +137,7 @@ export class OwnershipAnalyzer {
       from,
       to,
       via,
+      shared,
       location: this.getLocation(node, sourceFile),
     };
 
@@ -147,44 +150,35 @@ export class OwnershipAnalyzer {
   }
 
   /**
-   * Detect cycles using DFS
+   * Detect cycles: a share<T> edge A → B is on a cycle if B leads back to A
    */
   private detectCycles(): void {
-    const visiting = new Set<string>();
-    const visited = new Set<string>();
+    const reported = new Set<string>();
 
-    const dfs = (node: string, path: string[]): boolean => {
-      if (visiting.has(node)) {
-        // Found a cycle
-        const cycleStart = path.indexOf(node);
-        const cycle = [...path.slice(cycleStart), node];
-        this.reportCycle(cycle);
-        return true;
-      }
+    for (const edge of this.graph.edges) {
+      if (!edge.shared) continue;
 
-      if (visited.has(node)) {
-        return false;
-      }
+      const path = this.findPath(edge.to, edge.from, new Set());
+      if (!path) continue;
 
-      visiting.add(node);
-      path.push(node);
-
-      const neighbors = this.graph.adjacencyList.get(node) || [];
-      for (const neighbor of neighbors) {
-        dfs(neighbor, path);
-      }
-
-      path.pop();
-      visiting.delete(node);
-      visited.add(node);
-      return false;
-    };
-
-    for (const node of this.graph.nodes) {
-      if (!visited.has(node)) {
-        dfs(node, []);
+      const key = [...path].sort().join();
+      if (!reported.has(key)) {
+        reported.add(key);
+        this.reportCycle([edge.from, ...path]);
       }
     }
+  }
+
+  private findPath(from: string, to: string, visited: Set<string>): string[] | null {
+    if (from === to) return [from];
+    visited.add(from);
+
+    for (const next of this.graph.adjacencyList.get(from) || []) {
+      if (visited.has(next)) continue;
+      const rest = this.findPath(next, to, visited);
+      if (rest) return [from, ...rest];
+    }
+    return null;
   }
 
   /**

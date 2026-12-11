@@ -1,7 +1,8 @@
 /**
  * Phase 2a: Ownership Analysis
  * 
- * Detects cycles in share<T> ownership graphs to enforce DAG requirement.
+ * Rejects ownership cycles that involve share<T>: both own<T> and share<T>
+ * keep their target alive, so either can close such a cycle.
  * See docs/DAG-ANALYSIS.md for complete algorithm specification.
  */
 
@@ -13,11 +14,11 @@ interface OwnershipNode {
   fields: Map<string, OwnershipEdge>;
 }
 
-/** Edge in the ownership graph (field with share<T> ownership) */
+/** Edge in the ownership graph (field with own<T> or share<T> ownership) */
 interface OwnershipEdge {
   fieldName: string;
   targetClass: string;
-  source: 'direct' | 'container' | 'generic' | 'cross-module';
+  shared: boolean;  // true if the reference goes through share<T>
 }
 
 /** Strongly Connected Component (cycle) */
@@ -152,170 +153,58 @@ export class OwnershipAnalyzer {
     };
 
     for (const field of fields) {
-      // Rule 1.1: Direct share<T> field
-      if (this.hasShareOwnership(field.type)) {
-        const targetClass = this.extractClassName(field.type);
-        if (targetClass) {
-          node.fields.set(field.name, {
-            fieldName: field.name,
-            targetClass,
-            source: 'direct',
-          });
-        }
-      }
-
-      // Struct fields: recursively analyze for share<T>
-      if (field.type.kind === 'struct') {
-        this.analyzeStructFields(field.type.fields, node, field.name);
-      }
-
-      // Union types: check each variant for share<T>
-      if (field.type.kind === 'union') {
-        for (const [i, variant] of field.type.types.entries()) {
-          if (this.hasShareOwnership(variant)) {
-            const targetClass = this.extractClassName(variant);
-            if (targetClass) {
-              node.fields.set(`${field.name}|${i}`, {
-                fieldName: field.name,
-                targetClass,
-                source: 'container',
-              });
-            }
-          }
-          // Also check if variant is an intersection type with share<T>
-          if (variant.kind === 'intersection') {
-            for (const [j, member] of variant.types.entries()) {
-              if (this.hasShareOwnership(member)) {
-                const targetClass = this.extractClassName(member);
-                if (targetClass) {
-                  node.fields.set(`${field.name}|${i}&${j}`, {
-                    fieldName: field.name,
-                    targetClass,
-                    source: 'container',
-                  });
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Intersection types: check each member for share<T>
-      if (field.type.kind === 'intersection') {
-        for (const [i, member] of field.type.types.entries()) {
-          if (this.hasShareOwnership(member)) {
-            const targetClass = this.extractClassName(member);
-            if (targetClass) {
-              node.fields.set(`${field.name}&${i}`, {
-                fieldName: field.name,
-                targetClass,
-                source: 'container',
-              });
-            }
-          }
-          // Also check if member is a union type with share<T>
-          if (member.kind === 'union') {
-            for (const [j, variant] of member.types.entries()) {
-              if (this.hasShareOwnership(variant)) {
-                const targetClass = this.extractClassName(variant);
-                if (targetClass) {
-                  node.fields.set(`${field.name}&${i}|${j}`, {
-                    fieldName: field.name,
-                    targetClass,
-                    source: 'container',
-                  });
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Rule 1.2: Container with share<T> elements
-      const containerTarget = this.extractContainerShareTarget(field.type);
-      if (containerTarget) {
-        node.fields.set(field.name, {
-          fieldName: field.name,
-          targetClass: containerTarget,
-          source: 'container',
-        });
-      }
-
-      // Rule 1.3: Deep ownership (share<T> inside share<U>)
-      const deepTargets = this.extractDeepShareTargets(field.type);
-      for (const [i, target] of deepTargets.entries()) {
-        node.fields.set(`${field.name}[${i}]`, {
-          fieldName: field.name,
-          targetClass: target,
-          source: 'container',
-        });
-      }
-
-      // Rule 1.4: Generic type parameters
-      const genericTargets = this.extractGenericShareTargets(field.type);
-      for (const [i, target] of genericTargets.entries()) {
-        node.fields.set(`${field.name}<${i}>`, {
-          fieldName: field.name,
-          targetClass: target,
-          source: 'generic',
-        });
-      }
+      this.collectEdges(field.type, field.name, false, node);
     }
 
     this.graph.set(typeName, node);
   }
 
   /**
-   * Analyze struct fields recursively for share<T> references
+   * Add an edge for every owning reference reachable through a field type
+   * (Rules 1.1-1.7). use<T> borrows, so it adds nothing.
    */
-  private analyzeStructFields(
-    structFields: Array<{ name: string; type: IRType }>,
-    parentNode: OwnershipNode,
-    fieldPrefix: string
+  private collectEdges(
+    type: IRType,
+    fieldName: string,
+    shared: boolean,
+    node: OwnershipNode
   ): void {
-    for (const structField of structFields) {
-      const fullFieldName = `${fieldPrefix}.${structField.name}`;
-      
-      // Direct share<T> in struct field
-      if (this.hasShareOwnership(structField.type)) {
-        const targetClass = this.extractClassName(structField.type);
-        if (targetClass) {
-          parentNode.fields.set(fullFieldName, {
-            fieldName: fullFieldName,
-            targetClass,
-            source: 'direct',
+    const resolved = this.resolveTypeAlias(type);
+    if ('ownership' in resolved && resolved.ownership === Ownership.Use) return;
+
+    const isShared = shared || ('ownership' in resolved && resolved.ownership === Ownership.Share);
+    const visit = (inner: IRType) => this.collectEdges(inner, fieldName, isShared, node);
+
+    switch (resolved.kind) {
+      case 'class':
+      case 'interface':
+        if (isShared || resolved.ownership === Ownership.Own) {
+          node.fields.set(`${fieldName}#${node.fields.size}`, {
+            fieldName,
+            targetClass: resolved.name,
+            shared: isShared,
           });
         }
-      }
-
-      // Nested struct
-      if (structField.type.kind === 'struct') {
-        this.analyzeStructFields(structField.type.fields, parentNode, fullFieldName);
-      }
-
-      // Container with share<T> in struct field
-      const containerTarget = this.extractContainerShareTarget(structField.type);
-      if (containerTarget) {
-        parentNode.fields.set(fullFieldName, {
-          fieldName: fullFieldName,
-          targetClass: containerTarget,
-          source: 'container',
-        });
-      }
-
-      // Deep share<T> in struct field
-      const deepTargets = this.extractDeepShareTargets(structField.type);
-      for (const [i, target] of deepTargets.entries()) {
-        parentNode.fields.set(`${fullFieldName}[${i}]`, {
-          fieldName: fullFieldName,
-          targetClass: target,
-          source: 'container',
-        });
-      }
-      
-      // Note: As new collection types are added (Set, Tuple, etc.),
-      // they will be automatically handled by extractContainerShareTarget
-      // and extractDeepShareTargets
+        break;
+      case 'struct':
+        for (const field of resolved.fields) {
+          this.collectEdges(field.type, `${fieldName}.${field.name}`, isShared, node);
+        }
+        break;
+      case 'array':
+        visit(resolved.element);
+        break;
+      case 'map':
+        visit(resolved.key);
+        visit(resolved.value);
+        break;
+      case 'union':
+      case 'intersection':
+        resolved.types.forEach(visit);
+        break;
+      case 'nullable':
+        visit(resolved.inner);
+        break;
     }
   }
 
@@ -378,8 +267,8 @@ export class OwnershipAnalyzer {
         scc.nodes.push(w);
       } while (w !== className);
 
-      // Only record non-trivial SCCs (cycles)
-      if (scc.nodes.length > 1 || this.hasSelfLoop(className)) {
+      // Only record cycles that involve share<T>
+      if (this.hasSharedEdge(scc.nodes)) {
         this.sccs.push(scc);
       }
     }
@@ -389,18 +278,11 @@ export class OwnershipAnalyzer {
   }
 
   /**
-   * Check if a class has a self-loop (share<T> field pointing to itself)
+   * Check if any share<T> edge connects two members of an SCC (or one to itself).
+   * Such an edge always lies on a cycle.
    */
-  private hasSelfLoop(className: string): boolean {
-    const node = this.graph.get(className);
-    if (!node) return false;
-
-    for (const edge of node.fields.values()) {
-      if (edge.targetClass === className) {
-        return true;
-      }
-    }
-    return false;
+  private hasSharedEdge(nodes: string[]): boolean {
+    return this.findCycleEdges(nodes).some((e) => e.shared);
   }
   
   /**
@@ -420,7 +302,7 @@ export class OwnershipAnalyzer {
         const className = scc.nodes[0];
         const node = this.graph.get(className)!;
         const selfEdge = Array.from(node.fields.values()).find(
-          (e) => e.targetClass === className
+          (e) => e.targetClass === className && e.shared
         );
 
         if (selfEdge) {
@@ -463,209 +345,26 @@ export class OwnershipAnalyzer {
     from: string;
     fieldName: string;
     to: string;
+    shared: boolean;
   }> {
-    const edges: Array<{ from: string; fieldName: string; to: string }> = [];
+    const edges: Array<{ from: string; fieldName: string; to: string; shared: boolean }> = [];
     const nodeSet = new Set(nodes);
 
     for (const nodeName of nodes) {
-      const node = this.graph.get(nodeName)!;
-      for (const edge of node.fields.values()) {
+      const node = this.graph.get(nodeName);
+      for (const edge of node?.fields.values() ?? []) {
         if (nodeSet.has(edge.targetClass)) {
           edges.push({
             from: nodeName,
             fieldName: edge.fieldName,
             to: edge.targetClass,
+            shared: edge.shared,
           });
         }
       }
     }
 
     return edges;
-  }
-
-  /**
-   * Check if a type has share<T> ownership
-   */
-  private hasShareOwnership(type: IRType): boolean {
-    // Resolve type aliases first
-    const resolvedType = this.resolveTypeAlias(type);
-    
-    if ((resolvedType.kind === 'class' || resolvedType.kind === 'interface' || resolvedType.kind === 'struct') && resolvedType.ownership === Ownership.Share) {
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * Extract class/interface name from share<T> type
-   */
-  private extractClassName(type: IRType): string | null {
-    // Resolve type aliases first
-    const resolvedType = this.resolveTypeAlias(type);
-    
-    if (resolvedType.kind === 'class' || resolvedType.kind === 'interface') {
-      return resolvedType.name;
-    }
-    if (resolvedType.kind === 'struct') {
-      // Structs are anonymous, generate a stable name from structure
-      // Use sorted field names for deterministic naming
-      const fieldSig = resolvedType.fields
-        .map(f => f.name)
-        .sort()
-        .join('_');
-      return `__struct_${fieldSig}`;
-    }
-    return null;
-  }
-
-  /**
-   * Extract target class from container types (Rule 1.2)
-   * Handles all collection types:
-   * - Array<share<T>> → T
-   * - Map<K, share<V>> → V
-   * - Set<share<T>> → T (future)
-   * - Tuple<share<T>, ...> → T (future)
-   * 
-   * Also handles collections of structs:
-   * - Array<struct { field: share<T> }> → T
-   * - Map<K, struct { field: share<T> }> → T
-   */
-  private extractContainerShareTarget(type: IRType): string | null {
-    // Array<share<T>> or Array<struct>
-    if (type.kind === 'array') {
-      if (this.hasShareOwnership(type.element)) {
-        return this.extractClassName(type.element);
-      }
-      if (type.element.kind === 'struct') {
-        return this.extractStructShareTarget(type.element);
-      }
-    }
-
-    // Map<K, share<V>> or Map<K, struct>
-    if (type.kind === 'map') {
-      // Check map value for share<T>
-      if (this.hasShareOwnership(type.value)) {
-        return this.extractClassName(type.value);
-      }
-      if (type.value.kind === 'struct') {
-        return this.extractStructShareTarget(type.value);
-      }
-      
-      // Also check map key (rare but possible: Map<share<K>, V>)
-      if (this.hasShareOwnership(type.key)) {
-        return this.extractClassName(type.key);
-      }
-      if (type.key.kind === 'struct') {
-        return this.extractStructShareTarget(type.key);
-      }
-    }
-
-    // Future collection types would be added here:
-    // - Set<share<T>> → type.kind === 'set'
-    // - Tuple<share<T>, U, V> → type.kind === 'tuple'
-    // - Queue<share<T>>, Stack<share<T>>, etc.
-    
-    return null;
-  }
-
-  /**
-   * Extract share<T> target from struct (if any field has share<T>)
-   */
-  private extractStructShareTarget(structType: IRType): string | null {
-    if (structType.kind !== 'struct') return null;
-    
-    for (const field of structType.fields) {
-      if (this.hasShareOwnership(field.type)) {
-        return this.extractClassName(field.type);
-      }
-      // Recursively check nested structs
-      if (field.type.kind === 'struct') {
-        const target = this.extractStructShareTarget(field.type);
-        if (target) return target;
-      }
-      // Check containers in struct fields
-      const containerTarget = this.extractContainerShareTarget(field.type);
-      if (containerTarget) return containerTarget;
-    }
-    
-    return null;
-  }
-
-  /**
-   * Extract deep share<T> targets (Rule 1.3)
-   * share<T> inside share<U>
-   */
-  private extractDeepShareTargets(type: IRType): string[] {
-    const targets: string[] = [];
-
-    // Recursively traverse type structure
-    const traverse = (t: IRType): void => {
-      if ((t.kind === 'class' || t.kind === 'interface' || t.kind === 'struct') && t.ownership === Ownership.Share) {
-        // Found a share<T>, check if T contains share<U>
-        const className = this.extractClassName(t);
-        if (className) {
-          const classNode = this.graph.get(className);
-          if (classNode) {
-            for (const edge of classNode.fields.values()) {
-              targets.push(edge.targetClass);
-            }
-          } else if (t.kind === 'struct') {
-            // Inline struct - analyze its fields directly
-            for (const field of t.fields) {
-              if (this.hasShareOwnership(field.type)) {
-                const targetClass = this.extractClassName(field.type);
-                if (targetClass) {
-                  targets.push(targetClass);
-                }
-              }
-            }
-          }
-        }
-      } else if (t.kind === 'array') {
-        traverse(t.element);
-      } else if (t.kind === 'map') {
-        traverse(t.key);
-        traverse(t.value);
-      } else if (t.kind === 'union') {
-        // Traverse all union variants
-        for (const variant of t.types) {
-          traverse(variant);
-        }
-      } else if (t.kind === 'nullable') {
-        // Traverse inner type
-        traverse(t.inner);
-      } else if (t.kind === 'struct') {
-        // Traverse struct fields
-        for (const field of t.fields) {
-          traverse(field.type);
-        }
-      } else if (t.kind === 'intersection') {
-        // Traverse all intersection members
-        for (const member of t.types) {
-          traverse(member);
-        }
-      } else if (t.kind === 'typeAlias') {
-        // Resolve and traverse aliased type
-        traverse(t.aliasedType);
-      }
-      // Future: Add handling for Set, Tuple, and other collection types
-    };
-
-    traverse(type);
-    return targets;
-  }
-
-  /**
-   * Extract share<T> from generic type parameters (Rule 1.4)
-   */
-  private extractGenericShareTargets(_type: IRType): string[] {
-    const targets: string[] = [];
-
-    // Check if type is a generic with share<T> arguments
-    // This would require generic type information in IRType
-    // For now, return empty array (to be implemented when generics are added)
-
-    return targets;
   }
 
   /**

@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { analyzeOwnership } from '../src/analysis/ownership.js';
-import { IRModule, IRClassDecl, IRInterfaceDecl, IRTypeAliasDecl, Ownership } from '../src/ir/types.js';
+import { IRModule, IRClassDecl, IRInterfaceDecl, IRTypeAliasDecl, IRType, Ownership } from '../src/ir/types.js';
 import { types } from '../src/ir/builder.js';
 
 describe('Ownership Analyzer', () => {
@@ -426,6 +426,52 @@ describe('Ownership Analyzer', () => {
 
       expect(result.errors).toHaveLength(0);
       expect(result.sccs).toHaveLength(0);
+    });
+  });
+
+  describe('Mixed own<T> and share<T> Cycles', () => {
+    const classDecl = (name: string, field: string, type: IRType): IRClassDecl => ({
+      kind: 'class',
+      name,
+      fields: [{ name: field, type, isReadonly: false }],
+      methods: [],
+    });
+    const analyze = (...declarations: IRClassDecl[]) =>
+      analyzeOwnership([{ path: '/test/mixed.gs', declarations, imports: [] }], 'ownership');
+
+    it('should reject a cycle closed by own<T> and share<T>', () => {
+      const result = analyze(
+        classDecl('A', 'child', types.class('B', Ownership.Own)),
+        classDecl('B', 'parent', types.class('A', Ownership.Share)),
+      );
+
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0].code).toBe('GS302');
+      expect(result.errors[0].message).toContain('A.child');
+      expect(result.errors[0].message).toContain('B.parent');
+    });
+
+    it('should follow own<T> elements inside containers and unions', () => {
+      const result = analyze(
+        classDecl('A', 'children', types.array(types.class('B', Ownership.Own), Ownership.Value)),
+        classDecl('B', 'next', {
+          kind: 'union',
+          types: [types.string(), types.class('C', Ownership.Own)],
+        }),
+        classDecl('C', 'root', types.class('A', Ownership.Share)),
+      );
+
+      expect(result.errors).toHaveLength(1);
+      expect(result.sccs[0].nodes).toHaveLength(3);
+    });
+
+    it('should allow an acyclic mix of own<T> and share<T>', () => {
+      const result = analyze(
+        classDecl('A', 'child', types.class('B', Ownership.Own)),
+        classDecl('B', 'config', types.class('C', Ownership.Share)),
+      );
+
+      expect(result.errors).toHaveLength(0);
     });
   });
 

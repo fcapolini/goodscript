@@ -11,7 +11,7 @@ Both are applied by traversing the IR after Phase 3 (Lowering).
 
 ### DAG Check
 
-The DAG analysis focuses exclusively on the `share<T>` qualifier, as `own<T>` cannot form cycles and `use<T>` actively breaks them.
+The DAG analysis rejects ownership cycles that involve `share<T>`. Both `own<T>` and `share<T>` keep their target alive, so either one can be a link in such a cycle. `use<T>` does not, so it breaks cycles.
 
 ### Ownership Derivation Rules
 
@@ -26,11 +26,11 @@ Enforced on assignments and function arguments (error codes GS304, GS305):
 
 ## 🛑 Rule Set for the Static Ownership DAG Check
 
-The compiler's ownership analyzer must build a graph where **Types are Nodes** and **`share<T>` relationships are Edges**. The entire graph must be a DAG.
+The compiler's ownership analyzer must build a graph where **Types are Nodes** and **`own<T>` and `share<T>` relationships are Edges**. No cycle may contain a `share<T>` edge.
 
 ### 1. Building the Ownership Graph (Edges)
 
-An **Ownership Edge** exists from Type $A$ to Type $B$ if and only if Type $A$ contains a field that confers `share<T>` ownership of Type $B$.
+An **Ownership Edge** exists from Type $A$ to Type $B$ if and only if Type $A$ contains a field that confers `own<T>` or `share<T>` ownership of Type $B$. A field with no qualifier (`b: B`) is `own<B>`. Rules 1.2-1.7 apply to `own<T>` the same way as to `share<T>`.
 
 #### Rule 1.1: Direct `share<T>` Field
 
@@ -196,10 +196,10 @@ The fundamental rule for rejecting code is based on graph theory:
 
 #### Rule 2.1: The Self-Ownership Prohibition
 
-A type $T$ must not transitively own an instance of type $T$ through a chain of `share<T>` relationships.
+A type $T$ must not transitively own an instance of type $T$ through a chain of ownership relationships that includes at least one `share<T>`.
 
 - **Compiler Action**: Perform a Depth-First Search (DFS) or Tarjan's strongly connected components algorithm on the graph built from Rules 1.1-1.7.
-- **Result**: If the traversal of the graph starting at node $T$ can return to $T$, the graph contains a cycle, and the code MUST be rejected.
+- **Result**: If a strongly connected component contains a `share<T>` edge, that edge lies on a cycle, and the code MUST be rejected.
 
 | **Cycle Type** | **Example** | **Graph** |
 |----------------|-------------|-----------|
@@ -209,6 +209,7 @@ A type $T$ must not transitively own an instance of type $T$ through a chain of 
 | Container Cycle | `class A { children: share<A>[]; }` | $A \to A$ (Rejected due to Rule 1.2) |
 | Generic Cycle | `class Node { container: share<Container<Node>>; }` | $\text{Node} \to \text{Container<Node>} \to \text{Node}$ |
 | Cross-Module Cycle | `A { b: share<B>; }` + `B { a: share<A>; }` (different files) | $A \to B \to A$ |
+| Mixed Cycle | `class A { b: own<B>; }` + `class B { a: share<A>; }` | $A \to B \to A$ |
 
 **Error Codes**:
 - **GS301**: Direct self-reference cycle detected (`A → A`)
@@ -238,20 +239,22 @@ class Child {
 // Result: DAG is valid (Parent → Child, no back-edge)
 ```
 
-#### Rule 3.2: `own<T>` is NOT an Edge
+#### Rule 3.2: A Cycle of Only `own<T>` is Allowed
 
-Fields declared using `own<T>` do not create an edge in the `share<T>` DAG analysis.
+`own<T>` fields are edges, but a cycle made up entirely of them (such as `class Node { next: own<Node>; }`) is accepted. This is how linked lists and similar recursive types are declared.
 
-- Since `own<T>` cannot be shared (it's unique ownership), it cannot participate in the `share<T>` cycle. It creates its own orthogonal graph of unique ownership.
+A cycle that mixes `own<T>` and `share<T>` is rejected:
 
 ```typescript
 class A {
-  b: own<B>;     // NO EDGE in share<T> graph (own<T> is unique)
-  c: share<C>;   // Edge: A → C
+  child: own<B>;     // Edge: A → B
+}
+class B {
+  parent: share<A>;  // Edge: B → A (CYCLE)
 }
 ```
 
-**Rationale**: `own<T>` is move-only and cannot form reference-counted cycles. The DAG analysis is specifically for detecting `share<T>` cycles.
+**Rationale**: After `a.child.parent = a`, `a` keeps `B` alive and `B` keeps `a` alive, so neither is ever freed. Declare the back-reference as `use<A>`.
 
 ---
 
@@ -272,7 +275,7 @@ The compiler **must reject this definition** even though runtime construction mi
 
 ```typescript
 class Tree {
-  nodes: own<TreeNode>[];  // Tree owns all nodes (no cycle: own<T> ignored)
+  nodes: own<TreeNode>[];  // Tree owns all nodes (no share<T> on any cycle)
 }
 
 class TreeNode {
@@ -296,95 +299,18 @@ This conservative rejection (the desired "false positive") guarantees the system
 
 #### Step 1: Build Ownership Graph
 
-```typescript
-interface OwnershipGraph {
-  nodes: Set<string>;           // Class/interface names
-  edges: Map<string, Set<string>>;  // Type → Set of owned types
-  generics: Map<string, string[]>;  // Generic instantiations
-}
+For every field of every class and interface, walk the field type (through containers, structs, unions, intersections, nullables and aliases):
 
-function buildGraph(ir: IRModule): OwnershipGraph {
-  const graph: OwnershipGraph = { nodes: new Set(), edges: new Map(), generics: new Map() };
-  
-  for (const decl of ir.declarations) {
-    if (decl.kind === 'class' || decl.kind === 'interface') {
-      graph.nodes.add(decl.name);
-      graph.edges.set(decl.name, new Set());
-      
-      for (const field of decl.fields) {
-        // Rule 1.1: Direct share<T> field
-        if (field.type.ownership === Ownership.Share) {
-          const targetType = getTypeName(field.type);
-          graph.edges.get(decl.name)!.add(targetType);
-        }
-        
-        // Rule 1.2: Container transitivity (share<T>[], Map<K, share<V>>)
-        if (field.type.kind === 'array' && field.type.ownership === Ownership.Share) {
-          const elementType = getTypeName(field.type.element);
-          graph.edges.get(decl.name)!.add(elementType);
-        }
-        
-        // Rule 1.4: Generic instantiation tracking
-        if (hasGenerics(field.type)) {
-          trackGenericInstantiation(graph, decl.name, field.type);
-        }
-      }
-    }
-  }
-  
-  return graph;
-}
-```
+- `use<T>` adds nothing
+- `own<T>` adds an edge to `T`
+- `share<T>` adds an edge to `T` marked as shared, as does anything owned through a shared wrapper
 
 #### Step 2: Detect Cycles (Tarjan's Algorithm)
 
-```typescript
-function detectCycles(graph: OwnershipGraph): CycleError[] {
-  const errors: CycleError[] = [];
-  const visited = new Set<string>();
-  const recStack = new Set<string>();
-  
-  function dfs(node: string, path: string[]): void {
-    visited.add(node);
-    recStack.add(node);
-    path.push(node);
-    
-    const neighbors = graph.edges.get(node) || new Set();
-    for (const neighbor of neighbors) {
-      if (!visited.has(neighbor)) {
-        dfs(neighbor, [...path]);
-      } else if (recStack.has(neighbor)) {
-        // Cycle detected
-        const cycleStart = path.indexOf(neighbor);
-        const cycle = path.slice(cycleStart).concat(neighbor);
-        errors.push(createCycleError(cycle));
-      }
-    }
-    
-    recStack.delete(node);
-  }
-  
-  for (const node of graph.nodes) {
-    if (!visited.has(node)) {
-      dfs(node, []);
-    }
-  }
-  
-  return errors;
-}
+Compute the strongly connected components of the graph. A component is a violation if at least one shared edge connects two of its members (or a member to itself). Components linked only by `own<T>` edges are accepted.
 
-function createCycleError(cycle: string[]): CycleError {
-  const len = cycle.length - 1; // Subtract duplicate end node
-  
-  if (len === 1) {
-    return { code: 'GS301', message: `Direct cycle detected: ${cycle[0]} → ${cycle[0]}`, cycle };
-  } else if (len === 2) {
-    return { code: 'GS302', message: `Mutual cycle detected: ${cycle.join(' → ')}`, cycle };
-  } else {
-    return { code: 'GS303', message: `Transitive cycle detected: ${cycle.join(' → ')}`, cycle };
-  }
-}
-```
+- **GS301**: the component is a single type
+- **GS302**: the component has two or more types
 
 #### Step 3: Validate Ownership Derivation
 
@@ -443,7 +369,7 @@ function isValidDerivation(target: Ownership, source: Ownership): boolean {
 
 ### Complexity Analysis
 
-- **Graph Construction**: $O(V + E)$ where $V$ = number of types, $E$ = number of `share<T>` fields
+- **Graph Construction**: $O(V + E)$ where $V$ = number of types, $E$ = number of owning fields
 - **Cycle Detection (DFS)**: $O(V + E)$
 - **Tarjan's SCC**: $O(V + E)$ (finds all cycles in one pass)
 - **Total**: $O(V + E)$ - linear in the size of the type graph
@@ -472,7 +398,7 @@ Error GS301: Direct cycle detected in ownership graph
     ^^^^^^^^^^^^^^^^^^^^^ share<Node> creates cycle: Node → Node
   }
 
-In ownership mode, share<T> references must form a DAG (no cycles).
+In ownership mode, no ownership cycle may involve share<T>.
 Use 'use<Node>' for non-owning back-references, or refactor with the Pool Pattern.
 ```
 
@@ -672,4 +598,4 @@ class EventEmitter {
 
 ---
 
-Last Updated: December 8, 2025
+Last Updated: December 11, 2026
