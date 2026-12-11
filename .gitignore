@@ -6,7 +6,7 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
-build-test-*/
+build-test*/
 
 # Generated code
 .gs-output/
