@@ -15,7 +15,7 @@ function mapOperations(size: integer): integer {
   for (let i: integer = 0; i < size; i = i + 1) {
     const key: string = `key${i}`;
     if (map.has(key) === true) {
-      const value: integer = map.get(key);
+      const value: integer = map.get(key)!;
       sum = sum + value;
     }
   }

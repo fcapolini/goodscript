@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import ts from 'typescript';
 import { CliOptions } from './options.js';
 import { Validator } from '../frontend/validator.js';
+import { checkTypes } from '../frontend/type-check.js';
 import { IRLowering } from '../frontend/lowering.js';
 import { OWNERSHIP_TYPES } from '../frontend/parser.js';
 import { analyzeProgramOwnership } from '../analysis/ownership-program.js';
@@ -46,6 +47,13 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     // Create TypeScript program
     const program = createProgram(files, options);
     
+    // The C++ backend relies on the types, and nothing else reports these: the
+    // js and ts targets get them from tsc's own emit
+    const typeErrors = options.gsTarget === 'cpp' && !options.gsSkipValidation
+      ? checkTypes(program).map(formatTsDiagnostic)
+      : [];
+    errors.push(...typeErrors);
+    
     // Process each file
     const generatedFiles = new Map<string, string>();
     
@@ -78,8 +86,8 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
         }
       }
       
-      // Phase 2-3: Lower to IR
-      if (options.gsShowIR || options.gsTarget === 'cpp') {
+      // Phase 2-3: Lower to IR. A program that does not type-check may not lower
+      if (typeErrors.length === 0 && (options.gsShowIR || options.gsTarget === 'cpp')) {
         const lowering = new IRLowering();
         let irProgram = lowering.lower(program);
         
@@ -126,6 +134,11 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
       if (ownership.errors.length > 0) {
         return { success: false, errors, warnings };
       }
+    }
+    
+    // Don't write or build any output for a program with type errors
+    if (typeErrors.length > 0) {
+      return { success: false, errors, warnings };
     }
     
     // Validation-only mode
@@ -205,17 +218,17 @@ async function compileWithTypeScript(
   // Collect diagnostics
   const allDiagnostics = ts.getPreEmitDiagnostics(program).concat(emitResult.diagnostics);
   
-  for (const diagnostic of allDiagnostics) {
-    const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
-    
-    if (diagnostic.file && diagnostic.start !== undefined) {
-      const { line, character } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start);
-      const fileName = path.relative(process.cwd(), diagnostic.file.fileName);
-      errors.push(`${fileName}:${line + 1}:${character + 1} - ${message}`);
-    } else {
-      errors.push(message);
-    }
-  }
+  errors.push(...allDiagnostics.map(formatTsDiagnostic));
+}
+
+/** One of TypeScript's own diagnostics, as file:line:column - message */
+function formatTsDiagnostic(diagnostic: ts.Diagnostic): string {
+  const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
+  if (!diagnostic.file || diagnostic.start === undefined) return message;
+  
+  const { line, character } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start);
+  const fileName = path.relative(process.cwd(), diagnostic.file.fileName);
+  return `${fileName}:${line + 1}:${character + 1} - TS${diagnostic.code}: ${message}`;
 }
 
 /**

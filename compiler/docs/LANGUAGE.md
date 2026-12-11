@@ -107,7 +107,9 @@ GoodScript supports the following primitive types:
 
 ### Absent Values
 
-`T | undefined`, `T | null` and optional parameters and properties (`x?: T`) work as in TypeScript, and C++ builds check them with `strictNullChecks`. Test a value before using it, or assert it with `!`:
+`T | undefined`, `T | null` and optional parameters and properties (`x?: T`) work as in TypeScript. Test a value before using it, or assert it with `!`.
+
+C++ builds (`gsc --gsTarget cpp`) report TypeScript's type errors, checked with `strictNullChecks`, and build nothing if there are any. The check knows the standard ECMAScript library and GoodScript's own APIs, not those of browsers or Node:
 
 ```typescript
 function describe(count?: number): string {

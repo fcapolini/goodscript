@@ -64,7 +64,7 @@ GOODSCRIPT OPTIONS:
   --gsDebug               Enable debug symbols and source maps
   --gsShowIR              Print intermediate representation (for debugging)
   --gsValidateOnly        Only validate GoodScript restrictions, don't compile
-  --gsSkipValidation      Skip GoodScript restriction checks (dangerous!)
+  --gsSkipValidation      Skip type, restriction and ownership checks (dangerous!)
 
 EXAMPLES:
 

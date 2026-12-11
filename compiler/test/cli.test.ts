@@ -533,3 +533,82 @@ function read(h: H): number { return h.n.id; }
     expect(result.warnings).toEqual([]);
   });
 });
+
+describe('Type errors in C++ builds', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gsc-types-'));
+  });
+
+  afterEach(() => {
+    nodeFs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function compileSource(source: string, flags: string[] = []) {
+    const file = nodePath.join(dir, 'main-gs.ts');
+    nodeFs.writeFileSync(file, source);
+    const out = nodePath.join(dir, 'out');
+    const { options } = parseArguments(
+      ['--gsTarget', 'cpp', '--gsCodegen', ...flags, '--outDir', out, file]
+    );
+    const result = await compileCommand(applyDefaults(options));
+    return { ...result, wrote: nodeFs.existsSync(out) };
+  }
+
+  const unchecked = `
+function total(m: Map<string, number>): number {
+  let sum = 0;
+  sum += m.get("a");
+  return sum;
+}
+`;
+
+  it('should report a value used without testing that it is there', async () => {
+    const result = await compileSource(unchecked);
+
+    expect(result.success).toBe(false);
+    expect(result.errors).toEqual([
+      expect.stringMatching(/main-gs\.ts:4:\d+ - TS2532: Object is possibly 'undefined'/),
+    ]);
+    expect(result.wrote).toBe(false);
+  });
+
+  it.each([
+    ['a wrong type', 'const x: number = "one";', 'TS2322'],
+    ['an unknown name', 'console.log(missing);', 'TS2304'],
+    ['a wrong argument count', 'function f(a: number): void {}\nf();', 'TS2554'],
+    ['a syntax error', 'const x = ;', 'TS1109'],
+  ])('should report %s', async (_, source, code) => {
+    const result = await compileSource(source);
+
+    expect(result.success).toBe(false);
+    expect(result.errors[0]).toContain(code);
+    expect(result.wrote).toBe(false);
+  });
+
+  it('should leave them out with --gsSkipValidation', async () => {
+    const result = await compileSource('const x: number = "one";', ['--gsSkipValidation']);
+
+    expect(result.errors).toEqual([]);
+  });
+
+  it.each([
+    ['integer types', 'const n: integer = 1;\nconst big: integer53 | undefined = n;'],
+    ['ownership types', 'class N {}\nclass H { n: own<N> = new N(); }'],
+    ['an import from goodscript', "import type { integer, own } from 'goodscript';\nconst n: integer = 1;"],
+    ['console and timers', 'console.error("a");\nconst id = setTimeout(() => {}, 1);\nclearTimeout(id);'],
+    ['the filesystem', 'const info = FileSystem.stat("a");\nconst isFile = info.type === FileType.File;'],
+    ['HTTP', 'const r: HttpResponse = HTTP.syncFetch("u", { timeout: 1 });'],
+    ['a name the browser also has', 'class Node {}\nconst name: number = 1;'],
+    ["the program's own runtime declarations", `
+interface HttpResponse { code: number; }
+declare const HTTP: { syncFetch(url: string): HttpResponse; };
+const code: number = HTTP.syncFetch("u").code;
+`],
+  ])('should accept %s', async (_, source) => {
+    const result = await compileSource(source);
+
+    expect(result.errors.filter(e => e.includes(' TS'))).toEqual([]);
+  });
+});

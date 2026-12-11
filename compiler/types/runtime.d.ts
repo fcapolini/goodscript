@@ -152,12 +152,22 @@ export declare class JSON {
 // =============================================================================
 
 /**
+ * What kind of thing a path names
+ */
+export declare enum FileType {
+  File,
+  Directory,
+  Symlink,
+  Unknown
+}
+
+/**
  * File statistics structure
  */
 export interface FileStat {
+  path: string;
+  type: FileType;
   size: number;
-  isFile: boolean;
-  isDirectory: boolean;
   modified: number;
 }
 
@@ -291,6 +301,16 @@ export interface HttpResponse {
 }
 
 /**
+ * HTTP request options (not yet supported by synchronous requests in GC mode)
+ */
+export interface HttpOptions {
+  method?: string;
+  headers?: Map<string, string>;
+  body?: string;
+  timeout?: number;
+}
+
+/**
  * HTTP - Synchronous HTTP client
  * 
  * Provides blocking HTTP/HTTPS requests.
@@ -304,9 +324,9 @@ export interface HttpResponse {
  */
 export declare class HTTP {
   /**
-   * Perform synchronous HTTP GET request
+   * Perform a synchronous HTTP request, a GET unless the options say otherwise
    */
-  static syncFetch(url: string): HttpResponse;
+  static syncFetch(url: string, options?: HttpOptions): HttpResponse;
 
   /**
    * Perform synchronous HTTP POST request
@@ -331,9 +351,9 @@ export declare class HTTP {
  */
 export declare class HTTPAsync {
   /**
-   * Perform asynchronous HTTP GET request
+   * Perform an asynchronous HTTP request, a GET unless the options say otherwise
    */
-  static fetch(url: string): Promise<HttpResponse>;
+  static fetch(url: string, options?: HttpOptions): Promise<HttpResponse>;
 
   /**
    * Perform asynchronous HTTP POST request
