@@ -1,6 +1,6 @@
 # Ownership Mode: Plan to Make It Compile
 
-**Status**: step 1 done; steps 2-5 not started
+**Status**: steps 1 and 2 done; step 3 waits on the decisions above the steps
 **Written**: December 11, 2026
 
 ## Where we are
@@ -66,8 +66,8 @@ Each step ends with its programs running, and can be committed on its own.
 
 1. **Done. Load the wrapper declarations** in the CLI and in `compile()`'s parser. They are now in `types/wrappers.d.ts`, which `globals.d.ts` references (`globals.d.ts` also had a syntax error that kept it from loading). Result: 16 of 16 in GC mode, 7 of 16 in ownership mode.
    `integer` and `integer53` are still not declared to the compiler: lowering recognizes them by name, and declaring them as aliases of `number` turns inferred values into `double`.
-2. **Keep ownership on expression types.** Take it from the declaration of the variable, field, parameter or return type, not from the type checker. Emit declared types for locals instead of `auto`.
-   *Done when*: the IR for `h.n` says `share` or `use` when the field does.
+2. **Done. Keep ownership on expression types.** `src/frontend/declared-ownership.ts` takes it from the declaration of the variable, field, parameter or return type. `share` and `use` locals now get a declared type instead of `auto`. Result: 9 of 16 in ownership mode.
+   Still `own` regardless of the source: unannotated callback parameters (`xs.map(n => ...)`). In a `strict` program, such as the one `compile()` builds, `T | null` expressions still have no type at all.
 3. **Generate for the chosen runtime form** (assuming A): `make_shared` for `new`; `weak_ptr` for `use`, with a checked `lock()` on access and a clear runtime error if the target is gone; `enable_shared_from_this` so `this` can be stored; the same through arrays, maps and nullable fields.
    *Done when*: all 16 run in ownership mode.
 4. **Report violations as GoodScript errors.** Implement the derivation rules (GS304, GS305) as settled in decision 2, and either wire in the lifetime checker or delete the rules that decision 1 rejects. A program that breaks a rule should fail in `gsc`, not in `clang++`.

@@ -8,6 +8,7 @@ import ts from 'typescript';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRBlock, IRInstruction, IRTerminator, IRStatement, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts } from '../ir/builder.js';
+import { DeclaredOwnership } from './declared-ownership.js';
 
 export class IRLowering {
   private builder = new IRBuilder();
@@ -16,10 +17,19 @@ export class IRLowering {
   private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
   private aliasTypeArguments = new Map<string, IRType>();
   private currentFunctionIsAsync = false;
+  private ownershipLookup: DeclaredOwnership | undefined;
   private nominalInterfaces = new Set<ts.InterfaceDeclaration>();
+
+  private get declaredOwnership(): DeclaredOwnership {
+    return (this.ownershipLookup ??= new DeclaredOwnership(
+      this.typeChecker,
+      (node, sourceFile) => this.lowerTypeNode(node, sourceFile)
+    ));
+  }
 
   lower(program: ts.Program): IRProgram {
     this.typeChecker = program.getTypeChecker();
+    this.ownershipLookup = undefined;
     this.findNominalInterfaces(program);
     const modules: IRModule[] = [];
 
@@ -1117,7 +1127,9 @@ export class IRLowering {
       
       // Look up type from declared variables first (handles custom types like integer)
       // Fall back to TypeScript type checker if not found
-      const type = this.declaredVariables.get(name) ?? this.inferType(node);
+      // That table is keyed by name alone, so ownership comes from the symbol
+      const declared = this.declaredVariables.get(name);
+      const type = declared ? this.declaredOwnership.apply(declared, node) : this.inferType(node);
       return expr.variable(name, 0, type);
     }
 
@@ -1675,7 +1687,9 @@ export class IRLowering {
   private inferType(node: ts.Node): IRType {
     const tsType = this.typeChecker.getTypeAtLocation(node);
     // Create a fresh visited set for each top-level type conversion
-    return this.convertTsTypeToIRType(tsType, new Set());
+    const inferred = this.convertTsTypeToIRType(tsType, new Set());
+    // The checker erases own<>, share<> and use<>: take them from declarations
+    return this.declaredOwnership.apply(inferred, node);
   }
 
   

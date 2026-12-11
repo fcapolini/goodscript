@@ -184,6 +184,15 @@ console.log(describe_(e));
     expect(run(`class N { id: number = 1; }\n${source}`)).toEqual(['1']);
   });
 
+  it.each([
+    ['a second share<T> local',
+      'const a: share<N> = new N(); const b: share<N> = a; console.log(b.id); console.log(a.id);'],
+    ['a use<T> field set from a share<T> local',
+      'class V { n?: use<N>; } const a: share<N> = new N(); const v = new V(); v.n = a; console.log(a.id); console.log(a.id);'],
+  ])('should give a local its declared type in ownership mode: %s', (_, source) => {
+    expect(run(`class N { id: number = 1; }\n${source}`, 'ownership')).toEqual(['1', '1']);
+  });
+
   it('should inherit fields and their initial values', () => {
     expect(run(`
 class Item { id: number = 7; }

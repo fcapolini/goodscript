@@ -812,7 +812,12 @@ export class CppCodegen {
           initValue = isOptionalType ? 'std::nullopt' : (needsExplicitType ? '0' : 'nullptr');
         }
         
-        if (needsExplicitType || isOptionalType) {
+        // A shared or borrowed local differs from what 'new' produces, so spell it out
+        const isSharedOrBorrowed = stmt.variableType.kind === 'class' &&
+          (stmt.variableType.ownership === Ownership.Share ||
+           stmt.variableType.ownership === Ownership.Use);
+
+        if (needsExplicitType || isOptionalType || isSharedOrBorrowed) {
           const cppType = this.generateCppType(stmt.variableType);
           this.emit(`${constQualifier}${cppType} ${this.sanitizeIdentifier(stmt.name)} = ${initValue};`);
         } else {
