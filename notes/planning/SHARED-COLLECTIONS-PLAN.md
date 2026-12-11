@@ -1,0 +1,85 @@
+# Shared Arrays, Maps and Sets: Plan
+
+**Status**: all four recommendations accepted. Comes before `CLOSURE-CAPTURES-PLAN.md`.
+**Written**: December 11, 2026
+
+## Where we are
+
+In TypeScript an array, map or set is shared: every name for it sees every change. The generated C++ holds them **by value**, so assigning or passing one copies it. Seventeen small programs were compiled and run.
+
+| # | Program does | GC mode | Ownership mode |
+|---|---|---|---|
+| 1 | `const b = a; b.push(1)` | wrong | wrong |
+| 2 | passes an array to a function that pushes | wrong | wrong |
+| 3 | pushes to a local alias of a field | wrong | wrong |
+| 4 | `h.items.push(1)` | works | works |
+| 5 | pushes to an array a method returned | wrong | wrong |
+| 6 | changes an array after giving it to a constructor | wrong | wrong |
+| 7 | pushes to a row of a `number[][]` | wrong | wrong |
+| 8 | `a[0] = 9` | does not compile | does not compile |
+| 9 | writes past the end (`a[2] = 3` on `[]`) | does not compile | does not compile |
+| 10 | passes a map to a function that sets | wrong | wrong |
+| 11 | `const n = m; n.set(...)` | wrong | wrong |
+| 12 | compares arrays with `===` | does not compile | wrong: compares contents |
+| 13 | reads `.length` of an array field | works | works |
+| 14 | fills a field in a loop, then iterates | works | works |
+| 15 | uses a `Set` | does not compile | does not compile |
+| 16 | changes an object taken from an array | works | works |
+| 17 | pushes to an array while iterating it | wrong | wrong |
+
+"Wrong" means it compiles, runs and prints something TypeScript would not. No error is reported.
+
+Program 17 is also a safety problem today: `for ... of` reads the array's start and end once, so a push that moves the storage leaves the loop reading freed memory. Sharing arrays makes this much easier to hit.
+
+## Decisions (recommendations accepted)
+
+### 1. How is a collection shared?
+
+| Option | What changes | Result |
+|---|---|---|
+| **A (recommended)** | `gs::Array`, `gs::Map` and `gs::Set` become **handles**: the object holds a pointer to the storage, and copying it copies the pointer | Mostly the two runtimes change. Generated code still reads `a.push(x)`. |
+| B | The generator uses pointers (`gs::Array<T>*`, `shared_ptr<gs::Array<T>>`), as for class objects | Consistent with objects, but every place the generator touches a collection changes, and so does every runtime signature. |
+| C | Keep values, and reject programs where a copy could be noticed | Needs alias analysis, and ordinary TypeScript stops compiling. |
+
+With A, the storage is `shared_ptr` in ownership mode and a plain pointer in GC mode, mutating methods become `const` (as with a pointer), and `===` compares which storage, not what is in it.
+
+### 2. What does ownership mean for a collection?
+
+**Recommended**: no change to the language. The storage is counted automatically; `own<T>`, `share<T>` and `use<T>` keep applying to the elements (`own<Item>[]`). The cycle check already follows element types, so a shared list adds no new kind of cycle, and the derivation rules already reject copying a list of owners.
+
+### 3. What happens when a collection changes during iteration?
+
+| Option | Result |
+|---|---|
+| **A (recommended)** | As in TypeScript: `for ... of` visits appended elements; `forEach`, `map` and `filter` stop at the length they started with. Loops go by position, never by a saved pointer. |
+| B | Stop with a runtime error. Simpler to make safe, but rejects programs that work in TypeScript. |
+
+### 4. Include plain objects?
+
+Object literals and interfaces that no class implements are also C++ values: `const q = p; q.x = 2` leaves `p.x` at 1, and passing one to a function typed with an interface does not compile.
+
+**Recommended: a separate plan.** The fix is the same idea, but it touches how interfaces and structural types are generated, not the runtimes.
+
+## Steps
+
+Each step ends with its programs running in both modes, and can be committed on its own.
+
+1. **Iterate by position.** `for ... of` and the runtime's callback methods must survive the collection growing. Do this first, so sharing never exposes the freed-memory case. Program 17.
+2. **Arrays become handles.** Change both runtimes. Check each runtime function that copies an array and then changes the copy (`slice`, `concat`, `sort`, the file, JSON and HTTP helpers): a copy must now be asked for. Programs 1-3, 5-7 and 12.
+3. **Maps become handles.** Programs 10 and 11.
+4. **Element assignment.** Generate `a[i] = v` as a runtime call that grows the array, and allow `a[i] += v` where `i` is safe to read twice. Programs 8 and 9.
+5. **Sets.** The compiler has no set type yet: add it to lowering and the generator, as a handle from the start. Program 15.
+6. **Documents.** State the semantics in `LANGUAGE.md`. In the closure plan, captured collections then need no cells, and its programs 4 and 5 should already work.
+
+## How to verify
+
+- Turn the 17 programs into end-to-end tests in both modes, with the four that work today as guards.
+- Build the iteration and aliasing tests with `-fsanitize=address`.
+- In ownership mode, check that a collection's elements are destroyed with its last holder.
+- Run `performance/array-ops-gs.ts` and `map-ops-gs.ts` before step 2 and after step 3. A handle adds one pointer step to every access.
+
+## Not covered here
+
+- Plain objects (decision 4).
+- GC mode never frees memory. Handles do not change that; they make fewer copies, so less is allocated.
+- Spread (`[...a]`) is not supported, so there is no short way to copy an array. `slice()` is the way.
