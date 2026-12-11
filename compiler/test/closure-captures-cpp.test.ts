@@ -98,6 +98,111 @@ function double(size: number): number {
 function read(): number { return size; }
 console.log(double(5) + read());
 `, ['11']],
+  // Closures that stay local capture by reference
+  ['see a change made after the arrow was created (2)', `
+function run(): void { let x = 1; const f = () => x; x = 2; console.log(f()); }
+run();
+`, ['2']],
+  ['assign a local inside an arrow (3)', `
+function run(): void { let n = 0; const inc = () => { n += 1; n++; }; inc(); inc(); console.log(n); }
+run();
+`, ['4']],
+  ['use `this` in an arrow (7)', `
+class Sum {
+  total: number = 0;
+  by: number = 10;
+  add(items: number[]): void { items.forEach(v => { this.total += v * this.by; }); }
+  scaled(items: number[]): number[] {
+    const scale = (v: number) => v * this.by;
+    return items.map(scale);
+  }
+  size(): number { const read = () => this.total; this.total += 1; return read(); }
+}
+function run(): void {
+  const s = new Sum();
+  s.add([1, 2]);
+  console.log(s.total);
+  console.log(s.scaled([3])[0]);
+  console.log(s.size());
+}
+run();
+`, ['30', '30', '31']],
+  ['use a local in a nested function (11)', `
+function run(): void {
+  let base = 1;
+  function plus(n: number): number { return n + base; }
+  base = 10;
+  console.log(plus(1));
+  function bump(): void { base += 1; }
+  bump();
+  console.log(base);
+}
+run();
+`, ['11', '11']],
+  ['assign locals from callbacks of built-in methods', `
+function run(): void {
+  const items = [3, 1, 2];
+  let sum = 0;
+  let calls = 0;
+  items.forEach(v => { sum += v; });
+  const doubled = items.map(v => { calls += 1; return v * 2; });
+  const big = items.filter(v => { calls += 1; return v > 1; });
+  items.sort((a, b) => { calls += 1; return a - b; });
+  const names = new Set<string>();
+  names.add("a");
+  names.forEach(v => { sum += 1; });
+  console.log(sum);
+  console.log(doubled.length + big.length);
+  console.log(calls > 6);
+}
+run();
+`, ['7', '5', 'true']],
+  ['call local closures from other local closures', `
+function run(items: number[]): void {
+  let count = 0;
+  const tick = () => { count += 1; };
+  function twice(): void { tick(); tick(); }
+  items.forEach(v => twice());
+  const weigh = (v: number) => { count += v * 10; };
+  items.forEach(weigh);
+  const outer = () => { const inner = () => { count += 100; }; inner(); };
+  outer();
+  console.log(count);
+}
+run([1, 2]);
+`, ['134']],
+  ['call a nested function from an arrow', `
+function run(): void {
+  let n = 1;
+  function next(): number { n += 1; return n; }
+  const f = () => next() + n;
+  console.log(f());
+}
+run();
+`, ['4']],
+  // A closure that may outlive its creator keeps copies
+  ['keep copies in a returned arrow', `
+function make(): () => number { const x = 5; const f = () => x; return f; }
+function wrap(): () => number { const y = 6; const g = () => y; return () => g(); }
+console.log(make()() + wrap()());
+`, ['11']],
+  ['keep copies in a stored arrow', `
+function build(): Array<() => number> {
+  const fns: Array<() => number> = [];
+  [1, 2].forEach(v => { const w = v * 10; fns.push(() => w); });
+  return fns;
+}
+let total = 0;
+for (const f of build()) { total += f(); }
+console.log(total);
+`, ['30']],
+  ['return a nested function that uses no locals', `
+function make(): (n: number) => number {
+  function double(n: number): number { return n * 2; }
+  return double;
+}
+console.log(make()(4));
+`, ['8']],
   // Guards: these worked before, or since collections became shared
   ['read a local constant (1)', `
 function run(): void { const x = 1; const f = () => x; console.log(f()); }

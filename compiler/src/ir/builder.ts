@@ -202,9 +202,10 @@ export const expr = {
     captures: Array<{ name: string; type: IRType }>,
     type: IRType,
     returnType?: IRType,
-    async?: boolean
+    async?: boolean,
+    byReference?: boolean
   ): IRExpr {
-    return { kind: 'lambda', params, body, captures, type, returnType, async };
+    return { kind: 'lambda', params, body, captures, type, returnType, async, byReference };
   },
 
   move(source: IRExpr, type: IRType): IRExpr {
@@ -432,10 +433,12 @@ export const stmts = {
     returnType: IRType,
     body: IRFunctionBody,
     async?: boolean,
-    location?: { line: number; column: number }
+    location?: { line: number; column: number },
+    byReference?: boolean
   ): IRStatement {
     return {
       kind: 'functionDecl',
+      byReference,
       name,
       params,
       returnType,

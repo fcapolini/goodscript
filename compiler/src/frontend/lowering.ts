@@ -8,6 +8,7 @@ import ts from 'typescript';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts } from '../ir/builder.js';
+import { isRecursive, staysLocal, usesThis, type Closure } from './closures.js';
 import { DeclaredOwnership } from './declared-ownership.js';
 
 /** `declare ...` describes something that exists elsewhere */
@@ -842,7 +843,11 @@ export class IRLowering {
       const body = node.body ? this.lowerFunctionBody(node.body, sourceFile) : this.builder.functionBody([]);
       this.currentFunctionIsAsync = previousAsync;
 
-      return stmts.functionDecl(name, params, returnType, body, async);
+      return stmts.functionDecl(
+        name, params, returnType, body, async, undefined,
+        this.analyzeCaptures(node, sourceFile, params).outer &&
+          staysLocal(node, this.typeChecker)
+      );
     }
 
     // Anything left would otherwise disappear from the program
@@ -989,6 +994,7 @@ export class IRLowering {
           params: ssaExpr.params,
           body: ssaExpr.body,
           captures: ssaExpr.captures,
+          byReference: ssaExpr.byReference,
           returnType: ssaExpr.returnType,
           async: ssaExpr.async,
           type: ssaExpr.type,
@@ -1354,14 +1360,17 @@ export class IRLowering {
   }
 
   /**
-   * Analyze lambda body to find variables that need to be captured
+   * Find the variables a closure's body needs to capture. `outer`
+   * says whether it uses anything local from around it, listed or not
    */
-  private analyzeLambdaCaptures(
-    node: ts.ArrowFunction,
+  private analyzeCaptures(
+    node: Closure,
     sourceFile: ts.SourceFile,
     params: Array<{ name: string; type: IRType }>
-  ): Array<{ name: string; type: IRType }> {
+  ): { captures: Array<{ name: string; type: IRType }>; outer: boolean } {
     const captures: Array<{ name: string; type: IRType }> = [];
+    // A nested `function` has a `this` of its own
+    let outer = ts.isArrowFunction(node) && usesThis(node);
     const captureSet = new Set<string>();
     const paramNames = new Set(params.map(p => p.name));
     
@@ -1373,7 +1382,7 @@ export class IRLowering {
       'Promise', 'undefined', 'null', 'NaN', 'Infinity'
     ]);
 
-    const arrow = node;
+    const closure = node;
     const visit = (node: ts.Node) => {
       if (ts.isIdentifier(node)) {
         const name = node.getText(sourceFile);
@@ -1390,10 +1399,16 @@ export class IRLowering {
             if (declarations && declarations.length > 0) {
               const decl = declarations[0];
               // Check if it's a parameter or variable declaration in an outer scope
-              const outside = decl.pos < arrow.pos || decl.end > arrow.end;
+              const outside = decl.pos < closure.pos || decl.end > closure.end;
               // A module variable is in scope everywhere, so it is not captured
-              if (outside && !this.moduleVariableOf(node) &&
-                  (ts.isParameter(decl) || ts.isVariableDeclaration(decl))) {
+              const nested = ts.isFunctionDeclaration(decl) && !ts.isSourceFile(decl.parent);
+              const local = ts.isParameter(decl) || ts.isVariableDeclaration(decl) ||
+                ts.isBindingElement(decl) || nested;
+              if (outside && local && !this.moduleVariableOf(node)) {
+                outer = true;
+                // A function that calls itself may be hoisted out of the
+                // function, so it cannot be named in a capture list
+                if (nested && isRecursive(decl, this.typeChecker)) return;
                 // Get the type and convert to IR type
                 const type = this.typeChecker.getTypeAtLocation(node);
                 const irType = this.convertTsTypeToIRType(type);
@@ -1407,8 +1422,8 @@ export class IRLowering {
       ts.forEachChild(node, visit);
     };
 
-    visit(node.body);
-    return captures;
+    if (node.body) visit(node.body);
+    return { captures, outer };
   }
 
   private lowerArrowFunction(node: ts.ArrowFunction, sourceFile: ts.SourceFile, contextualType?: ts.Type): IRExpr {
@@ -1450,7 +1465,9 @@ export class IRLowering {
     this.currentFunctionIsAsync = isAsync;
 
     // Analyze captures (free variables in the lambda body)
-    const captures = this.analyzeLambdaCaptures(node, sourceFile, params);
+    const { captures, outer } = this.analyzeCaptures(node, sourceFile, params);
+    // Outside any function there is nothing to capture, and C++ forbids `[&]`
+    const byReference = outer && staysLocal(node, this.typeChecker);
 
     const returnType = this.lowerTypeNode(node.type, sourceFile);
 
@@ -1475,7 +1492,8 @@ export class IRLowering {
     const functionType = types.function(paramTypes, returnType);
 
     return expr.lambda(
-      params, body, captures, functionType, node.type ? returnType : undefined, isAsync
+      params, body, captures, functionType, node.type ? returnType : undefined, isAsync,
+      byReference
     );
   }
 

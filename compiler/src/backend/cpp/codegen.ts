@@ -1243,16 +1243,20 @@ export class CppCodegen {
           this.emit(`${funcName} = [&](${params}) -> ${returnType} {`);
         } else {
           // Non-recursive: simple lambda
-          this.emit(`auto ${funcName} = [](${params}) -> ${returnType} {`);
+          const capture = stmt.byReference ? '&' : '';
+          this.emit(`auto ${funcName} = [${capture}](${params}) -> ${returnType} {`);
         }
         
         this.indent++;
+        const outerReturnType = this.currentFunctionReturnType;
+        this.currentFunctionReturnType = stmt.returnType;
         
         // Generate function body statements
         for (const bodyStmt of stmt.body.statements) {
           this.generateStatement(bodyStmt);
         }
         
+        this.currentFunctionReturnType = outerReturnType;
         this.indent--;
         this.emit('};');
         break;
@@ -2276,7 +2280,9 @@ export class CppCodegen {
     const params = lambda.params
       .map(p => `${this.generateCppType(p.type)} ${this.sanitizeIdentifier(p.name)}`)
       .join(', ');
-    const captures = lambda.captures.map(c => this.sanitizeIdentifier(c.name)).join(', ');
+    const captures = lambda.byReference
+      ? '&'
+      : lambda.captures.map(c => this.sanitizeIdentifier(c.name)).join(', ');
     // Without one, C++ deduces the type from what is returned
     const result = lambda.returnType ? ` -> ${this.generateCppType(lambda.returnType)}` : '';
 

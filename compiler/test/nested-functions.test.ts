@@ -145,7 +145,7 @@ describe('Nested Functions', () => {
     const cppSource = files.get('test.cpp')!;
     
     // Current implementation generates lambda without capture
-    expect(cppSource).toContain('auto inner = []() -> double {');
+    expect(cppSource).toContain('auto inner = [&]() -> double {');
     // This will contain reference to 'x' but won't compile without capture
     expect(cppSource).toContain('return (x * 2)');
   });

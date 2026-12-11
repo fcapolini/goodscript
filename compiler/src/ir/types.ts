@@ -388,6 +388,7 @@ export interface IRLambda {
   type: IRType; // Function type
   returnType?: IRType; // Only if the arrow function declares one
   async?: boolean;
+  byReference?: boolean; // Stays local, so captures by reference
 }
 
 /** `value as T` where the value has to be converted to a different class */
@@ -463,7 +464,7 @@ export type IRExpression =
   | { kind: 'objectLiteral'; properties: Array<{ key: string; value: IRExpression }>; type: IRType; location?: { line: number; column: number } }
   | { kind: 'newExpression'; className: string; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'conditional'; condition: IRExpression; thenExpr: IRExpression; elseExpr: IRExpression; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'lambda'; params: IRParam[]; body: IRFunctionBody; captures: Array<{ name: string; type: IRType }>; returnType?: IRType; async?: boolean; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'lambda'; params: IRParam[]; body: IRFunctionBody; captures: Array<{ name: string; type: IRType }>; byReference?: boolean; returnType?: IRType; async?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'cast'; value: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'await'; expression: IRExpression; type: IRType; location?: { line: number; column: number } };
 
@@ -485,5 +486,5 @@ export type IRStatement =
   | { kind: 'try'; tryBlock: IRStatement[]; catchClause?: { variable: string; variableType: IRType; body: IRStatement[] }; finallyBlock?: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'throw'; expression: IRExpression; location?: { line: number; column: number } }
   | { kind: 'block'; statements: IRStatement[]; location?: { line: number; column: number } }
-  | { kind: 'functionDecl'; name: string; params: IRParam[]; returnType: IRType; body: IRFunctionBody; async?: boolean; location?: { line: number; column: number } };
+  | { kind: 'functionDecl'; name: string; params: IRParam[]; returnType: IRType; body: IRFunctionBody; async?: boolean; byReference?: boolean; location?: { line: number; column: number } };
 
