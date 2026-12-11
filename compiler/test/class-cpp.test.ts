@@ -1,5 +1,5 @@
 /**
- * extends and implements in the C++ backend: generate, compile and run
+ * Classes in the C++ backend: generate, compile and run
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -27,12 +27,12 @@ function generate(source: string, mode: 'gc' | 'ownership') {
   return new CppCodegen().generate(new IRLowering().lower(program), mode);
 }
 
-describe.skipIf(!hasCompiler())('Inheritance in generated C++', () => {
+describe.skipIf(!hasCompiler())('Classes in generated C++', () => {
   let dir: string;
   let count = 0;
 
   beforeAll(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-inherit-'));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-class-'));
     // The GC runtime links against the vendored collector
     execFileSync('cc', ['-w', '-c', path.join(root, 'vendor/mps/src/mps.c'), '-o', path.join(dir, 'mps.o')]);
   }, 120000);
@@ -55,6 +55,82 @@ describe.skipIf(!hasCompiler())('Inheritance in generated C++', () => {
     ], { stdio: 'pipe' });
     return execFileSync(binary).toString().trim().split('\n');
   }
+
+  it('should give fields their default values without a constructor', () => {
+    expect(run(`
+class Config {
+  retries: number = 3;
+  name: string = "gs";
+  readonly limit: number = 10;
+  tags: number[] = [7, 8];
+}
+const c = new Config();
+console.log(c.retries + c.limit);
+console.log(c.name);
+console.log(c.tags[1]);
+`)).toEqual(['13', 'gs', '8']);
+  });
+
+  it('should run the constructor body after the default values', () => {
+    expect(run(`
+class Counter {
+  count: number = 0;
+  constructor(start: number) { this.count = start; }
+}
+const c = new Counter(5);
+console.log(c.count);
+`)).toEqual(['5']);
+  });
+
+  it('should not assume a parameter initializes the field it is named after', () => {
+    expect(run(`
+class Doubled {
+  size: number;
+  constructor(size: number) { this.size = size * 2; }
+}
+const d = new Doubled(4);
+console.log(d.size);
+`)).toEqual(['8']);
+  });
+
+  it('should assign readonly fields in the constructor', () => {
+    expect(run(`
+class Id {
+  readonly value: number;
+  readonly kind: number = 1;
+  constructor(value: number) { this.value = value; }
+}
+const id = new Id(9);
+console.log(id.value + id.kind);
+`)).toEqual(['10']);
+  });
+
+  it('should leave optional and null fields empty', () => {
+    expect(run(`
+class Node { id: number = 1; }
+class Holder {
+  first?: Node;
+  second: Node | null = null;
+  count?: number;
+}
+const h = new Holder();
+console.log(h.first === null);
+console.log(h.second === null);
+`)).toEqual(['true', 'true']);
+  });
+
+  it('should compare and assign null on a nullable field', () => {
+    expect(run(`
+class Node {}
+class Holder { node: Node | null = null; }
+const h = new Holder();
+console.log(h.node === null);
+h.node = new Node();
+console.log(h.node !== null);
+h.node = null;
+console.log(h.node === null);
+`)).toEqual(['true', 'true', 'true']);
+  });
 
   it('should inherit fields and their initial values', () => {
     expect(run(`

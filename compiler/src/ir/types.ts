@@ -157,6 +157,7 @@ export interface IRField {
   type: IRType;
   initializer?: IRExpression;  // AST-level expression for default value
   isReadonly: boolean;
+  isOptional?: boolean;  // Declared with '?': starts out empty
 }
 
 export interface IRMethod {

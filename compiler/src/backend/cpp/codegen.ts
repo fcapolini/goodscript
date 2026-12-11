@@ -19,6 +19,7 @@ import type {
   IRExpr,
   IRType,
   IRParam,
+  IRField,
   SourceLocation,
   IRFunctionBody,
   IRStatement,
@@ -382,9 +383,10 @@ export class CppCodegen {
     }
     for (const field of cls.fields) {
       if (inherited.has(field.name)) continue;
-      // In a hierarchy, fields are assigned by constructors, so cannot be const
-      const constMod = field.isReadonly && !related ? 'const ' : '';
-      const init = related ? '{}' : '';
+      // A constructor body may assign a readonly field, which rules out const
+      const constMod = field.isReadonly && !related && !this.hasStatementBody(cls) ? 'const ' : '';
+      // Without a value of its own, a field must still not start as garbage
+      const init = related || field.isOptional ? '{}' : '';
       this.emit(`${constMod}${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)}_${init};`);
     }
 
@@ -546,22 +548,47 @@ export class CppCodegen {
     this.currentFunctionReturnType = previousReturnType;
   }
 
+  /** Is this a read of a field that is stored as a std::optional? */
+  private isOptionalField(expr: IRExpression): boolean {
+    if (expr.kind !== 'memberAccess') return false;
+    const owner = this.unwrapType(expr.object.type);
+    if (owner.kind !== 'class') return false;
+    const field = this.hierarchy.findField(owner.name, expr.member);
+    return !!field && this.generateCppType(field.type).startsWith('std::optional<');
+  }
+
+  /** Does the constructor have a body written as statements, as source code does? */
+  private hasStatementBody(cls: IRClassDecl): boolean {
+    const body = constructorOf(cls)?.body;
+    return !!body && 'statements' in body && body.statements.length > 0;
+  }
+
   /** The constructor parameters of a class, or null if it needs no constructor */
   private constructorParams(cls: IRClassDecl): IRParam[] | null {
     const ctor = constructorOf(cls);
     if (ctor) return ctor.params;
-    if (!this.hierarchy.isRelated(cls)) return null;
 
     // Like TypeScript's implicit constructor, pass arguments up to the base
     const params = this.hierarchy.inheritedConstructorParams(cls);
     return params.length > 0 || cls.fields.some(f => f.initializer) ? params : null;
   }
 
+  /** A field's initial value */
+  private generateFieldValue(field: IRField): string {
+    const value = field.initializer!;
+    // An empty std::optional, not one holding a null pointer
+    if (value.kind === 'literal' && value.value === null &&
+        this.generateCppType(field.type).startsWith('std::optional<')) {
+      return 'std::nullopt';
+    }
+    return this.generateExpression(value);
+  }
+
   /**
-   * Constructor of a class in a hierarchy: the base class first, then this
-   * class's field initializers, then the body (TypeScript's order)
+   * The base class first, then this class's field initializers, then the body
+   * (TypeScript's order)
    */
-  private generateDerivedConstructor(cls: IRClassDecl, params: IRParam[]): void {
+  private generateConstructor(cls: IRClassDecl, params: IRParam[]): void {
     const ctor = constructorOf(cls);
     const className = this.sanitizeIdentifier(cls.name);
     const inherited = this.hierarchy.inheritedFields(cls);
@@ -575,12 +602,11 @@ export class CppCodegen {
     }
     for (const field of cls.fields) {
       if (field.initializer && !inherited.has(field.name)) {
-        inits.push(`${this.sanitizeIdentifier(field.name)}_(${this.generateExpression(field.initializer)})`);
+        inits.push(`${this.sanitizeIdentifier(field.name)}_(${this.generateFieldValue(field)})`);
       }
     }
 
-    const signature = `${className}::${className}(${params.map(p => this.generateCppParam(p)).join(', ')})`;
-    this.emit(signature);
+    this.emit(`${className}::${className}(${params.map(p => this.generateCppParam(p)).join(', ')})`);
     this.indent++;
     inits.forEach((init, i) => this.emit(`${i === 0 ? ': ' : ', '}${init}`));
     this.indent--;
@@ -589,7 +615,7 @@ export class CppCodegen {
     // Inherited fields given a new initial value here
     for (const field of cls.fields) {
       if (field.initializer && inherited.has(field.name)) {
-        this.emit(`this->${this.sanitizeIdentifier(field.name)}_ = ${this.generateExpression(field.initializer)};`);
+        this.emit(`this->${this.sanitizeIdentifier(field.name)}_ = ${this.generateFieldValue(field)};`);
       }
     }
     if (ctor) {
@@ -602,14 +628,18 @@ export class CppCodegen {
 
   private generateSourceClass(cls: IRClassDecl): void {
     this.currentBaseClass = cls.extends;
-    const related = this.hierarchy.isRelated(cls);
-    const derivedParams = related ? this.constructorParams(cls) : null;
-    if (derivedParams) {
-      this.generateDerivedConstructor(cls, derivedParams);
+
+    // Constructors built as SSA blocks (hand-written IR) outside a hierarchy
+    // keep the older form below
+    const ctor = constructorOf(cls);
+    const isBlockForm = !!ctor && !('statements' in ctor.body) && !this.hierarchy.isRelated(cls);
+    const params = this.constructorParams(cls);
+    if (params && !isBlockForm) {
+      this.generateConstructor(cls, params);
     }
 
-    // Constructor implementation
-    if (!related && cls.constructor) {
+    // Constructor implementation (SSA block form)
+    if (cls.constructor && isBlockForm) {
       const className = this.sanitizeIdentifier(cls.name);
       const params = cls.constructor.params.map(p => this.generateCppParam(p)).join(', ');
       
@@ -1324,6 +1354,12 @@ export class CppCodegen {
         return expr.name === 'this' ? 'this' : this.sanitizeIdentifier(expr.name);
       
       case 'binary': {
+        // Assigning null empties a field stored as std::optional
+        if (expr.operator === BinaryOp.Assign && expr.right.kind === 'literal' &&
+            expr.right.value === null && this.isOptionalField(expr.left)) {
+          return `(${this.generateExpression(expr.left)} = std::nullopt)`;
+        }
+
         // For equality comparisons with null and optional types, handle specially first
         if ((expr.operator === BinaryOp.Eq || expr.operator === BinaryOp.Ne)) {
           // Check if we're comparing an optional type with null
@@ -1341,14 +1377,16 @@ export class CppCodegen {
             rightType = this.variableTypes.get(expr.right.name) || rightType;
           }
           
-          const leftIsOptional = leftType && leftType.kind === 'union' && 
-                                this.isUnionWithNull(leftType);
+          const leftIsOptional = this.isOptionalField(expr.left) ||
+                                (leftType && leftType.kind === 'union' && 
+                                 this.isUnionWithNull(leftType));
           const rightIsNull = expr.right.kind === 'literal' && 
                              (expr.right as any).value === null;
           const leftIsNull = expr.left.kind === 'literal' && 
                             (expr.left as any).value === null;
-          const rightIsOptional = rightType && rightType.kind === 'union' && 
-                                 this.isUnionWithNull(rightType);
+          const rightIsOptional = this.isOptionalField(expr.right) ||
+                                 (rightType && rightType.kind === 'union' && 
+                                  this.isUnionWithNull(rightType));
           
           if ((leftIsOptional && rightIsNull) || (leftIsNull && rightIsOptional)) {
             // Generate the optional expression and compare with std::nullopt

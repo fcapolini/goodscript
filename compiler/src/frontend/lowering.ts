@@ -5,7 +5,7 @@
  */
 
 import ts from 'typescript';
-import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRBlock, IRInstruction, IRTerminator, IRStatement, IRFunctionBody, IRExpression, IRMethodSignature } from '../ir/types.js';
+import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRBlock, IRInstruction, IRTerminator, IRStatement, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts } from '../ir/builder.js';
 
@@ -265,7 +265,7 @@ export class IRLowering {
     const name = node.name?.getText(sourceFile);
     if (!name) return null;
 
-    const fields: Array<{ name: string; type: IRType; isReadonly: boolean; initializer?: IRExpression }> = [];
+    const fields: IRField[] = [];
     const methods: Array<{ name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; isStatic: boolean }> = [];
     let constructor: { params: { name: string; type: IRType }[]; body: IRFunctionBody; superArgs?: IRExpression[] } | undefined = undefined;
 
@@ -275,7 +275,8 @@ export class IRLowering {
         const fieldType = this.lowerTypeNode(member.type, sourceFile);
         const isReadonly = member.modifiers?.some(m => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false;
         const initializer = member.initializer ? this.lowerExpression(member.initializer, sourceFile, fieldType) : undefined;
-        fields.push({ name: fieldName, type: fieldType, isReadonly, initializer });
+        const isOptional = !!member.questionToken;
+        fields.push({ name: fieldName, type: fieldType, isReadonly, isOptional, initializer });
       } else if (ts.isConstructorDeclaration(member)) {
         const params = member.parameters.map(p => ({
           name: p.name.getText(sourceFile),

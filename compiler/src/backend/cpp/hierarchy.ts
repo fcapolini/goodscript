@@ -8,7 +8,7 @@
  *   does for properties, so that case is refused
  */
 
-import type { IRClassDecl, IRInterfaceDecl, IRModule, IRParam, IRMethodSignature } from '../../ir/types.js';
+import type { IRClassDecl, IRInterfaceDecl, IRModule, IRParam, IRMethodSignature, IRType } from '../../ir/types.js';
 
 type TypeDecl = IRClassDecl | IRInterfaceDecl;
 
@@ -55,6 +55,19 @@ export class Hierarchy {
       inherited.add(field);
     }
     return inherited;
+  }
+
+  /** A field of a class, whether declared there or inherited */
+  findField(typeName: string, field: string): { type: IRType } | undefined {
+    const decl = this.types.get(typeName);
+    if (!decl) return undefined;
+    const own = (decl.kind === 'class' ? decl.fields : decl.properties).find(f => f.name === field);
+    if (own) return own;
+    for (const base of this.bases(decl)) {
+      const found = this.findField(base, field);
+      if (found) return found;
+    }
+    return undefined;
   }
 
   /** The parameters of the nearest constructor above a class */
