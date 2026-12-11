@@ -127,7 +127,6 @@ export interface IRClassDecl {
   constructor?: IRConstructor;
   extends?: string;
   implements?: string[];
-  matchedBy?: string[];  // Types structurally compatible with this one (ownership analysis)
   typeParams?: IRTypeParam[];
   source?: SourceLocation;
 }
@@ -138,7 +137,6 @@ export interface IRInterfaceDecl {
   properties: Array<{ name: string; type: IRType; location?: SourceLocation }>;
   methods: IRMethodSignature[];
   extends?: string[];
-  matchedBy?: string[];  // Types structurally compatible with this one (ownership analysis)
   typeParams?: IRTypeParam[];
 }
 
