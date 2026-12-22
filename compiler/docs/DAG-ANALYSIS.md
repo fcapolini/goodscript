@@ -32,6 +32,8 @@ A test holds until the next `await`. After it the target may have been destroyed
 
 Writing through a `use<T>` is a read of the reference, so it needs the same test: `if (x) { x.field = 1; }`.
 
+In ownership mode a test also holds the target: `if (x) { ... }` and `if (x !== null)` keep a strong reference to it for the block, and so does the rest of a block after `if (!x) return;`. A call in the block that destroys the owner does not make the next read fail; the object is freed when the block ends. The hold ends at an `await`, inside a closure, and when the block assigns to the reference. Other tests, such as `x && x.field`, check the reference at each read instead.
+
 An unannotated class type is `own<T>` on a field or a function result, and a borrow on a parameter or a local. An unannotated local that is given a `share<T>` or `use<T>` value keeps that qualifier.
 
 Ownership does not move between variables. Two transfers are allowed, because one owner remains afterwards:

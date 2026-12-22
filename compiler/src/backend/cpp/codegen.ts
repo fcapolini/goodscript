@@ -533,9 +533,7 @@ export class CppCodegen {
         this.emit(`using ${this.currentNamespace.join('::')}::${this.sanitizeIdentifier(name)};`);
       }
       this.emit('// Execute top-level statements');
-      for (const stmt of module.initStatements) {
-        this.generateStatement(stmt);
-      }
+      this.generateStatements(module.initStatements);
       this.emit('');
       this.emit('return 0;');
       this.indent--;
@@ -858,9 +856,7 @@ export class CppCodegen {
     // Support both old IRBlock format (from tests) and new IRFunctionBody format
     if ('statements' in body) {
       // New AST-level format
-      for (const stmt of body.statements) {
-        this.generateStatement(stmt);
-      }
+      this.generateStatements(body.statements);
     } else {
       // Old SSA-level format (IRBlock)
       for (const inst of body.instructions) {
@@ -1033,9 +1029,7 @@ export class CppCodegen {
         
         this.emit('try {');
         this.indent++;
-        for (const tryStmt of stmt.tryBlock) {
-          this.generateStatement(tryStmt);
-        }
+        this.generateStatements(stmt.tryBlock);
         this.indent--;
         this.emit('}');
         
@@ -1045,9 +1039,7 @@ export class CppCodegen {
           // Always catch gs::Error& for GoodScript exceptions
           this.emit(`catch (const gs::Error& ${catchVar}) {`);
           this.indent++;
-          for (const catchStmt of stmt.catchClause.body) {
-            this.generateStatement(catchStmt);
-          }
+          this.generateStatements(stmt.catchClause.body);
           this.indent--;
           this.emit('}');
         } else if (stmt.finallyBlock && stmt.finallyBlock.length > 0) {
@@ -1067,30 +1059,37 @@ export class CppCodegen {
         break;
       }
       
-      case 'if':
-        this.emit(`if (${this.generateExpression(stmt.condition)}) {`);
-        this.indent++;
-        for (const thenStmt of stmt.thenBranch) {
-          this.generateStatement(thenStmt);
+      case 'if': {
+        // A use<T> that is tested is held for the block: nothing the block calls
+        // can destroy it
+        const test = this.lockableTest(stmt.condition);
+        const lock = test && test.positive && !this.isLocked(test.key) &&
+          !this.assignsTo(stmt.thenBranch, test.key) ? this.newLock(test.key) : null;
+        const locksBefore = this.locks.length;
+        if (lock && test) {
+          this.emit(`if (auto ${lock.name} = ${this.generateExpression(test.target)}.lock()) {`);
+          this.locks.push(lock);
+        } else {
+          this.emit(`if (${this.generateExpression(stmt.condition)}) {`);
         }
+        this.indent++;
+        this.generateStatements(stmt.thenBranch);
+        this.locks.length = locksBefore;
         this.indent--;
         if (stmt.elseBranch) {
           this.emit('} else {');
           this.indent++;
-          for (const elseStmt of stmt.elseBranch) {
-            this.generateStatement(elseStmt);
-          }
+          this.generateStatements(stmt.elseBranch);
           this.indent--;
         }
         this.emit('}');
         break;
+      }
       
       case 'while':
         this.emit(`while (${this.generateExpression(stmt.condition)}) {`);
         this.indent++;
-        for (const bodyStmt of stmt.body) {
-          this.generateStatement(bodyStmt);
-        }
+        this.generateStatements(stmt.body);
         this.indent--;
         this.emit('}');
         break;
@@ -1164,9 +1163,7 @@ export class CppCodegen {
           // Normal for loop without StringBuilder optimization
           this.emit(`for (${initCode}; ${condCode}; ${incrCode}) {`);
           this.indent++;
-          for (const bodyStmt of stmt.body) {
-            this.generateStatement(bodyStmt);
-          }
+          this.generateStatements(stmt.body);
           this.indent--;
           this.emit('}');
         }
@@ -1214,9 +1211,7 @@ export class CppCodegen {
           this.emit(`for (auto ${eachName} : gs::iterate(${iterableCode})) {`);
           this.indent++;
           if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
-          for (const bodyStmt of stmt.body) {
-            this.generateStatement(bodyStmt);
-          }
+          this.generateStatements(stmt.body);
           this.indent--;
           this.emit('}');
         }
@@ -1234,9 +1229,7 @@ export class CppCodegen {
       case 'block':
         this.emit('{');
         this.indent++;
-        for (const blockStmt of stmt.statements) {
-          this.generateStatement(blockStmt);
-        }
+        this.generateStatements(stmt.statements);
         this.indent--;
         this.emit('}');
         break;
@@ -1262,10 +1255,11 @@ export class CppCodegen {
         this.emitCellAliases(captures);
         this.emitCellParams(stmt.params);
         
-        // Generate function body statements
-        for (const bodyStmt of stmt.body.statements) {
-          this.generateStatement(bodyStmt);
-        }
+        // Generate function body statements. The function may outlive a lock
+        const outerLocks = this.locks;
+        this.locks = [];
+        this.generateStatements(stmt.body.statements);
+        this.locks = outerLocks;
         
         this.currentFunctionReturnType = outerReturnType;
         this.indent--;
@@ -1452,7 +1446,118 @@ export class CppCodegen {
   /**
    * Generate C++ code from AST-level expression
    */
+  // ---------------------------------------------------------------------------
+  // Locks on use<T> (ownership mode)
+  // ---------------------------------------------------------------------------
+
+  /** use<T> targets that a test holds, under the name of the strong reference */
+  private locks: Array<{ key: string; name: string; dead: boolean }> = [];
+  private lockCount = 0;
+
+  private newLock(key: string): { key: string; name: string; dead: boolean } {
+    return { key, name: `gs_lock${this.lockCount++}`, dead: false };
+  }
+
+  private isLocked(key: string): boolean {
+    return this.locks.some(l => !l.dead && l.key === key);
+  }
+
+  /** What names a variable or a chain of fields, or null for anything else */
+  private referenceKey(expr: IRExpression): string | null {
+    if (expr.kind === 'identifier') return expr.name;
+    if (expr.kind === 'memberAccess' && !expr.optional) {
+      const object = this.referenceKey(expr.object);
+      return object === null ? null : `${object}.${expr.member}`;
+    }
+    return null;
+  }
+
+  private isUseReference(type: IRType): boolean {
+    if (type.kind === 'union') {
+      const present = type.types.filter(t => !this.isNullType(t));
+      return present.length === 1 && this.isUseReference(present[0]);
+    }
+    return (type.kind === 'class' || type.kind === 'interface') && type.ownership === Ownership.Use;
+  }
+
+  /**
+   * A condition that tests whether a use<T> is still there: `x`, `x !== null`,
+   * `x != undefined`, or one of them negated
+   */
+  private lockableTest(
+    cond: IRExpression
+  ): { target: IRExpression; key: string; positive: boolean } | null {
+    if (this.mode !== 'ownership') return null;
+    if (cond.kind === 'unary' && cond.operator === UnaryOp.Not) {
+      const inner = this.lockableTest(cond.operand);
+      return inner && { ...inner, positive: !inner.positive };
+    }
+    let target: IRExpression = cond;
+    let positive = true;
+    if (cond.kind === 'binary' && (cond.operator === BinaryOp.Eq || cond.operator === BinaryOp.Ne)) {
+      const isNull = (e: IRExpression) => e.kind === 'literal' && e.value === null;
+      if (isNull(cond.right)) target = cond.left;
+      else if (isNull(cond.left)) target = cond.right;
+      else return null;
+      positive = cond.operator === BinaryOp.Ne;
+    }
+    const key = this.referenceKey(target);
+    if (key === null || !this.isUseReference(target.type)) return null;
+    return { target, key, positive };
+  }
+
+  /** Does the code write to the reference, or to something that leads to it? */
+  private assignsTo(code: unknown, key: string): boolean {
+    if (Array.isArray(code)) return code.some(item => this.assignsTo(item, key));
+    if (typeof code !== 'object' || code === null) return false;
+    const node = code as Record<string, unknown>;
+    const isAssignment = node.kind === 'assignment' ||
+      (node.kind === 'binary' && node.operator === BinaryOp.Assign);
+    // A statement names a variable; an expression has a left side
+    const written = node.kind === 'assignment' && typeof node.target === 'string' ? node.target
+      : isAssignment && typeof node.left === 'object' && node.left !== null
+        ? this.referenceKey(node.left as IRExpression) : null;
+    if (written !== null && (written === key || key.startsWith(`${written}.`))) return true;
+    return Object.entries(node).some(([name, value]) => name !== 'type' && this.assignsTo(value, key));
+  }
+
+  private exitsBlock(statements: IRStatement[]): boolean {
+    const last = statements[statements.length - 1];
+    if (last?.kind === 'block') return this.exitsBlock(last.statements);
+    return !!last && ['return', 'throw', 'break', 'continue'].includes(last.kind);
+  }
+
+  /**
+   * A list of statements. After `if (!x) return;` the rest of the list holds
+   * x, a use<T>, for as long as the list does
+   */
+  private generateStatements(statements: IRStatement[]): void {
+    const locksBefore = this.locks.length;
+    statements.forEach((stmt, i) => {
+      const test = stmt.kind === 'if' && !stmt.elseBranch && this.exitsBlock(stmt.thenBranch)
+        ? this.lockableTest(stmt.condition) : null;
+      if (stmt.kind === 'if' && test && !test.positive && !this.isLocked(test.key) &&
+          !this.assignsTo(statements.slice(i + 1), test.key)) {
+        const lock = this.newLock(test.key);
+        this.emit(`auto ${lock.name} = ${this.generateExpression(test.target)}.lock();`);
+        this.emit(`if (!${lock.name}) {`);
+        this.indent++;
+        this.generateStatements(stmt.thenBranch);
+        this.indent--;
+        this.emit('}');
+        this.locks.push(lock);
+      } else {
+        this.generateStatement(stmt);
+      }
+    });
+    this.locks.length = locksBefore;
+  }
+
   private generateExpression(expr: IRExpression): string {
+    if (this.locks.length > 0 && (expr.kind === 'identifier' || expr.kind === 'memberAccess')) {
+      const lock = this.locks.find(l => !l.dead && l.key === this.referenceKey(expr));
+      if (lock) return lock.name;
+    }
     switch (expr.kind) {
       case 'literal':
         if (expr.value === null) {
@@ -1617,6 +1722,8 @@ export class CppCodegen {
       
       case 'await': {
         const expression = this.generateExpression(expr.expression);
+        // A test holds until the next await: after it the target is tested again
+        this.locks.forEach(lock => { lock.dead = true; });
         return `co_await ${expression}`;
       }
       
@@ -2310,6 +2417,19 @@ export class CppCodegen {
   }
 
   private generateLambda(
+    lambda: Extract<IRExpr, { kind: 'lambda' }> | Extract<IRExpression, { kind: 'lambda' }>
+  ): string {
+    // The closure may outlive the block that holds a lock
+    const outerLocks = this.locks;
+    this.locks = [];
+    try {
+      return this.generateLambdaCode(lambda);
+    } finally {
+      this.locks = outerLocks;
+    }
+  }
+
+  private generateLambdaCode(
     lambda: Extract<IRExpr, { kind: 'lambda' }> | Extract<IRExpression, { kind: 'lambda' }>
   ): string {
     const params = lambda.params.map(p => this.generateParam(p)).join(', ');
