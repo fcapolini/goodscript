@@ -603,15 +603,14 @@ pnpm dev
 - [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred
 - [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
 - [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
-- [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays
-- [ ] Regular expression matches have no `index`, `groups` or `input`; an unmatched group reads as `""`, and `toUpperCase`/`toLowerCase` map one letter to one letter
+- [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has no `index`, `groups` or `input`; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`
 - [x] `switch` on numbers, strings and enums, with fallthrough, and borrow locks that follow an early exit inside a case
 - [x] Static accessors, lists of declarations (`const a = 1, b = 2`), function expressions, methods in object literals, labeled blocks, statements in a namespace, `for await` over an array, `f?.()`, spreading a `Set`, a string or a generator, and `&`, `|`, `^` and `~` on a `bigint`
-- [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md))
 - [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, and interface-typed object literals
 - [x] Generics: functions, classes, interfaces and methods, classes with a base (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
+- [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md))
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [ ] Module system integration beyond the current per-file namespaces and imports
 - [ ] VS Code extension (not started)
