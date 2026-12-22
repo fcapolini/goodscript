@@ -24,6 +24,7 @@
 import ts from 'typescript';
 import type { OwnershipDiagnostic } from './ownership.js';
 import { isModuleVariable, usesThis } from '../frontend/closures.js';
+import { UseGuards } from './use-guards.js';
 
 /** 'fresh' is a value nothing else holds yet */
 type Kind = 'own' | 'share' | 'use' | 'borrow' | 'fresh';
@@ -116,9 +117,9 @@ class RuleChecker {
     const target = node.expression;
     const shape = this.shapeOfValue(target, new Set());
     if (!shape || !('ref' in shape) || shape.ref !== 'use') return;
-    if (isGuarded(node, target)) return;
+    if (UseGuards.isGuardedTs(node, target)) return;
 
-    const name = withoutWrappers(target).getText();
+    const name = UseGuards.tsKey(target);
     const sourceFile = node.getSourceFile();
     const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
     this.diagnostics.push({
@@ -505,153 +506,6 @@ class RuleChecker {
     const name = type.getSymbol()?.name;
     return !!name && this.classes.has(name);
   }
-}
-
-// -----------------------------------------------------------------------------
-// Conditions that say a use<T> still has its target
-// -----------------------------------------------------------------------------
-
-function withoutWrappers(node: ts.Expression): ts.Expression {
-  while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
-  return node;
-}
-
-/** `x`, `x !== null`, `!x`, ... : does the condition, when true, mean `x` is there? */
-function presentWhenTrue(cond: ts.Expression, name: string): boolean {
-  cond = withoutWrappers(cond);
-  if (cond.getText() === name) return true;
-  if (ts.isPrefixUnaryExpression(cond) && cond.operator === ts.SyntaxKind.ExclamationToken) {
-    return presentWhenFalse(cond.operand, name);
-  }
-  if (ts.isBinaryExpression(cond)) {
-    const op = cond.operatorToken.kind;
-    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
-      return presentWhenTrue(cond.left, name) || presentWhenTrue(cond.right, name);
-    }
-    if (op === ts.SyntaxKind.ExclamationEqualsToken ||
-        op === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
-      return comparesWithNothing(cond, name);
-    }
-  }
-  return false;
-}
-
-/** Does the condition, when false, mean `x` is there? */
-function presentWhenFalse(cond: ts.Expression, name: string): boolean {
-  cond = withoutWrappers(cond);
-  if (ts.isPrefixUnaryExpression(cond) && cond.operator === ts.SyntaxKind.ExclamationToken) {
-    return presentWhenTrue(cond.operand, name);
-  }
-  if (ts.isBinaryExpression(cond)) {
-    const op = cond.operatorToken.kind;
-    if (op === ts.SyntaxKind.BarBarToken) {
-      return presentWhenFalse(cond.left, name) || presentWhenFalse(cond.right, name);
-    }
-    if (op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsEqualsToken) {
-      return comparesWithNothing(cond, name);
-    }
-  }
-  return false;
-}
-
-function comparesWithNothing(cond: ts.BinaryExpression, name: string): boolean {
-  const isNothing = (e: ts.Expression) => e.kind === ts.SyntaxKind.NullKeyword ||
-    (ts.isIdentifier(e) && e.text === 'undefined');
-  const left = withoutWrappers(cond.left);
-  const right = withoutWrappers(cond.right);
-  return (left.getText() === name && isNothing(right)) ||
-    (right.getText() === name && isNothing(left));
-}
-
-/** Does the statement always leave the block it is in? */
-function exits(statement: ts.Statement): boolean {
-  if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement) ||
-      ts.isContinueStatement(statement) || ts.isBreakStatement(statement)) return true;
-  if (ts.isBlock(statement)) {
-    const last = statement.statements[statement.statements.length - 1];
-    return !!last && exits(last);
-  }
-  return false;
-}
-
-/** Is there an `await` between `from` and the access? The target may be gone by then */
-function awaitBetween(from: number, node: ts.Node): boolean {
-  const fn = ts.findAncestor(node, ts.isFunctionLike);
-  let found = false;
-  const visit = (child: ts.Node) => {
-    if (found || child.getStart() >= node.getStart()) return;
-    if (ts.isAwaitExpression(child) && child.getStart() >= from) found = true;
-    else if (child !== fn && ts.isFunctionLike(child)) return;
-    else ts.forEachChild(child, visit);
-  };
-  if (fn) ts.forEachChild(fn, visit);
-  if (found) return true;
-
-  // In a loop, an await later in the body has run before the next round: a test
-  // made before the loop does not hold inside it
-  for (let at: ts.Node | undefined = node.parent; at && at !== fn; at = at.parent) {
-    if ((ts.isForStatement(at) || ts.isForOfStatement(at) || ts.isForInStatement(at) ||
-         ts.isWhileStatement(at) || ts.isDoStatement(at)) && from < at.getStart() &&
-        containsAwait(at)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function containsAwait(root: ts.Node): boolean {
-  let found = false;
-  const visit = (child: ts.Node) => {
-    if (found) return;
-    if (ts.isAwaitExpression(child)) found = true;
-    else if (!ts.isFunctionLike(child)) ts.forEachChild(child, visit);
-  };
-  ts.forEachChild(root, visit);
-  return found;
-}
-
-/**
- * Is `node` only reached when `target` has been tested, with no `await` since?
- * A test holds until the next await; after it the target needs testing again.
- */
-function isGuarded(node: ts.Node, target: ts.Expression): boolean {
-  const name = withoutWrappers(target).getText();
-  const within = (outer: ts.Node | undefined) =>
-    !!outer && node.getStart() >= outer.getStart() && node.getEnd() <= outer.getEnd();
-  // The test counts from the end of its condition
-  const fresh = (condition: ts.Node) => !awaitBetween(condition.getEnd(), node);
-
-  for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
-    if (ts.isFunctionLike(at)) return false;
-    if (ts.isIfStatement(at)) {
-      if (within(at.thenStatement) && presentWhenTrue(at.expression, name) &&
-          fresh(at.expression)) return true;
-      if (within(at.elseStatement) && presentWhenFalse(at.expression, name) &&
-          fresh(at.expression)) return true;
-    } else if (ts.isConditionalExpression(at)) {
-      if (within(at.whenTrue) && presentWhenTrue(at.condition, name) &&
-          fresh(at.condition)) return true;
-      if (within(at.whenFalse) && presentWhenFalse(at.condition, name) &&
-          fresh(at.condition)) return true;
-    } else if (ts.isBinaryExpression(at) && within(at.right)) {
-      const op = at.operatorToken.kind;
-      if (op === ts.SyntaxKind.AmpersandAmpersandToken && presentWhenTrue(at.left, name) &&
-          fresh(at.left)) return true;
-      if (op === ts.SyntaxKind.BarBarToken && presentWhenFalse(at.left, name) &&
-          fresh(at.left)) return true;
-    } else if (ts.isBlock(at) || ts.isSourceFile(at) || ts.isCaseClause(at) || ts.isDefaultClause(at)) {
-      // `if (!x) return;` before the access
-      for (const statement of at.statements) {
-        if (statement.getStart() >= node.getStart()) break;
-        if (ts.isIfStatement(statement) && !statement.elseStatement &&
-            exits(statement.thenStatement) && presentWhenFalse(statement.expression, name) &&
-            fresh(statement.expression)) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
 }
 
 /** `x.list` is held by `x`; a collection of its own is the holder itself */

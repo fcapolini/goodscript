@@ -4,6 +4,7 @@
  * IR → C++ code generation
  */
 
+import { UseGuards } from '../../analysis/use-guards.js';
 import { Hierarchy, constructorOf } from './hierarchy.js';
 import * as path from 'path';
 import type {
@@ -1462,14 +1463,8 @@ export class CppCodegen {
     return this.locks.some(l => !l.dead && l.key === key);
   }
 
-  /** What names a variable or a chain of fields, or null for anything else */
   private referenceKey(expr: IRExpression): string | null {
-    if (expr.kind === 'identifier') return expr.name;
-    if (expr.kind === 'memberAccess' && !expr.optional) {
-      const object = this.referenceKey(expr.object);
-      return object === null ? null : `${object}.${expr.member}`;
-    }
-    return null;
+    return UseGuards.irKey(expr);
   }
 
   private isUseReference(type: IRType): boolean {
@@ -1488,43 +1483,18 @@ export class CppCodegen {
     cond: IRExpression
   ): { target: IRExpression; key: string; positive: boolean } | null {
     if (this.mode !== 'ownership') return null;
-    if (cond.kind === 'unary' && cond.operator === UnaryOp.Not) {
-      const inner = this.lockableTest(cond.operand);
-      return inner && { ...inner, positive: !inner.positive };
-    }
-    let target: IRExpression = cond;
-    let positive = true;
-    if (cond.kind === 'binary' && (cond.operator === BinaryOp.Eq || cond.operator === BinaryOp.Ne)) {
-      const isNull = (e: IRExpression) => e.kind === 'literal' && e.value === null;
-      if (isNull(cond.right)) target = cond.left;
-      else if (isNull(cond.left)) target = cond.right;
-      else return null;
-      positive = cond.operator === BinaryOp.Ne;
-    }
-    const key = this.referenceKey(target);
-    if (key === null || !this.isUseReference(target.type)) return null;
-    return { target, key, positive };
+    const test = UseGuards.simpleTest(UseGuards.fromIr(cond));
+    const target = test?.node as IRExpression | undefined;
+    if (!test || !target || !this.isUseReference(target.type)) return null;
+    return { target, key: test.key, positive: test.positive };
   }
 
-  /** Does the code write to the reference, or to something that leads to it? */
   private assignsTo(code: unknown, key: string): boolean {
-    if (Array.isArray(code)) return code.some(item => this.assignsTo(item, key));
-    if (typeof code !== 'object' || code === null) return false;
-    const node = code as Record<string, unknown>;
-    const isAssignment = node.kind === 'assignment' ||
-      (node.kind === 'binary' && node.operator === BinaryOp.Assign);
-    // A statement names a variable; an expression has a left side
-    const written = node.kind === 'assignment' && typeof node.target === 'string' ? node.target
-      : isAssignment && typeof node.left === 'object' && node.left !== null
-        ? this.referenceKey(node.left as IRExpression) : null;
-    if (written !== null && (written === key || key.startsWith(`${written}.`))) return true;
-    return Object.entries(node).some(([name, value]) => name !== 'type' && this.assignsTo(value, key));
+    return UseGuards.irAssigns(code, key);
   }
 
   private exitsBlock(statements: IRStatement[]): boolean {
-    const last = statements[statements.length - 1];
-    if (last?.kind === 'block') return this.exitsBlock(last.statements);
-    return !!last && ['return', 'throw', 'break', 'continue'].includes(last.kind);
+    return UseGuards.irExits(statements);
   }
 
   /**

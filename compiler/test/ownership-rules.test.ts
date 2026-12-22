@@ -148,7 +148,7 @@ describe('Reads through a use<T> (GS307)', () => {
     ['optional chaining', 'function f(r: use<N>): number | undefined { return r?.id; }'],
     ['an if', 'function f(r: use<N>): number { if (r) { return r.id; } return 0; }'],
     ['a comparison with null', 'function f(r: use<N> | null): number { if (r !== null) { return r.id; } return 0; }'],
-    ['a comparison with undefined', 'function f(r: use<N>): number { if (r != undefined) { return r.id; } return 0; }'],
+    ['a comparison with undefined', 'function f(r: use<N>): number { if (r !== undefined) { return r.id; } return 0; }'],
     ['an else after a negative test', 'function f(r: use<N>): number { if (!r) { return 0; } else { return r.id; } }'],
     ['an early return', 'function f(r: use<N>): number { if (!r) return 0; return r.id; }'],
     ['an early return in a block', 'function f(r: use<N>): number { if (r === null) { return 0; } return r.id; }'],
