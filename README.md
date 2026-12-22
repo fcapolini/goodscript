@@ -1,8 +1,449 @@
-# GoodScript v0.14.1
+# GoodScript: Clean TypeScript with Go-Like Deployment
+
+Get everything you love about Go (single binaries, cross-compilation, fast performance) while writing TypeScript. **No new syntax to learn** - just avoid JavaScript's "bad parts" and compile to native.
+
+> This repository is the **rewrite** of the GoodScript compiler. The first part of this document is about the language and why it exists; [The Rewrite](#the-rewrite) describes this implementation: its architecture, status and roadmap.
+
+---
+
+## 1. What is GoodScript?
+
+**Considering Go?** GoodScript gives you the same benefits - single binaries, cross-compilation, great performance - but you **keep writing TypeScript**.
+
+### Why Learn Go?
+
+TypeScript developers typically consider Go for:
+- ✅ Single binary deployment
+- ✅ Cross-platform native compilation  
+- ✅ Fast startup and performance
+- ✅ Better than Node.js for CLIs and servers
+
+**But then you have to:**
+- ❌ Learn new syntax (structs, interfaces, defer, goroutines)
+- ❌ Learn new standard library (different from Node.js)
+- ❌ Learn new tooling (go mod, go test, go fmt)
+- ❌ Adapt to different patterns (no classes, composition over inheritance)
+
+### GoodScript Alternative
+
+**Get Go's benefits, keep TypeScript:**
+
+✅ **Single binary deployment** - Just like `go build`  
+✅ **Cross-compilation** - Just like Go's `GOOS=linux GOARCH=amd64`  
+✅ **Small binaries** - 2-10MB (comparable to Go)  
+✅ **Fast startup & performance** - Compiled, not JIT  
+✅ **TypeScript syntax** - Classes, interfaces, async/await you already know  
+✅ **Familiar patterns** - Object-oriented + functional, your choice
+✅ **Reuse JS knowledge** - Mostly Web APIs with a few Node.js additions
+
+**An honest caveat:** native binaries don't run on Node.js, so you still have to learn new APIs (compared to Node.js) for things like the filesystem, HTTP and crypto. But they are written in a familiar language and follow familiar patterns (Web-style APIs, `async`/`await`, classes), so the learning curve is far gentler than moving to a new language.
+
+### Two Compilation Modes
+
+1. **GC Mode** (recommended - like Go's GC)
+   - Write TypeScript, no annotations needed
+   - Automatic garbage collection
+   - Perfect for CLIs, APIs, data processing
+
+2. **Ownership Mode** (advanced - like Rust, but simpler)
+   - Optional: Add ownership types for zero-GC
+   - Fully deterministic memory handling (no random GC latencies)
+   - For embedded/real-time systems
+
+> GoodScript's name is inspired by Douglas Crockford's "JavaScript: The Good Parts" - write better code by avoiding the dangerous features.
+
+### 1.1. "The Good Parts" - All You Need for GC Mode
+
+To use GoodScript in **GC mode**, you just need to avoid JavaScript's problematic features. These restrictions make your code more maintainable and enable native compilation:
+
+**Prohibited features** (rejected by the validator, error codes in parentheses):
+* No `var` keyword (only `const` and `let`) (GS105)
+* No loose equality operators (`==`, `!=`) — only strict equality (`===`, `!==`) (GS106, GS107)
+* No truthy/falsy conversions — conditions must be booleans (GS110)
+* No `any` type — all types must be explicit (GS109)
+* No dynamic features: `eval`, `with`, `delete`, `arguments`, `new Function()` (GS101, GS102, GS103, GS111)
+* No `for-in` loops (use `for-of` or explicit iteration) (GS104)
+* No prototype manipulation (GS126)
+* No `void` operator (GS115)
+* No comma operator (GS112)
+* No `this` in standalone functions (only in class methods) (GS108)
+* No `switch` fallthrough — end each non-empty case with `break`, `return` or `throw` (GS113)
+* No `new Number(...)`, `new String(...)`, `new Boolean(...)` (GS116)
+* Import paths must be string literals — no dynamic `import(expr)` (GS127)
+
+**Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
+* Labeled statements, generators (`function*`, `yield`), `do … while`, `enum`, `namespace`, `static` properties
+* The operators `**`, bitwise (`&`, `|`, `~`, …), `??=`, `instanceof`, `in`, and BigInt literals, regular expressions, tagged templates
+
+**Important differences from JavaScript:**
+
+* **Arrays are not sparse** — GoodScript arrays use contiguous memory (`std::vector<T>` in C++). Writing to `arr[1000]` allocates memory for all elements 0-1000, not just index 1000. Avoid large index gaps to prevent excessive memory usage, or use Map instead.
+
+  ```ts
+  // ⚠️ Inefficient in GoodScript - allocates 1,000,001 elements
+  const arr: number[] = [];
+  arr[1000000] = 42;  // Resizes to 1,000,001 elements
+  
+  // ✅ Better - use Map for sparse data
+  const map = new Map<number, number>();
+  map.set(1000000, 42);  // Only stores one key-value pair
+  ```
+
+**Temporary implementation restrictions (will be added in future releases):**
+
+* **No getters/setters** — Property accessors (`get`/`set`) are not yet compiled. Use explicit getter/setter methods instead.
+* **No destructuring** — Array and object destructuring (`const [a, b] = arr`, `const {x, y} = obj`) not yet supported.
+* **No spread operator** — Spread syntax (`...arr`, `...obj`) not yet implemented.
+* **No rest parameters** — Rest parameters (`function f(...args)`) produce invalid C++ for now.
+
+Template literals with embedded expressions and optional chaining (`a?.b`, `a?.f()`, `a?.f()?.g()`) are supported.
+
+**Why these restrictions?**
+* Enable complete static type inference
+* Guarantee predictable runtime behavior
+* Allow safe transpilation to C++ with deterministic semantics
+* Eliminate entire classes of bugs common in JavaScript
+
+These restrictions make GoodScript code more maintainable and ensure that TypeScript development behavior matches native compilation behavior exactly.
+
+**That's it!** Follow these rules and you can compile TypeScript to native code with automatic GC. No ownership annotations needed.
+
+### 1.2. Optional: Ownership Mode for Zero-GC Performance
+
+> **Advanced Feature:** Most applications don't need this. Use GC mode unless you need deterministic memory management for systems programming.
+
+For **maximum performance** and **zero runtime overhead**, GoodScript supports ownership annotations:
+
+* `own<T>` — exclusive ownership (→ `gs::shared_ptr<T>`; the compiler, not the C++ type, guarantees a single owner)
+* `share<T>` — reference-counted shared ownership (→ `gs::shared_ptr<T>`)
+* `use<T>` — non-owning references (→ `gs::weak_ptr<T>`, which fails with a clear error if read after its target is gone)
+
+The compiler enforces DAG (Directed Acyclic Graph) rules to prevent memory cycles, eliminating GC entirely. Complex data structures use the Arena/Pool pattern.
+
+A `use<T>` does not keep its target alive, so the compiler requires you to read it conditionally: with `x?.field`, or inside an `if (x) { ... }` that tests it, which holds the target for the block.
+
+**When to use ownership mode:**
+- Embedded systems / IoT devices
+- Real-time applications (no GC pauses)
+- High-performance libraries
+- Memory-constrained environments
+
+See [compiler/docs/DAG-ANALYSIS.md](compiler/docs/DAG-ANALYSIS.md) for the ownership rules.
+
+---
+
+## 2. Two Ways to Run
+
+### 2.1. The `-gs.ts` Suffix
+
+The `-gs.ts` file extension is **optional** and serves as a **hint for editors**: files with it are meant to be validated as GoodScript. Both `-gs.ts` and plain `.ts` files can compile to native; the extension does not control compilation behavior.
+
+### 2.2. TypeScript Runtime Mode
+
+* `-gs.ts` files are valid TypeScript.
+* Run directly in Node.js, Deno, or Bun.
+* Use standard TS tooling: type checking, linters, editors.
+* Rapid development and testing without transpiling to native code.
+
+Example:
+
+```ts
+async function example(sharedNode: share<Node>) {
+    let weakNode: use<Node> = sharedNode;
+    console.log(weakNode?.value); // Safe access in TS
+}
+```
+
+### 2.3. Native Mode
+
+GoodScript compiles to **C++20** and builds a native binary with the Zig toolchain. There are two memory strategies:
+
+* **GC mode** (`--gsMemory gc`, the default) compiles code without ownership annotations and uses automatic garbage collection.
+* **Ownership mode** (`--gsMemory ownership`) uses the ownership types above, mapped to smart pointers, with deterministic destruction and DAG-enforced ownership.
+
+```bash
+# GC mode (no ownership annotations required)
+gsc --gsTarget cpp --gsMemory gc -o myapp src/main-gs.ts
+
+# Ownership mode (requires ownership annotations where they are not inferred)
+gsc --gsTarget cpp --gsMemory ownership -o myapp src/main-gs.ts
+```
+
+Async/await maps to C++20 coroutines, and the runtime library gives TypeScript-compatible `String`, `Array`, `Map`, `Set`, `RegExp`, `JSON` and `console`.
+
+---
+
+## 3. Go vs GoodScript: Side-by-Side
+
+### Why TypeScript Devs Consider Go
+
+You're productive in TypeScript but you see Go's advantages:
+- Single binaries for easy deployment
+- Fast compilation and execution  
+- Great for CLIs, microservices, system tools
+- Growing ecosystem and community
+
+**The catch:** You need to learn Go.
+
+### Learning Curve Comparison
+
+**Go (new language + new ecosystem):**
+```go
+// Go - Everything is new
+package main
+
+import (
+    "fmt"
+    "os"
+    "path/filepath"
+)
+
+type FileCounter struct {
+    count int
+}
+
+func (fc *FileCounter) countFiles(dir string) error {
+    return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+        if err != nil {
+            return err
+        }
+        if !info.IsDir() {
+            fc.count++
+        }
+        return nil
+    })
+}
+
+func main() {
+    fc := &FileCounter{}
+    fc.countFiles(".")
+    fmt.Printf("Files: %d\n", fc.count)
+}
+```
+
+**GoodScript (TypeScript you know):**
+```typescript
+// GoodScript - TypeScript you already know
+import * as fs from 'fs';
+import * as path from 'path';
+
+class FileCounter {
+    count: number = 0;
+    
+    countFiles(dir: string): void {
+        const items = fs.readdirSync(dir);
+        for (const item of items) {
+            const fullPath = path.join(dir, item);
+            if (fs.statSync(fullPath).isFile()) {
+                this.count++;
+            } else {
+                this.countFiles(fullPath);
+            }
+        }
+    }
+}
+
+const fc = new FileCounter();
+fc.countFiles('.');
+console.log(`Files: ${fc.count}`);
+```
+
+
+### Build & Deploy Comparison
+
+**Both give you the same deployment story:**
+
+```bash
+# Go
+GOOS=linux GOARCH=amd64 go build -o myapp
+
+# GoodScript
+gsc --gsTarget cpp --gsTriple x86_64-linux-gnu -o myapp src/main-gs.ts
+
+# Both produce single binaries you can deploy anywhere
+scp myapp user@server:/usr/local/bin/
+```
+
+### What's Different?
+
+| Feature | Go | GoodScript |
+|---------|----|-----------|
+| **Single binaries** | ✅ Yes | ✅ Yes |
+| **Cross-compilation** | ✅ Yes | ✅ Yes |
+| **Fast compilation** | ✅ Yes | ✅ Yes |
+| **Fast execution** | ✅ Yes | ✅ Yes (native code, not JIT) |
+| **Memory management** | ✅ GC | ✅ GC (or optional ownership) |
+| **Syntax** | ❌ Learn Go | ✅ TypeScript you know |
+| **Standard library** | ❌ Learn new APIs | ❌ Learn new APIs (but familiar patterns) |
+| **Ecosystem maturity** | ✅ Mature | 🚧 Growing |
+| **Async model** | Goroutines | async/await (familiar) |
+| **OOP support** | Composition only | ✅ Classes + composition |
+
+**Bottom line:** Same deployment benefits, but you keep your TypeScript skills.
+
+---
+
+## 4. Tooling
+
+### The compiler (`gsc`) and the Zig toolchain
+
+GoodScript uses the **Zig C++ compiler** for native compilation, providing:
+
+* **Zero-config cross-compilation** - Compile for any platform from any platform
+* **No complex toolchain setup** - Just Zig (a self-contained binary)
+* **Multiple targets** - Linux, Windows, macOS, WebAssembly, and more
+
+**Prerequisites:**
+```bash
+# Zig compiler (required - the only external dependency)
+# macOS
+brew install zig
+
+# Linux
+# Download from https://ziglang.org/download/
+# Or use your package manager (apt, dnf, pacman, etc.)
+
+# Windows
+# Download from https://ziglang.org/download/
+# Or use: winget install -e --id zig.zig
+```
+
+> **Note:** All other dependencies (cppcoro, the MPS garbage collector, PCRE2, BearSSL, cpp-httplib) are bundled with GoodScript and compile automatically. You only need to install Zig.
+
+**CLI Examples:**
+
+```bash
+# Compile to JavaScript (the default target)
+gsc src/main-gs.ts
+
+# Generate C++ source only
+gsc --gsTarget cpp --gsCodegen src/main-gs.ts
+
+# Compile to a native binary
+gsc --gsTarget cpp -o myapp src/main-gs.ts
+
+# Compile and run
+gsc run --gsTarget cpp src/main-gs.ts
+
+# Cross-compile to WebAssembly
+gsc --gsTarget cpp --gsTriple wasm32-wasi -o app.wasm src/main-gs.ts
+```
+
+### Editor support
+
+A VS Code extension that validates GoodScript constraints as you type exists for the original implementation; it has not been ported to this rewrite yet (see the [roadmap](#roadmap)).
+
+---
+
+## 5. Why Choose GoodScript Over Go?
+
+### Keep Your TypeScript Skills
+1. **No new syntax to learn** - Classes, interfaces, generics you know
+2. **No new async model** - async/await, not goroutines and channels  
+3. **No paradigm shift** - OOP works, not just composition
+4. **TypeScript tooling** - ESLint, Prettier, your existing setup
+5. **Easier onboarding** - Your team already knows TypeScript
+6. **Code reuse** - Share types and logic with frontend/Node.js code
+
+### Same Deployment Benefits as Go
+1. **Single binaries** - Just like `go build`
+2. **Cross-compilation** - Just like Go's GOOS/GOARCH
+3. **Small executables** - 2-10MB (comparable to Go)
+4. **Fast startup** - Compiled, not JIT
+5. **Great performance** - Native code, competitive with Go
+
+### When to Choose Go Instead
+- ✅ You need Go's mature ecosystem (databases, AWS SDKs, etc.)
+- ✅ You want goroutines' concurrency model
+- ✅ You're building in an existing Go codebase
+- ✅ You have time to learn a new language
+
+### When to Choose GoodScript
+- ✅ You're a TypeScript developer (most web/Node.js devs)
+- ✅ You want deployment benefits without learning Go
+- ✅ You want to share code/types with frontend
+- ✅ Your team knows TS but not Go
+- ✅ You prefer classes and familiar OOP patterns
+
+---
+
+## 6. Example: GoodScript in Action
+
+### GC Mode (No Annotations Needed)
+
+```ts
+// cli-tool-gs.ts - A simple file counter
+import * as fs from 'fs';
+import * as path from 'path';
+
+function countFiles(dir: string): number {
+    let count = 0;
+    const items = fs.readdirSync(dir);
+    
+    for (const item of items) {
+        const fullPath = path.join(dir, item);
+        const stat = fs.statSync(fullPath);
+        
+        if (stat.isDirectory()) {
+            count += countFiles(fullPath);
+        } else {
+            count++;
+        }
+    }
+    
+    return count;
+}
+
+const directory = process.argv[2] ?? '.';
+console.log(`Total files: ${countFiles(directory)}`);
+```
+
+```bash
+# Develop and run it directly
+gsc run cli-tool-gs.ts /path/to/project
+
+# Compile to a standalone native binary
+gsc --gsTarget cpp -o dist/filecount cli-tool-gs.ts
+
+# Distribute single file - runs anywhere, no Node.js needed!
+./dist/filecount /path/to/project
+
+# Cross-compile for Linux from your Mac
+gsc --gsTarget cpp --gsTriple x86_64-linux-gnu -o dist/filecount-linux cli-tool-gs.ts
+```
+
+### Ownership Mode (Advanced)
+
+```ts
+// tree-gs.ts - zero-GC tree structure
+class Tree {
+    nodes: own<TreeNode>[];  // Tree owns all nodes
+}
+
+class TreeNode {
+    value: number;
+    children: use<TreeNode>[];  // Non-owning references
+}
+```
+
+The `own`, `share` and `use` types come from the `goodscript` package (`npm install goodscript`).
+
+* GC mode: Runs in Node.js, compiles to fast native code
+* Ownership mode: Compiles to zero-GC C++20 with smart pointers
+
+---
+
+## 7. Conclusion
+
+GoodScript allows developers to **write memory-safe systems code using familiar TypeScript syntax**, with a smooth transition from fast TS development to robust native deployment. The compiler's validation keeps your code inside "the good parts", while the **dual-mode workflow** enables both rapid iteration in a TypeScript runtime and high-performance native applications.
+
+---
+
+## The Rewrite
 
 Clean TypeScript, compiled to native code.
 
-## 🎉 Status: Core Pipeline Complete (1171 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1171 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -33,7 +474,7 @@ npm install @goodscript/http        # HTTP/HTTPS client with TLS support
 
 See the original [GoodScript repository](https://github.com/fcapolini/goodscript0) for the v0.11 implementation.
 
-## Why the Rewrite?
+### Why the Rewrite?
 
 The v0.11 compiler (built in 3 weeks) proved the concept but had architectural limitations:
 
@@ -42,7 +483,7 @@ The v0.11 compiler (built in 3 weeks) proved the concept but had architectural l
 3. **GC mode was a hack** - String replacements on generated C++ code
 4. **Hard to extend** - Adding features required touching many files
 
-## v0.12 Architecture
+### v0.12 Architecture
 
 ```
 TypeScript → [Frontend] → IR → [Optimizer] → [Backend] → Native/JS
@@ -56,7 +497,7 @@ TypeScript → [Frontend] → IR → [Optimizer] → [Backend] → Native/JS
 - ✅ Multiple backends (C++, TypeScript, future: WASM, LLVM)
 - ✅ IR-level optimizations (constant folding, DCE, etc.)
 
-## Project Structure
+### Project Structure
 
 ```
 goodscript/
@@ -70,7 +511,7 @@ goodscript/
 └── examples/     # Example programs demonstrating GoodScript features
 ```
 
-## Development
+### Development
 
 ```bash
 # Install dependencies
@@ -86,7 +527,7 @@ pnpm test
 pnpm dev
 ```
 
-## Roadmap
+### Roadmap
 
 **Phase 1-2: Frontend & Analysis** ✅ (149 tests)
 - [x] Project structure and IR design
