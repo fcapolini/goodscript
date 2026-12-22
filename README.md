@@ -2,7 +2,7 @@
 
 Clean TypeScript, compiled to native code.
 
-## 🎉 Status: Core Pipeline Complete (1149 Compiler Tests Passing)
+## 🎉 Status: Core Pipeline Complete (1171 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -19,7 +19,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1149 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1171 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -124,13 +124,13 @@ pnpm dev
 - [x] Closures (capture by reference, escaping closures, self-recursion, cycle detection GS303)
 - [x] Function hoisting optimization
 - [x] Checked borrows (GS307): a tested `use<T>` is held for the `if` branch or the rest of the block after an early exit, so a call that destroys its owner cannot make a later read fail; the hold ends at an `await`, in a closure, or where the reference is assigned
-- [x] `?.` on numbers, strings, booleans and method calls (`x?.f`, `x?.m()`), and `??`
+- [x] `?.` on numbers, strings, booleans, method calls and chains of calls (`x?.f`, `x?.m()`, `a?.f()?.g()`), and `??`
 - [x] Standard library: `@goodscript/core`, `@goodscript/json`, `@goodscript/io` (sync and async), `@goodscript/http` (HTTP/HTTPS with BearSSL)
 - [x] Published to npm (`publish.sh` releases every package)
 
 **Phase 8: Language Coverage & Tooling** 🚧
 - [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
-- [ ] Optional chaining gaps: a chain whose object is itself a call (`a?.f()?.g()`) and `??=` do not compile yet
+- [ ] `??=` does not compile yet
 - [ ] Borrow locks do not yet cover early exits inside `switch` cases or the StringBuilder-optimised `for` loop; reads there fail at runtime if the target is gone
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [ ] Module system integration beyond the current per-file namespaces and imports

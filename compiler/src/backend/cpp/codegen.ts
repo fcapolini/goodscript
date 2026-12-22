@@ -1446,6 +1446,41 @@ export class CppCodegen {
     return UseGuards.irKey(expr);
   }
 
+  /**
+   * `object?.rest`: `rest` is skipped, and gives an empty result, when the
+   * object is empty. A variable or a chain of fields is simply tested twice;
+   * anything else, such as a call, is evaluated once into a temporary.
+   */
+  private optionalExpression(
+    object: IRExpression,
+    rebuild: (object: IRExpression) => IRExpression,
+    type: IRType
+  ): string {
+    const pure = this.referenceKey(object) !== null;
+    const name = `gs_o${this.lockCount++}`;
+    const subject: IRExpression = pure ? object : { kind: 'identifier', name, type: object.type };
+    const tested = pure ? this.generateExpression(object) : name;
+    const access = this.generateExpression(rebuild(subject));
+    const held = this.generateCppType(type);
+    const wrap = (body: string) => pure ? body
+      : `[&]() { auto ${name} = ${this.generateExpression(object)}; ${body} }()`;
+
+    if (this.isVoidResult(type)) {
+      return pure
+        ? `(${tested} != nullptr ? (void)(${access}) : (void)0)`
+        : wrap(`if (${name} != nullptr) { ${access}; }`);
+    }
+    let result: string;
+    if (type.kind === 'union' && this.isUnionWithNull(type)) {
+      result = `(${tested} != nullptr ? ${held}(${access}) : ${held}())`;
+    } else if (type.kind === 'primitive') {
+      result = `(${tested} != nullptr ? ${access} : ${held}())`;
+    } else {
+      result = `(${tested} != nullptr ? ${access} : nullptr)`;
+    }
+    return pure ? result : wrap(`return ${result};`);
+  }
+
   /** A call that gives nothing back, or nothing but a possible absence */
   private isVoidResult(type: IRType): boolean {
     if (type.kind === 'union') return type.types.every(t => this.isVoidResult(t) || this.isNullType(t));
@@ -1735,20 +1770,10 @@ export class CppCodegen {
       
       case 'call': {
         // obj?.method(args): the whole call is skipped when obj is empty
-        if (expr.callee.kind === 'memberAccess' && expr.callee.optional &&
-            this.referenceKey(expr.callee.object) !== null) {
-          const object = this.generateExpression(expr.callee.object);
-          const call = this.generateExpression(
-            { ...expr, callee: { ...expr.callee, optional: false } });
-          const held = this.generateCppType(expr.type);
-          if (this.isVoidResult(expr.type)) return `(${object} != nullptr ? (void)(${call}) : (void)0)`;
-          if (expr.type.kind === 'union' && this.isUnionWithNull(expr.type)) {
-            return `(${object} != nullptr ? ${held}(${call}) : ${held}())`;
-          }
-          if (expr.type.kind === 'primitive') {
-            return `(${object} != nullptr ? ${call} : ${held}())`;
-          }
-          return `(${object} != nullptr ? ${call} : nullptr)`;
+        if (expr.callee.kind === 'memberAccess' && expr.callee.optional) {
+          const callee = expr.callee;
+          return this.optionalExpression(callee.object,
+            object => ({ ...expr, callee: { ...callee, optional: false, object } }), expr.type);
         }
 
         // Special handling for console methods
@@ -1884,6 +1909,11 @@ export class CppCodegen {
       }
       
       case 'memberAccess': {
+        // The object of ?. is a call or another ?.: it is evaluated once
+        if (expr.optional && this.referenceKey(expr.object) === null) {
+          return this.optionalExpression(expr.object,
+            object => ({ ...expr, object, optional: false }), expr.type);
+        }
         const isThis = expr.object.kind === 'identifier' && expr.object.name === 'this';
         const obj = isThis ? 'this' : this.generateExpression(expr.object);
         // Only sanitize actual C++ keywords (like delete), not stdlib names (like set)

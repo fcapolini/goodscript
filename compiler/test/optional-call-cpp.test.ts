@@ -40,6 +40,50 @@ f(a);
 f(null);`, ['bump', '1', '-1']],
 ];
 
+/** A chain: the object of one ?. is the result of another call */
+const chainClasses = `class N {
+  id: number = 1;
+  next: share<N> | null = null;
+  name: string = "n";
+  bump(): void { console.log("bump"); }
+  get(): number { return this.id; }
+  self(): N { return this; }
+  maybe(): N | null { return this.next; }
+  make(): N | null { console.log("made"); return this.next; }
+}
+`;
+const inChain = (body: string) => `${chainClasses}
+function g(a: N | null, b: N | null): void { ${body} }
+const x: share<N> = new N();
+const y: share<N> = new N();
+x.next = y;
+g(x, null);`;
+
+const chains: Array<[string, string, string[]]> = [
+  ['call a method on the result of an optional call', inChain('console.log(a?.self()?.get());'), ['1']],
+  ['give undefined when the first object is empty', inChain('console.log(b?.self()?.get());'), ['undefined']],
+  ['give undefined when a link in the middle is empty', inChain('console.log(a?.maybe()?.maybe()?.get());'), ['undefined']],
+  ['read a field of the result of an optional call', inChain('console.log(a?.self()?.id);'), ['1']],
+  ['read a string field of the result', inChain('console.log(a?.self()?.name);'), ['n']],
+  ['give undefined for a field when the first object is empty', inChain('console.log(b?.self()?.id);'), ['undefined']],
+  ['skip a call at the end of a chain', inChain('a?.self()?.bump(); b?.self()?.bump(); console.log("done");'), ['bump', 'done']],
+  ['give an empty object at the end of a chain', inChain('const r = a?.maybe()?.maybe(); console.log(r === null ? "null" : "obj");'), ['null']],
+  ['replace an empty chain with ??', inChain('console.log(a?.maybe()?.maybe()?.get() ?? 42);'), ['42']],
+  ['evaluate the object of ?. once', inChain('console.log(a?.make()?.get());'), ['made', '1']],
+  ['not evaluate the rest when the object is empty', inChain('console.log(b?.make()?.get());'), ['undefined']],
+];
+
+describe.skipIf(!hasCompiler())('Optional chains of calls', () => {
+  const cpp = new CppHarness();
+  afterAll(() => cpp.dispose());
+
+  describe.each(['gc', 'ownership'] as const)('%s mode', (mode: Mode) => {
+    it.each(chains)('should %s', (_, source, expected) => {
+      expect(cpp.run(source, mode)).toEqual(expected);
+    }, 60000);
+  });
+});
+
 describe.skipIf(!hasCompiler())('Optional method calls', () => {
   const cpp = new CppHarness();
   afterAll(() => cpp.dispose());
