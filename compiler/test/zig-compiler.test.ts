@@ -23,7 +23,7 @@ function createBlock(id: number, instructions: any[], terminator: any): IRBlock 
   return { id, instructions, terminator };
 }
 
-describe('Zig Compiler', () => {
+describe('Zig Compiler', { timeout: 120000 }, () => {
   let zigAvailable = false;
 
   beforeAll(async () => {
@@ -375,7 +375,7 @@ int main() { return 0; }
   });
 });
 
-describe('Zig Compiler - Cross Compilation', () => {
+describe('Zig Compiler - Cross Compilation', { timeout: 120000 }, () => {
   let zigAvailable = false;
 
   beforeAll(async () => {

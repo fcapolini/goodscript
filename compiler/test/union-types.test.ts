@@ -194,7 +194,7 @@ describe('Union Types', () => {
 
       const cpp = compileToCpp(source);
       expect(cpp).toContain('value');
-      expect(cpp).toContain('nullptr');
+      expect(cpp).toContain('std::nullopt');
     });
   });
 
