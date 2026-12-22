@@ -441,6 +441,7 @@ export enum BinaryOp {
   Ge = '>=',
   And = '&&',
   Or = '||',
+  Coalesce = '??',
   Assign = '=',
 }
 

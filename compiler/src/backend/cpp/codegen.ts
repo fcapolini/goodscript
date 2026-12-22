@@ -1489,6 +1489,21 @@ export class CppCodegen {
           return `${array}.set(static_cast<int>(${index}), ${this.generateExpression(expr.right)})`;
         }
 
+        // a ?? b: the value of a, or b when a is empty
+        if (expr.operator === BinaryOp.Coalesce) {
+          const left = this.generateExpression(expr.left);
+          const right = this.generateExpression(expr.right);
+          if (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type)) {
+            // A std::optional. b is only evaluated when it is needed
+            const simple = expr.right.kind === 'literal' || expr.right.kind === 'identifier';
+            return simple
+              ? `(${left}).value_or(${right})`
+              : `[&]() { auto gs_l = ${left}; return gs_l.has_value() ? *gs_l : ${right}; }()`;
+          }
+          // A pointer, counted or weak reference
+          return `[&]() -> std::decay_t<decltype(${left})> { auto gs_l = ${left}; if (gs_l) return gs_l; return ${right}; }()`;
+        }
+
         // Assigning null empties what is stored as a std::optional
         if (expr.operator === BinaryOp.Assign && expr.right.kind === 'literal' &&
             expr.right.value === null &&

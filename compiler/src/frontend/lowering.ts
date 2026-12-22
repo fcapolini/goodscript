@@ -1698,6 +1698,7 @@ export class IRLowering {
       case ts.SyntaxKind.GreaterThanEqualsToken: return BinaryOp.Ge;
       case ts.SyntaxKind.AmpersandAmpersandToken: return BinaryOp.And;
       case ts.SyntaxKind.BarBarToken: return BinaryOp.Or;
+      case ts.SyntaxKind.QuestionQuestionToken: return BinaryOp.Coalesce;
       case ts.SyntaxKind.EqualsToken: return BinaryOp.Assign; // Assignment operator
       default:
         return this.unsupported(
