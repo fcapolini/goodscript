@@ -388,6 +388,8 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
   const compilerOptions: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ES2022,
+    // Find the 'goodscript' package, which supplies the ownership types
+    moduleResolution: ts.ModuleResolutionKind.Node10,
     outDir: options.outDir || 'dist',
     sourceMap: options.sourceMap,
     noEmit: options.noEmit,

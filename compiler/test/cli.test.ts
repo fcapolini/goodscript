@@ -748,3 +748,32 @@ describe('version text', () => {
     expect(HELP_TEXT).toContain(`GoodScript Compiler v${pkg.version}`);
   });
 });
+
+describe('importing the ownership types from the goodscript package', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gsc-import-'));
+    nodeFs.mkdirSync(nodePath.join(dir, 'node_modules'));
+    nodeFs.symlinkSync(nodePath.resolve(__dirname, '..'), nodePath.join(dir, 'node_modules', 'goodscript'));
+  });
+  afterEach(() => nodeFs.rmSync(dir, { recursive: true, force: true }));
+
+  it('should resolve the package when emitting JavaScript', async () => {
+    const file = nodePath.join(dir, 'main-gs.ts');
+    nodeFs.writeFileSync(file, [
+      "import type { own, integer } from 'goodscript';",
+      'class Item { n: number = 1; }',
+      'const items: own<Item>[] = [new Item()];',
+      'const k: integer = 2;',
+      'console.log(items.length + k);',
+      '',
+    ].join('\n'));
+    const out = nodePath.join(dir, 'out');
+    const { options } = parseArguments(['--outDir', out, file]);
+    const result = await compileCommand(applyDefaults(options));
+
+    expect(result.errors).toEqual([]);
+    expect(result.success).toBe(true);
+    expect(nodeFs.existsSync(nodePath.join(out, 'main-gs.js'))).toBe(true);
+  });
+});
