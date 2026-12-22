@@ -1210,8 +1210,12 @@ export class IRLowering {
     if (ts.isPropertyAccessExpression(node)) {
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
-      const type = this.asDeclared(node.name, this.inferType(node));
       const optional = !!node.questionDotToken;  // true for optional chaining (obj?.field)
+      let type = this.asDeclared(node.name, this.inferType(node));
+      // A number, string or boolean read through ?. is empty when the object is
+      if (optional && this.strictNulls && this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
+        type = optionalOf(presentType(type));
+      }
       const access = expr.fieldAccess(object, property, type, optional);
       return this.isField(node) ? { ...access, field: true } as IRExpr : access;
     }
@@ -1937,7 +1941,13 @@ export class IRLowering {
       }
       
       // Use type checker for complex expressions
-      return this.inferType(decl.initializer);
+      const inferred = this.inferType(decl.initializer);
+      // A number, string or boolean read through ?. may be absent
+      if (this.strictNulls && ts.isOptionalChain(decl.initializer) &&
+          this.mayBeAbsent(this.typeChecker.getTypeAtLocation(decl.initializer))) {
+        return optionalOf(presentType(inferred));
+      }
+      return inferred;
     }
 
     return types.void();

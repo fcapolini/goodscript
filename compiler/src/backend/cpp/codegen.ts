@@ -1838,6 +1838,15 @@ export class CppCodegen {
           // Generate ternary expression: (obj != nullptr ? obj->field : defaultValue)
           // For pointers, use -> operator; for nullable types, need std::optional
           // Simplified: assume non-pointer types for now
+          // A number, string or boolean has no null of its own: absent is an empty std::optional
+          const held = this.generateCppType(expr.type);
+          if (expr.type.kind === 'union' && this.isUnionWithNull(expr.type)) {
+            return `(${obj} != nullptr ? ${held}(${obj}->${accessExpr}) : ${held}())`;
+          }
+          // TypeScript has established that the object is there
+          if (expr.type.kind === 'primitive') {
+            return `(${obj} != nullptr ? ${obj}->${accessExpr} : ${held}())`;
+          }
           return `(${obj} != nullptr ? ${obj}->${accessExpr} : nullptr)`;
         }
         
