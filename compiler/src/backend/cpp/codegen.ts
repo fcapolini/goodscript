@@ -1467,6 +1467,12 @@ export class CppCodegen {
     return UseGuards.irKey(expr);
   }
 
+  /** A call that gives nothing back, or nothing but a possible absence */
+  private isVoidResult(type: IRType): boolean {
+    if (type.kind === 'union') return type.types.every(t => this.isVoidResult(t) || this.isNullType(t));
+    return type.kind === 'primitive' && type.type === PrimitiveType.Void;
+  }
+
   private isUseReference(type: IRType): boolean {
     if (type.kind === 'union') {
       const present = type.types.filter(t => !this.isNullType(t));
@@ -1698,6 +1704,23 @@ export class CppCodegen {
       }
       
       case 'call': {
+        // obj?.method(args): the whole call is skipped when obj is empty
+        if (expr.callee.kind === 'memberAccess' && expr.callee.optional &&
+            this.referenceKey(expr.callee.object) !== null) {
+          const object = this.generateExpression(expr.callee.object);
+          const call = this.generateExpression(
+            { ...expr, callee: { ...expr.callee, optional: false } });
+          const held = this.generateCppType(expr.type);
+          if (this.isVoidResult(expr.type)) return `(${object} != nullptr ? (void)(${call}) : (void)0)`;
+          if (expr.type.kind === 'union' && this.isUnionWithNull(expr.type)) {
+            return `(${object} != nullptr ? ${held}(${call}) : ${held}())`;
+          }
+          if (expr.type.kind === 'primitive') {
+            return `(${object} != nullptr ? ${call} : ${held}())`;
+          }
+          return `(${object} != nullptr ? ${call} : nullptr)`;
+        }
+
         // Special handling for console methods
         if (expr.callee.kind === 'memberAccess' && 
             expr.callee.object.kind === 'identifier' && 
