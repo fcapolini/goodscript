@@ -525,8 +525,8 @@ TypeScript → [Frontend] → IR → [Optimizer] → [Backend] → Native/JS
 
 ```
 goodscript/
-├── compiler/     # Main compiler (TS → IR → C++/TS) + TypeScript type definitions
-├── runtime/      # C++ runtime library (GC and ownership modes)
+├── compiler/     # Main compiler (TS → IR → C++/TS), TypeScript type definitions,
+│                 # and the C++ runtime (runtime/cpp: gc/, ownership/, shared/)
 ├── stdlib/       # Standard library packages (published to npm as @goodscript/*)
 │   ├── core/     # Core utilities (89 tests) - @goodscript/core
 │   ├── json/     # JSON support (30 tests) - @goodscript/json
@@ -583,9 +583,10 @@ pnpm dev
 
 **Phase 7: Runtime & Standard Library** ✅
 - [x] CLI tool (`gsc`: compile, build native binaries, `gsc run`)
-- [x] Runtime library (GC and ownership runtimes, builtins, `Math`, `Date`, exceptions)
+- [x] Runtime library (`compiler/runtime/cpp`): one shared implementation of strings, arrays, maps, sets, JSON, regular expressions and the builtins, with each memory mode supplying only its storage
 - [x] Async/await (C++20 coroutines via cppcoro); object lifetimes across `await` are tested under AddressSanitizer
-- [x] Shared arrays, maps and sets (reference semantics in both memory modes)
+- [x] Shared arrays, maps and sets (reference semantics in both memory modes; `new Array(n)` has `n` elements as in JavaScript)
+- [x] UTF-16 strings as in JavaScript, with JavaScript number formatting
 - [x] Closures (capture by reference, escaping closures, self-recursion, cycle detection GS303)
 - [x] Function hoisting optimization
 - [x] Checked borrows (GS307): a tested `use<T>` is held for the `if` branch or the rest of the block after an early exit, so a call that destroys its owner cannot make a later read fail; the hold ends at an `await`, in a closure, or where the reference is assigned
@@ -599,7 +600,8 @@ pnpm dev
 - [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred
 - [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
 - [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
-- [x] Regular expressions on the vendored PCRE2, and `T[] | null` for arrays
+- [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays
+- [ ] Regular expression matches have no `index`, `groups` or `input`; an unmatched group reads as `""`, and `toUpperCase`/`toLowerCase` map one letter to one letter
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [ ] Still rejected with "not supported yet": `namespace`, BigInt literals, `yield*`, async generators, `for await`
 - [ ] Borrow locks do not yet cover early exits inside `switch` cases or the StringBuilder-optimised `for` loop; reads there fail at runtime if the target is gone
