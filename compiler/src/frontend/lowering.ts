@@ -1310,9 +1310,12 @@ export class IRLowering {
       
       // new Set([]) needs to know what the empty literal holds
       const expected = type.kind === 'set' ? types.array(type.element) : undefined;
-      const args = Array.from(node.arguments ?? []).map(arg =>
-        this.lowerExpr(arg, sourceFile, ts.isArrayLiteralExpression(arg) ? expected : undefined)
-      );
+      const nodeArgs = Array.from(node.arguments ?? []);
+      const args = this.hasRestParameter(node)
+        ? this.lowerCallArguments(node, sourceFile)
+        : nodeArgs.map(arg =>
+            this.lowerExpr(arg, sourceFile, ts.isArrayLiteralExpression(arg) ? expected : undefined)
+          );
       
       return expr.new(className, args, type);
     }
@@ -1615,6 +1618,54 @@ export class IRLowering {
     }
   }
 
+  /**
+   * The arguments of a call. A function declared in the program with a rest
+   * parameter takes the arguments from that position on as one array. Library
+   * functions keep their arguments, as their runtime takes them one by one.
+   */
+  private lowerCallArguments(
+    node: ts.CallExpression | ts.NewExpression,
+    sourceFile: ts.SourceFile
+  ): IRExpr[] {
+    const nodeArgs = Array.from(node.arguments ?? []);
+    const signature = this.typeChecker.getResolvedSignature(node);
+    const lowerArg = (arg: ts.Expression, i: number): IRExpr => {
+      // For arrow functions, pass contextual type from signature parameter
+      if (ts.isArrowFunction(arg) && signature && signature.parameters[i]) {
+        const paramType = this.typeChecker.getTypeOfSymbolAtLocation(
+          signature.parameters[i],
+          node.expression
+        );
+        return this.lowerArrowFunction(arg, sourceFile, paramType);
+      }
+      return this.lowerExpr(arg, sourceFile);
+    };
+
+    const declaration = signature?.getDeclaration();
+    const params = declaration?.parameters;
+    const rest = params && params.length > 0 ? params[params.length - 1] : undefined;
+    if (!rest || !rest.dotDotDotToken || declaration!.getSourceFile().isDeclarationFile) {
+      return nodeArgs.map(lowerArg);
+    }
+
+    const fixed = params!.length - 1;
+    const restType = this.typeChecker.getTypeAtLocation(rest);
+    const arrayType = this.convertTsTypeToIRType(restType);
+    const packed = nodeArgs.slice(fixed).map(arg => this.lowerExpr(
+      arg, sourceFile, arrayType.kind === 'array' ? arrayType.element : undefined
+    ));
+    return [
+      ...nodeArgs.slice(0, fixed).map(lowerArg),
+      { kind: 'array', elements: packed, type: arrayType } as IRExpr,
+    ];
+  }
+
+  private hasRestParameter(node: ts.NewExpression): boolean {
+    const declaration = this.typeChecker.getResolvedSignature(node)?.getDeclaration();
+    const last = declaration?.parameters[declaration.parameters.length - 1];
+    return !!last?.dotDotDotToken && !declaration!.getSourceFile().isDeclarationFile;
+  }
+
   private lowerCallExpr(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr {
     if (node.questionDotToken) {
       this.unsupported(node, sourceFile, '?.() is not supported yet: test for the function first');
@@ -1626,18 +1677,7 @@ export class IRLowering {
       const optional = !!node.expression.questionDotToken;  // preserve optional chaining
       
       // Get signature to extract contextual types for callback arguments
-      const signature = this.typeChecker.getResolvedSignature(node);
-      const args = node.arguments.map((arg, i) => {
-        // For arrow functions, pass contextual type from signature parameter
-        if (ts.isArrowFunction(arg) && signature && signature.parameters[i]) {
-          const paramType = this.typeChecker.getTypeOfSymbolAtLocation(
-            signature.parameters[i], 
-            node.expression
-          );
-          return this.lowerArrowFunction(arg, sourceFile, paramType);
-        }
-        return this.lowerExpr(arg, sourceFile);
-      });
+      const args = this.lowerCallArguments(node, sourceFile);
       
       let type = this.inferType(node);
       let name = method;
@@ -1665,18 +1705,7 @@ export class IRLowering {
     const callee = this.lowerExpr(node.expression, sourceFile);
     
     // Get signature to extract contextual types for callback arguments
-    const signature = this.typeChecker.getResolvedSignature(node);
-    const args = node.arguments.map((arg, i) => {
-      // For arrow functions, pass contextual type from signature parameter
-      if (ts.isArrowFunction(arg) && signature && signature.parameters[i]) {
-        const paramType = this.typeChecker.getTypeOfSymbolAtLocation(
-          signature.parameters[i], 
-          node.expression
-        );
-        return this.lowerArrowFunction(arg, sourceFile, paramType);
-      }
-      return this.lowerExpr(arg, sourceFile);
-    });
+    const args = this.lowerCallArguments(node, sourceFile);
     
     const type = this.inferType(node);
 

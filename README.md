@@ -94,7 +94,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * **No getters/setters** — Property accessors (`get`/`set`) are not yet compiled. Use explicit getter/setter methods instead.
 * **No destructuring** — Array and object destructuring (`const [a, b] = arr`, `const {x, y} = obj`) not yet supported.
 * **No spread operator** — Spread syntax (`...arr`, `...obj`) not yet implemented.
-* **No rest parameters** — Rest parameters (`function f(...args)`) produce invalid C++ for now.
+Rest parameters in your own functions, methods and constructors (`function f(...args: number[])`) are supported, and the arguments arrive as one array. Library functions that take several arguments (`Math.max(a, b, c)`, `arr.push(a, b)`) are not yet supported.
 
 Template literals with embedded expressions and optional chaining (`a?.b`, `a?.f()`, `a?.f()?.g()`) are supported.
 
@@ -590,7 +590,8 @@ pnpm dev
 
 **Phase 8: Language Coverage & Tooling** 🚧
 - [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
-- [ ] Language features the validator accepts but the compiler rejects with "not supported yet": destructuring, spread, getters/setters, labeled statements, generators, `do … while`, `enum`, `namespace`, `static` properties, the `**`, bitwise, `instanceof` and `in` operators, `??=`, BigInt literals, regular expressions and tagged templates; rest parameters produce invalid C++
+- [ ] Language features the validator accepts but the compiler rejects with "not supported yet": destructuring, spread, getters/setters, labeled statements, generators, `do … while`, `enum`, `namespace`, `static` properties, the `**`, bitwise, `instanceof` and `in` operators, `??=`, BigInt literals, regular expressions and tagged templates
+- [ ] Library functions with several arguments (`Math.max(a, b, c)`, `arr.push(a, b)`) produce invalid C++
 - [ ] Borrow locks do not yet cover early exits inside `switch` cases or the StringBuilder-optimised `for` loop; reads there fail at runtime if the target is gone
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [ ] Module system integration beyond the current per-file namespaces and imports
