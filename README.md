@@ -606,9 +606,9 @@ pnpm dev
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`
 - [x] `switch` on numbers, strings and enums, with fallthrough, and borrow locks that follow an early exit inside a case
-- [ ] Still rejected with "not supported yet": `yield*` inside an expression, `for await` over arrays, `&`, `|` and `^` on a `bigint`, static accessors
-- [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, interface-typed object literals, and generic classes
-- [x] Generic interfaces, generic methods, generic classes with a base class (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
+- [ ] Still rejected with "not supported yet": `yield*` inside an expression, `for await` over arrays, `&`, `|` and `^` on a `bigint`, static accessors, a namespace that holds statements, and two namespaces that declare the same name
+- [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, and interface-typed object literals
+- [x] Generics: functions, classes, interfaces and methods, classes with a base (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [ ] Module system integration beyond the current per-file namespaces and imports
 - [ ] VS Code extension (not started)
