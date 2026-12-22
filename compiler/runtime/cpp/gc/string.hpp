@@ -185,6 +185,16 @@ public:
         return *this;
     }
 
+    // str.concat(a, b, ...) is str + a + b + ...
+    String concat(const String& other) const {
+        return *this + other;
+    }
+
+    template <typename... Rest>
+    String concat(const String& first, const String& second, const Rest&... rest) const {
+        return concat(first).concat(second, rest...);
+    }
+
     // String concatenation
     String operator+(const String& other) const {
         String result;

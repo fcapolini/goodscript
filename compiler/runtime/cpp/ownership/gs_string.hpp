@@ -160,6 +160,11 @@ public:
   String concat(const String& other) const {
     return String(impl_ + other.impl_);
   }
+
+  template <typename... Rest>
+  String concat(const String& first, const String& second, const Rest&... rest) const {
+    return concat(first).concat(second, rest...);
+  }
   
   /**
    * Efficiently concatenate string with a number

@@ -274,6 +274,22 @@ public:
     }
 
     // Concatenate arrays (returns new array)
+    // splice(start, deleteCount, a, b, ...) takes out elements and puts the items in their place
+    template <typename... Items>
+    Array<T> splice(int start, int deleteCount, const Items&... items) const {
+        const int len = static_cast<int>(storage_->length);
+        const int from = start < 0 ? std::max(0, len + start) : std::min(start, len);
+        const int count = std::max(0, std::min(deleteCount, len - from));
+        Array<T> removed;
+        Array<T> tail;
+        for (int i = from; i < from + count; i++) removed.push(storage_->data[i]);
+        for (int i = from + count; i < len; i++) tail.push(storage_->data[i]);
+        storage_->length = static_cast<size_t>(from);
+        (push(static_cast<T>(items)), ...);
+        for (int i = 0; i < static_cast<int>(tail.storage_->length); i++) push(tail.storage_->data[i]);
+        return removed;
+    }
+
     // concat(a, b, ...) joins them all, in order
     template <typename... Rest>
     Array<T> concat(const Array<T>& first, const Array<T>& second, const Rest&... rest) const {

@@ -2119,7 +2119,8 @@ export class CppCodegen {
         
         // For user-defined classes in GC mode, use new to allocate on heap
         if (this.mode === 'gc') {
-          return `new ${className}(${args})`;
+          // Parenthesized, so that `new A().n` reads as (new A())->n
+          return `(new ${className}(${args}))`;
         } else {
           return `gs::make_shared<${className}>(${args})`;
         }

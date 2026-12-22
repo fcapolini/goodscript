@@ -240,6 +240,18 @@ public:
     return deleted;
   }
   
+  // splice(start, deleteCount, a, b, ...) also puts the items in the gap
+  template <typename... Items>
+  Array<T> splice(int start, int deleteCount, const Items&... items) const {
+    static_assert(sizeof...(Items) > 0);
+    Array<T> deleted = splice(start, deleteCount);
+    int len = static_cast<int>(impl_->size());
+    int at = start < 0 ? std::max(0, len + start) : std::min(start, len);
+    const std::vector<T> added{static_cast<T>(items)...};
+    impl_->insert(impl_->begin() + at, added.begin(), added.end());
+    return deleted;
+  }
+
   /**
    * Creates a new array with the results of calling a function for every element
    * Equivalent to TypeScript: arr.map(callback)

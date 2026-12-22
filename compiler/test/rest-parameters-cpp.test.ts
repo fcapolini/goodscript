@@ -134,5 +134,28 @@ console.log(a.concat(b, c).join(','));
 console.log(String.fromCharCode(72, 105));
 `, mode)).toEqual(['1,2,3', 'Hi']);
     });
+
+    it('should join several strings and splice items in', () => {
+      expect(cpp.run(`
+const s: string = 'a';
+console.log(s.concat('b', 'c'));
+console.log(s.concat('z'));
+const xs: number[] = [1, 2, 3, 4];
+const gone = xs.splice(1, 2, 7, 8, 9);
+console.log(gone.join(','));
+console.log(xs.join(','));
+const ys: number[] = [1, 2, 3];
+ys.splice(1, 1);
+console.log(ys.join(','));
+`, mode)).toEqual(['abc', 'az', '2,3', '1,7,8,9,4', '1,3']);
+    });
+
+    it('should read a member straight off a new expression', () => {
+      expect(cpp.run(`
+class A { n: number = 5; get2(): number { return this.n + 2; } }
+console.log(new A().n);
+console.log(new A().get2());
+`, mode)).toEqual(['5', '7']);
+    });
   });
 });
