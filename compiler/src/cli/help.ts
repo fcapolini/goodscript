@@ -2,8 +2,21 @@
  * CLI Help Text
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+
+/** The package's own version: package.json sits two levels above src/cli and dist/cli */
+export function readVersion(): string {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(dir, '../../package.json'), 'utf-8'));
+  return pkg.version;
+}
+
+export const VERSION = readVersion();
+
 export const HELP_TEXT = `
-GoodScript Compiler v0.14.1
+GoodScript Compiler v${VERSION}
 
 USAGE:
   gsc [options] [files...]
@@ -123,4 +136,4 @@ MORE INFO:
   Report issues: https://github.com/goodscript/goodscript/issues
 `;
 
-export const VERSION_TEXT = `GoodScript Compiler v0.14.1`;
+export const VERSION_TEXT = `GoodScript Compiler v${VERSION}`;

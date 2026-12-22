@@ -738,3 +738,13 @@ describe('--noEmit', () => {
     expect(nodeFs.existsSync('dist')).toBe(false);
   });
 });
+
+describe('version text', () => {
+  it("should come from the package's own version", async () => {
+    const { VERSION_TEXT, HELP_TEXT } = await import('../src/cli/help.js');
+    const pkg = JSON.parse(nodeFs.readFileSync(nodePath.join(__dirname, '../package.json'), 'utf-8'));
+
+    expect(VERSION_TEXT).toBe(`GoodScript Compiler v${pkg.version}`);
+    expect(HELP_TEXT).toContain(`GoodScript Compiler v${pkg.version}`);
+  });
+});
