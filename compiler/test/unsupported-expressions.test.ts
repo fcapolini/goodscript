@@ -16,7 +16,7 @@ describe('Expressions the compiler cannot translate', () => {
     ['a function expression', 'const f = function () { return 1; };', 'function'],
     ['a spread property of a call', 'function f() { return { x: 1 }; } const b = { ...f() };', '...f()'],
     ['a method in an object literal', 'const o = { f() { return 1; } };', 'f()'],
-    ['yield*', 'function* g(): Generator<number> { yield* h(); } function* h(): Generator<number> { yield 1; }', 'yield*'],
+    ['yield* inside an expression', 'function* g(): Generator<number> { const r = yield* h(); } function* h(): Generator<number> { yield 1; }', 'yield* h()'],
     ['incrementing an array element', 'const a: number[] = [1]; const b = a[0]++;', 'a[0]++'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

@@ -85,9 +85,19 @@ export class Hierarchy {
 
   /** The parameters of the nearest constructor above a class */
   inheritedConstructorParams(cls: IRClassDecl): IRParam[] {
+    // A generic base is given types: its T is what the class says it is
+    let given = new Map<string, IRType>();
+    let derived = cls;
     for (let base = this.baseClass(cls); base; base = this.baseClass(base)) {
+      const next = new Map<string, IRType>();
+      (base.typeParams ?? []).forEach((p, i) => {
+        const arg = derived.extendsArgs?.[i] ?? p.default;
+        if (arg) next.set(p.name, substitute(arg, given));
+      });
+      given = next;
       const ctor = constructorOf(base);
-      if (ctor) return ctor.params;
+      if (ctor) return ctor.params.map(p => ({ ...p, type: substitute(p.type, given) }));
+      derived = base;
     }
     return [];
   }
@@ -155,4 +165,24 @@ export class Hierarchy {
 /** IR built by hand may omit the property, leaving Object's own constructor */
 export function constructorOf(cls: IRClassDecl): IRClassDecl['constructor'] | undefined {
   return Object.prototype.hasOwnProperty.call(cls, 'constructor') ? cls.constructor : undefined;
+}
+
+/** A type with each type parameter in the map replaced by the type it stands for */
+export function substitute(type: IRType, given: Map<string, IRType>): IRType {
+  if (given.size === 0) return type;
+  const again = (t: IRType) => substitute(t, given);
+  switch (type.kind) {
+    case 'typeParam': return given.get(type.name) ?? type;
+    case 'array': case 'set': return { ...type, element: again(type.element) };
+    case 'map': return { ...type, key: again(type.key), value: again(type.value) };
+    case 'nullable': return { ...type, inner: again(type.inner) };
+    case 'promise': return { ...type, resultType: again(type.resultType) };
+    case 'generator': return { ...type, element: again(type.element) };
+    case 'tuple': return { ...type, elements: type.elements.map(again) };
+    case 'union': return { ...type, types: type.types.map(again) };
+    case 'function': return { ...type, params: type.params.map(again), returnType: again(type.returnType) };
+    case 'class': case 'interface':
+      return type.typeArgs ? { ...type, typeArgs: type.typeArgs.map(again) } : type;
+    default: return type;
+  }
 }

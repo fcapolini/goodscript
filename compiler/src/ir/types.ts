@@ -34,8 +34,9 @@ export type IRType =
   | { kind: 'typeAlias'; name: string; aliasedType: IRType }
   | { kind: 'nullable'; inner: IRType }
   | { kind: 'tuple'; elements: IRType[] }
+  | { kind: 'bigint' }  // an integer of any size
   | { kind: 'regexp' }  // a regular expression, a handle like in JavaScript
-  | { kind: 'generator'; element: IRType }  // what a function* gives: a sequence made as it is read
+  | { kind: 'generator'; element: IRType; async?: boolean }  // what a function* gives: a sequence made as it is read
   | { kind: 'typeParam'; name: string; constraint?: IRType };  // T inside a generic function
 
 export enum PrimitiveType {
@@ -133,7 +134,9 @@ export interface IRClassDecl {
   methods: IRMethod[];
   constructor?: IRConstructor;
   extends?: string;
+  extendsArgs?: IRType[];  // the types given to a generic base: `extends Base<T>`
   implements?: string[];
+  implementsArgs?: IRType[][];  // as extendsArgs, one list for each of implements
   typeParams?: IRTypeParam[];
   source?: SourceLocation;
 }
@@ -144,6 +147,7 @@ export interface IRInterfaceDecl {
   properties: Array<{ name: string; type: IRType; location?: SourceLocation }>;
   methods: IRMethodSignature[];
   extends?: string[];
+  extendsArgs?: IRType[][];  // one list of types for each of extends
   isNominal?: boolean;  // Part of a hierarchy some class implements: used by reference
   typeParams?: IRTypeParam[];
 }
@@ -174,6 +178,7 @@ export interface IRMethod {
   body: IRFunctionBody;  // AST-level statements (before SSA conversion)
   async?: boolean;  // true for async methods
   isStatic: boolean;
+  typeParams?: IRTypeParam[];  // a generic method
 }
 
 export interface IRMethodSignature {
@@ -205,6 +210,7 @@ export interface IRCapture {
 export interface IRTypeParam {
   name: string;
   constraint?: IRType;
+  default?: IRType;  // `B = number`: what a use may leave out
 }
 
 // ============================================================================
@@ -347,6 +353,7 @@ export interface IRMemberAccess {
   object: IRExpr;
   member: string;
   optional?: boolean;  // true for optional chaining (obj?.field)
+  typeArgs?: IRType[];  // the types a generic method is called with
   type: IRType;
   source?: SourceLocation;
 }
@@ -485,7 +492,7 @@ export type IRExpression =
   | { kind: 'binary'; operator: BinaryOp; left: IRExpression; right: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'unary'; operator: UnaryOp; operand: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'call'; callee: IRExpression; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'memberAccess'; field?: boolean; object: IRExpression; member: string; optional?: boolean; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'memberAccess'; field?: boolean; object: IRExpression; member: string; optional?: boolean; typeArgs?: IRType[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'indexAccess'; object: IRExpression; index: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'assignment'; left: IRExpression; right: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'arrayLiteral'; elements: IRExpression[]; type: IRType; location?: { line: number; column: number } }
@@ -508,7 +515,7 @@ export type IRStatement =
   | { kind: 'while'; condition: IRExpression; body: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'switch'; expression: IRExpression; cases: Array<{ values: IRExpression[] | 'default'; body: IRStatement[] }>; location?: { line: number; column: number } }
   | { kind: 'for'; init: IRStatement | null; condition?: IRExpression; increment?: IRExpression; body: IRStatement[]; location?: { line: number; column: number } }
-  | { kind: 'for-of'; variable: string; variableType: IRType; iterable: IRExpression; body: IRStatement[]; cell?: boolean; location?: { line: number; column: number } }
+  | { kind: 'for-of'; variable: string; variableType: IRType; iterable: IRExpression; body: IRStatement[]; cell?: boolean; await?: boolean; location?: { line: number; column: number } }
   | { kind: 'break'; label?: string; location?: { line: number; column: number } }
   | { kind: 'continue'; label?: string; location?: { line: number; column: number } }
   | { kind: 'label'; name: string }  // where a labeled break or continue goes to

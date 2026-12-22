@@ -72,14 +72,15 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * Import paths must be string literals — no dynamic `import(expr)` (GS127)
 
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
-* `namespace` and BigInt literals
-* `yield*`, async generators, `for await`, static accessors, and generic classes with a base class or default type parameters
+* static accessors, `yield*` inside an expression (as a statement, `yield* items;`, it works), and `for await` over anything but an async generator
+* `&`, `|` and `^` on a `bigint`
+* a `namespace` that holds statements, or two namespaces that declare the same name (a namespace is only a name for a group of declarations: its members are declared once, in the module)
 
 **Strings are UTF-16**, as in JavaScript: `'é'.length` is 1, `'😀'.length` is 2, and every index and position (`indexOf`, `slice`, `charCodeAt`, regular expression matches) counts 16-bit code units. Text is converted to UTF-8 only at the edges: the console, files, HTTP and JSON text. Case conversion covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic, one letter for one letter (`'ß'.toUpperCase()` stays `ß`, where JavaScript gives `SS`). Numbers are written as JavaScript writes them (`0.1 + 0.2` prints `0.30000000000000004`).
 
 **Regular expressions** compile to the vendored PCRE2 (linked only into programs that use them): literals, `new RegExp`, `test`, `exec`, `lastIndex`, the flags `g i m s u y`, named groups, lookbehind, and `match`, `matchAll`, `replace`, `replaceAll` (with a string or a function), `search` and `split`. Positions are UTF-16 code units, as in JavaScript; a group that did not take part in a match reads as `""` instead of `undefined`; the `index`, `groups` and `input` of a match are not available yet.
 
-Structural interfaces (no `extends`, no type arguments) are compiled as plain structs, so assigning one copies it, unlike JavaScript, which shares the reference. Use a class when you need shared identity.
+Structural interfaces (no `extends`) are compiled as plain structs, so assigning one copies it, unlike JavaScript, which shares the reference. Use a class when you need shared identity.
 
 **Important differences from JavaScript:**
 
@@ -467,7 +468,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1335 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1396 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -484,7 +485,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1335 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1396 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -603,10 +604,11 @@ pnpm dev
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays
 - [ ] Regular expression matches have no `index`, `groups` or `input`; an unmatched group reads as `""`, and `toUpperCase`/`toLowerCase` map one letter to one letter
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
-- [ ] Still rejected with "not supported yet": `namespace`, BigInt literals, `yield*`, async generators, `for await`
-- [ ] Borrow locks do not yet cover early exits inside `switch` cases or the StringBuilder-optimised `for` loop; reads there fail at runtime if the target is gone
+- [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`
+- [x] `switch` on numbers, strings and enums, with fallthrough, and borrow locks that follow an early exit inside a case
+- [ ] Still rejected with "not supported yet": `yield*` inside an expression, `for await` over arrays, `&`, `|` and `^` on a `bigint`, static accessors
 - [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, interface-typed object literals, and generic classes
-- [ ] Generic interfaces, generic methods, and generic classes with a base class
+- [x] Generic interfaces, generic methods, generic classes with a base class (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [ ] Module system integration beyond the current per-file namespaces and imports
 - [ ] VS Code extension (not started)

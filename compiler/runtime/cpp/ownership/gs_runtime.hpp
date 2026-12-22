@@ -81,6 +81,7 @@
 
 // Regular expressions on the vendored PCRE2: link pcre2_all.c when gs::RegExp is used
 #include "../shared/regexp.hpp"
+#include "../shared/bigint.hpp"
 
 // Memory management utilities
 #include <memory>

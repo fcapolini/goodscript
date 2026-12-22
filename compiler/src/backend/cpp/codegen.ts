@@ -13,7 +13,7 @@ import type {
   IRDeclaration,
   IRFunctionDecl,
   IRClassDecl,
-  IRInterfaceDecl,
+  IRInterfaceDecl, IRTypeParam, IRMethod,
   IRBlock,
   IRInstruction,
   IRTerminator,
@@ -248,6 +248,7 @@ export class CppCodegen {
     
     if (this.moduleUsesGenerators(module)) {
       this.emit('#include <cppcoro/generator.hpp>');
+      this.emit('#include <cppcoro/async_generator.hpp>');
     }
 
     // cppcoro for async/await support (if module contains async functions)
@@ -290,7 +291,7 @@ export class CppCodegen {
     // Type aliases and interfaces (as struct forward decls)
     for (const decl of module.declarations) {
       if (decl.kind === 'interface') {
-        this.emit(`struct ${decl.name};`);
+        this.emit(`${this.templatePrefix(decl)}struct ${decl.name};`);
       }
     }
 
@@ -418,9 +419,27 @@ export class CppCodegen {
     }
   }
 
-  /** `template <typename T> ` for a generic class, else nothing */
-  private templatePrefix(cls: IRClassDecl): string {
-    return cls.typeParams?.length ? `template <${cls.typeParams.map(p => `typename ${p.name}`).join(', ')}> ` : '';
+  /** `template <typename T> ` for a generic class, else nothing. A definition away from the declaration leaves out the defaults */
+  private templatePrefix(cls: { typeParams?: IRTypeParam[] }, withDefaults = false): string {
+    return cls.typeParams?.length ? `${this.templateHead(cls.typeParams, withDefaults)} ` : '';
+  }
+
+  private templateHead(params: IRTypeParam[], withDefaults = false): string {
+    return `template <${params.map(p =>
+      `typename ${p.name}${withDefaults && p.default ? ` = ${this.generateCppType(p.default)}` : ''}`).join(', ')}>`;
+  }
+
+  /** The name of a base as it is written in C++, with the types it is given */
+  private baseSpelling(decl: IRClassDecl | IRInterfaceDecl, base: string): string {
+    let args: IRType[] | undefined;
+    if (decl.kind === 'class') {
+      if (base === decl.extends) args = decl.extendsArgs;
+      else args = decl.implementsArgs?.[(decl.implements ?? []).indexOf(base)];
+    } else {
+      args = decl.extendsArgs?.[(decl.extends ?? []).indexOf(base)];
+    }
+    const name = this.sanitizeIdentifier(base);
+    return args?.length ? `${name}<${args.map(a => this.generateCppType(a)).join(', ')}>` : name;
   }
 
   /** Box<T> out of line, as C++ wants it in the name of a member */
@@ -447,7 +466,7 @@ export class CppCodegen {
   private generateHeaderClass(cls: IRClassDecl): void {
     const bases = this.hierarchy.bases(cls).map(base =>
       // Interfaces are virtual bases: a class may reach one by several paths
-      `${base === cls.extends ? 'public' : 'public virtual'} ${this.sanitizeIdentifier(base)}`
+      `${base === cls.extends ? 'public' : 'public virtual'} ${this.baseSpelling(cls, base)}`
     );
     if (this.sharedThisRoots.has(cls.name)) {
       bases.push(`public std::enable_shared_from_this<${this.sanitizeIdentifier(cls.name)}>`);
@@ -456,7 +475,7 @@ export class CppCodegen {
     const related = this.hierarchy.isRelated(cls);
     const inherited = this.hierarchy.inheritedFields(cls);
     const className = this.sanitizeIdentifier(cls.name);
-    this.emit(`${this.templatePrefix(cls)}class ${className}${inheritance} {`);
+    this.emit(`${this.templatePrefix(cls, true)}class ${className}${inheritance} {`);
     this.emit('public:');
     this.indent++;
 
@@ -475,6 +494,14 @@ export class CppCodegen {
       const modifier = method.isStatic ? 'static ' : related ? 'virtual ' : '';
       const returnType = this.generateCppType(method.returnType);
       const params = this.generateDeclaredParams(method.params);
+      if (method.typeParams?.length) {
+        // a generic method is a template: defined in the header, and never virtual
+        this.emit(`${this.templateHead(method.typeParams)} ${method.isStatic ? 'static ' : ''}${returnType} ${this.methodName(method.name)}(${params});`);
+        if (!cls.typeParams?.length) {
+          this.templateDefinitions.push(() => { this.generateMethodDefinition(cls, method); this.emit(''); });
+        }
+        continue;
+      }
       this.emit(`${modifier}${returnType} ${this.methodName(method.name)}(${params});`);
     }
     for (const { method, from } of this.hierarchy.forwardedMethods(cls)) {
@@ -510,10 +537,10 @@ export class CppCodegen {
   private generateHeaderInterface(iface: IRInterfaceDecl): void {
     const ifaceName = this.sanitizeIdentifier(iface.name);
     const bases = this.hierarchy.bases(iface)
-      .map(base => `public virtual ${this.sanitizeIdentifier(base)}`);
+      .map(base => `public virtual ${this.baseSpelling(iface, base)}`);
     const inheritance = bases.length > 0 ? ` : ${bases.join(', ')}` : '';
     const inherited = this.hierarchy.inheritedFields(iface);
-    this.emit(`struct ${ifaceName}${inheritance} {`);
+    this.emit(`${this.templatePrefix(iface, true)}struct ${ifaceName}${inheritance} {`);
     this.indent++;
 
     // Properties (public fields). Implemented interfaces are accessed like
@@ -792,7 +819,7 @@ export class CppCodegen {
       ? (ctor.superArgs ?? []).map(a => this.generateExpression(a))
       : this.hierarchy.inheritedConstructorParams(cls).map(p => this.sanitizeIdentifier(p.name));
     if (cls.extends && superArgs.length > 0) {
-      inits.push(`${this.sanitizeIdentifier(cls.extends)}(${superArgs.join(', ')})`);
+      inits.push(`${this.baseSpelling(cls, cls.extends)}(${superArgs.join(', ')})`);
     }
     for (const field of cls.fields) {
       if (field.initializer && !inherited.has(field.name)) {
@@ -824,7 +851,7 @@ export class CppCodegen {
   }
 
   private generateSourceClass(cls: IRClassDecl, _inHeader = false): void {
-    this.currentBaseClass = cls.extends;
+    this.currentBaseClass = cls.extends ? this.baseSpelling(cls, cls.extends) : undefined;
     this.currentClass = cls;
     this.inConstructor = false;
 
@@ -883,30 +910,41 @@ export class CppCodegen {
       this.emit('');
     }
 
-    // Method implementations
-    for (const method of cls.methods) {
-      const staticMod = `${this.classScope(cls)}::`; // static ones too, which the class declares
-      const returnType = this.generateCppType(method.returnType);
-      const params = method.params.map(p => this.generateCppParam(p)).join(', ');
-      
-      // Track method return type for std::nullopt generation
-      const previousReturnType = this.currentFunctionReturnType;
-      this.currentFunctionReturnType = method.returnType;
-      
-      if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
-      this.emit(`${returnType} ${staticMod}${this.methodName(method.name)}(${params}) {`);
-      this.indent++;
-      this.emitCellParams(method.params);
-      this.generateFunctionBody(method.body, method.async, method.returnType.kind === 'generator');
-      this.indent--;
-      this.emit('}');
-      
-      this.currentFunctionReturnType = previousReturnType;
-      
-      if (method !== cls.methods[cls.methods.length - 1]) {
+    // Method implementations (a generic method of a plain class is defined in the header)
+    const defined = cls.methods.filter(m => !(m.typeParams?.length && !cls.typeParams?.length));
+    for (const method of defined) {
+      this.generateMethodDefinition(cls, method);
+      if (method !== defined[defined.length - 1]) {
         this.emit('');
       }
     }
+  }
+
+  private generateMethodDefinition(cls: IRClassDecl, method: IRMethod): void {
+    const savedClass = this.currentClass;
+    const savedBase = this.currentBaseClass;
+    this.currentClass = cls;
+    this.currentBaseClass = cls.extends ? this.baseSpelling(cls, cls.extends) : undefined;
+    const staticMod = `${this.classScope(cls)}::`; // static ones too, which the class declares
+    const returnType = this.generateCppType(method.returnType);
+    const params = method.params.map(p => this.generateCppParam(p)).join(', ');
+
+    // Track method return type for std::nullopt generation
+    const previousReturnType = this.currentFunctionReturnType;
+    this.currentFunctionReturnType = method.returnType;
+
+    if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
+    if (method.typeParams?.length) this.emit(this.templateHead(method.typeParams));
+    this.emit(`${returnType} ${staticMod}${this.methodName(method.name)}(${params}) {`);
+    this.indent++;
+    this.emitCellParams(method.params);
+    this.generateFunctionBody(method.body, method.async, method.returnType.kind === 'generator');
+    this.indent--;
+    this.emit('}');
+
+    this.currentFunctionReturnType = previousReturnType;
+    this.currentClass = savedClass;
+    this.currentBaseClass = savedBase;
   }
 
   private generateSourceConst(constDecl: any): void {
@@ -1171,22 +1209,35 @@ export class CppCodegen {
         break;
       
       case 'switch': {
-        this.emit(`switch (${this.generateExpression(stmt.expression)}) {`);
-        this.indent++;
-        for (const caseClause of stmt.cases) {
-          if (caseClause.values === 'default') {
-            this.emit('default:');
-          } else {
-            for (const value of caseClause.values) {
-              this.emit(`case ${this.generateExpression(value)}:`);
-            }
-          }
-          this.indent++;
-          for (const bodyStmt of caseClause.body) {
-            this.generateStatement(bodyStmt);
-          }
-          this.indent--;
+        // C++ can switch on integers only. The clause that matches is found first, with the
+        // equality JavaScript uses, and the switch then jumps to it, so a case still falls
+        // through to the next one and break still leaves
+        const id = this.lockCount++;
+        const subject = `gs_switch${id}`;
+        const index = `gs_case${id}`;
+        const defaultAt = stmt.cases.findIndex(c => c.values === 'default');
+        let chosen = String(defaultAt);
+        for (let i = stmt.cases.length - 1; i >= 0; i--) {
+          const values = stmt.cases[i].values;
+          if (values === 'default') continue;
+          const tests = values.map(v => `${subject} == ${this.generateExpression(v)}`).join(' || ');
+          chosen = `(${tests}) ? ${i} : ${chosen}`;
         }
+        this.emit('{');
+        this.indent++;
+        this.emit(`auto ${subject} = ${this.generateExpression(stmt.expression)};`);
+        this.emit(`int ${index} = ${chosen};`);
+        this.emit(`switch (${index}) {`);
+        this.indent++;
+        stmt.cases.forEach((caseClause, i) => {
+          this.emit(`case ${i}: {`);
+          this.indent++;
+          this.generateStatements(caseClause.body);
+          this.indent--;
+          this.emit('}');
+        });
+        this.indent--;
+        this.emit('}');
         this.indent--;
         this.emit('}');
         break;
@@ -1221,14 +1272,11 @@ export class CppCodegen {
           this.emit(`for (${initCode}; ${condCode}; ${incrCode}) {`);
           this.indent++;
           
-          for (let i = 0; i < stmt.body.length; i++) {
-            if (i === stmtIndex) {
-              // Replace concatenation with append
-              this.emit(`${sbName}.append(${this.generateExpression(appendExpr)});`);
-            } else {
-              this.generateStatement(stmt.body[i]);
-            }
-          }
+          this.generateStatements(stmt.body, {
+            index: stmtIndex,
+            // Replace concatenation with append
+            emit: () => this.emit(`${sbName}.append(${this.generateExpression(appendExpr)});`),
+          });
           
           this.indent--;
           this.emit('}');
@@ -1251,6 +1299,25 @@ export class CppCodegen {
         const varName = this.sanitizeIdentifier(stmt.variable);
         const eachName = stmt.cell ? `gs_each_${varName}` : varName;
         const iterableCode = this.generateExpression(stmt.iterable);
+
+        if (stmt.await) {
+          // for await: the next item is awaited, the loop ends at end()
+          const it = `gs_it_${varName}`;
+          const source = `gs_src_${varName}`;
+          this.emit('{');
+          this.indent++;
+          this.emit(`auto ${source} = ${iterableCode};`);
+          this.emit(`for (auto ${it} = co_await ${source}.begin(); ${it} != ${source}.end(); co_await ++${it}) {`);
+          this.indent++;
+          this.emit(`auto ${eachName} = *${it};`);
+          if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
+          this.generateStatements(stmt.body);
+          this.indent--;
+          this.emit('}');
+          this.indent--;
+          this.emit('}');
+          break;
+        }
         
         // Check for StringBuilder optimization opportunity
         const sbOpportunity = this.mode === 'gc' ? this.detectStringBuilderOpportunity(stmt.body) : null;
@@ -1268,14 +1335,11 @@ export class CppCodegen {
           this.indent++;
           if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
           
-          for (let i = 0; i < stmt.body.length; i++) {
-            if (i === stmtIndex) {
-              // Replace concatenation with append
-              this.emit(`${sbName}.append(${this.generateExpression(appendExpr)});`);
-            } else {
-              this.generateStatement(stmt.body[i]);
-            }
-          }
+          this.generateStatements(stmt.body, {
+            index: stmtIndex,
+            // Replace concatenation with append
+            emit: () => this.emit(`${sbName}.append(${this.generateExpression(appendExpr)});`),
+          });
           
           this.indent--;
           this.emit('}');
@@ -1670,10 +1734,12 @@ export class CppCodegen {
   }
 
   /** A list of statements, which can hold a use<T> for the rest of the list */
-  private generateStatements(statements: IRStatement[]): void {
+  private generateStatements(statements: IRStatement[], replace?: { index: number; emit: () => void }): void {
     const locksBefore = this.locks.length;
     statements.forEach((stmt, i) => {
-      if (stmt.kind === 'if') {
+      if (replace && i === replace.index) {
+        replace.emit();
+      } else if (stmt.kind === 'if') {
         this.locks.push(...this.generateIf(stmt, statements.slice(i + 1)));
       } else {
         this.generateStatement(stmt);
@@ -1692,7 +1758,7 @@ export class CppCodegen {
         if (expr.value === null) {
           return this.isUnionWithNull(expr.type) ? 'std::nullopt' : 'nullptr';
         } else if (typeof expr.value === 'string') {
-          return cppStringLiteral(expr.value);
+          return expr.type.kind === 'bigint' ? `gs::BigInt("${expr.value}")` : cppStringLiteral(expr.value);
         } else if (typeof expr.value === 'boolean') {
           return expr.value ? 'true' : 'false';
         } else {
@@ -1826,6 +1892,16 @@ export class CppCodegen {
           }
         }
         
+        // BigInt has operators of its own, except ** and the bitwise ones
+        if (expr.left.type.kind === 'bigint' && expr.right.type.kind === 'bigint') {
+          if (expr.operator === BinaryOp.Pow) return `gs::BigInt::pow(${left}, ${right})`;
+          if (expr.operator === BinaryOp.BitAnd || expr.operator === BinaryOp.BitOr || expr.operator === BinaryOp.BitXor) {
+            throw new Error('&, | and ^ are not supported on a bigint yet');
+          }
+          if (expr.operator !== BinaryOp.UShr) return `(${left} ${expr.operator} ${right})`;
+          throw new Error('>>> is not defined on a bigint');
+        }
+
         // Special handling for modulo operator on floating-point types
         if (expr.operator === BinaryOp.Mod) {
           // Check if we're dealing with floating-point types (number in TypeScript)
@@ -1897,6 +1973,13 @@ export class CppCodegen {
           const callee = expr.callee;
           return this.optionalExpression(callee.object,
             object => ({ ...expr, callee: { ...callee, optional: false, object } }), expr.type);
+        }
+
+        // BigInt(x) makes a bigint, and Number(x) of a bigint a number
+        if (expr.callee.kind === 'identifier' && expr.arguments.length === 1) {
+          const argument = this.generateExpression(expr.arguments[0]);
+          if (expr.callee.name === 'BigInt') return `gs::BigInt(${argument})`;
+          if (expr.callee.name === 'Number' && expr.arguments[0].type.kind === 'bigint') return `${argument}.toDouble()`;
         }
 
         // Special handling for console methods
@@ -2046,7 +2129,7 @@ export class CppCodegen {
         // super.member names the base class's version
         if (expr.object.kind === 'identifier' && expr.object.name === 'super' && this.currentBaseClass) {
           const suffix = expr.type.kind === 'function' && !expr.field ? '' : '_';
-          return `${this.sanitizeIdentifier(this.currentBaseClass)}::${member}${suffix}`;
+          return `${this.currentBaseClass}::${member}${suffix}`;
         }
 
         // A.make(): a static method of one of the program's classes
@@ -2110,7 +2193,9 @@ export class CppCodegen {
         // String.length is also a method in our C++ String class
         // Check the type to determine if this is a Map/Array/String or a struct field
         const objectType = expr.object.type;
-        let accessExpr = member;
+        let accessExpr = expr.typeArgs?.length
+          ? `${member}<${expr.typeArgs.map((t: IRType) => this.generateCppType(t)).join(', ')}>`
+          : member;
         if (member === 'size' || member === 'length') {
           // Check if the object type is a collection
           const isCollection = objectType.kind === 'map' || objectType.kind === 'set' || objectType.kind === 'array';
@@ -2749,7 +2834,10 @@ export class CppCodegen {
         return `gs::Set<${this.generateCppType(type.element)}>`;
       case 'regexp':
         return 'gs::RegExp';
+      case 'bigint':
+        return 'gs::BigInt';
       case 'generator':
+        if (type.async) return `cppcoro::async_generator<${this.generateCppType(type.element)}>`;
         return `cppcoro::generator<${this.generateCppType(type.element)}>`;
       case 'promise':
         // Promise<T> → cppcoro::task<T>

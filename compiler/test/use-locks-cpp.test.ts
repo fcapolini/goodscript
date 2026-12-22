@@ -120,6 +120,58 @@ function run(x: use<N> | null): void {
 }
 run(o.child);`, ['cleared', '1', 'destroyed N', 'after']],
 
+  ['hold a use<T> after an early exit inside a switch case', `${classes}
+function run(x: use<N> | null, k: number): void {
+  switch (k) {
+    case 1:
+      if (!x) break;
+      f();
+      console.log(x.id);
+      break;
+    case 2:
+      console.log("two");
+      break;
+    default:
+      console.log("other");
+  }
+  console.log("after");
+}
+run(o.child, 1);
+run(o.child, 2);`, ['cleared', '1', 'destroyed N', 'after', 'two', 'after']],
+
+  ['hold a use<T> that an if tested inside a switch case', `${classes}
+function run(x: use<N> | null, k: number): void {
+  switch (k) {
+    case 1: {
+      if (x) {
+        f();
+        console.log(x.id);
+      }
+      break;
+    }
+    default:
+      console.log("other");
+  }
+  console.log("after");
+}
+run(o.child, 1);`, ['cleared', '1', 'destroyed N', 'after']],
+
+  ['hold a use<T> after an early return inside a switch case', `${classes}
+function run(x: use<N> | null, k: number): void {
+  switch (k) {
+    case 1:
+      if (x === null) { return; }
+      f();
+      console.log(x.id);
+      console.log("end");
+      return;
+    default:
+      console.log("other");
+  }
+}
+run(o.child, 1);
+console.log("after");`, ['cleared', '1', 'end', 'destroyed N', 'after']],
+
   ['not hold anything for an || in an if', `${classes}
 function run(x: use<N> | null, flag: boolean): void {
   if (x || flag) {

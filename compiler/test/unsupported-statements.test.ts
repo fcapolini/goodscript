@@ -17,7 +17,7 @@ describe('Statements the compiler cannot translate', () => {
     ['a list in a for statement', inFunction('for (let i = 0, j = 1; i < j; i++) {}'), 'let i = 0, j = 1'],
     ['destructuring with a computed property', inFunction('const k = "x"; const { [k]: v } = { x: 1 };'), '[k]: v'],
     ['a label on something that is not a loop', inFunction('a: { break a; }'), 'a: {'],
-    ['a namespace', 'namespace N { export const a = 1; }', 'namespace N'],
+    ['a statement in a namespace', 'namespace N { console.log(1); }', 'console.log(1)'],
     ['a class inside a function', inFunction('class A {}'), 'class A'],
     ['+= on an element chosen by a call',
       inFunction('const a: number[] = [1]; a[a.indexOf(1)] += 5;'), 'a[a.indexOf(1)] += 5'],

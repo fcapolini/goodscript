@@ -30,6 +30,8 @@
 
 namespace gs {
 
+class BigInt;
+
 template<typename T> class Array;
 class RegExp;
 class Error;
@@ -117,6 +119,7 @@ public:
   static String from(const std::optional<String>& opt) { return opt ? *opt : String("undefined"); }
   // Error is defined later
   static String from(const Error& e);
+  static String from(const BigInt& value);
 
   // Properties and characters
 

@@ -22,7 +22,7 @@ function isAmbient(node: ts.Statement): boolean {
 /** The types a std::optional holds: references can be null by themselves */
 function isValueType(type: IRType): boolean {
   // Arrays and regular expressions are handles with no null of their own
-  if (type.kind === 'array' || type.kind === 'regexp') return true;
+  if (type.kind === 'array' || type.kind === 'regexp' || type.kind === 'bigint') return true;
   return type.kind === 'primitive' &&
     type.type !== PrimitiveType.Void && type.type !== PrimitiveType.Never;
 }
@@ -223,11 +223,99 @@ export class IRLowering {
     });
   }
 
+  /** The types a class or interface gives to each of its bases, in the order of baseNames */
+  private baseTypeArguments(
+    node: ts.ClassDeclaration | ts.InterfaceDeclaration,
+    keyword: ts.SyntaxKind,
+    sourceFile: ts.SourceFile
+  ): IRType[][] {
+    const clause = node.heritageClauses?.find(c => c.token === keyword);
+    return (clause?.types ?? []).flatMap(base => {
+      let symbol = this.typeChecker.getSymbolAtLocation(base.expression);
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.typeChecker.getAliasedSymbol(symbol);
+      const own = symbol?.declarations?.some(d =>
+        (ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d)) && !d.getSourceFile().isDeclarationFile);
+      return own ? [(base.typeArguments ?? []).map(a => this.lowerTypeNode(a, sourceFile))] : [];
+    });
+  }
+
+  /** `{ key: value }` when there is something to say, otherwise nothing */
+  private withArgs<T>(key: string, value: T | undefined, worth: (value: T) => boolean = v => (v as any)?.length > 0): Record<string, T> {
+    return value !== undefined && worth(value) ? { [key]: value } : {};
+  }
+
+  private lowerTypeParams(params: ts.NodeArray<ts.TypeParameterDeclaration> | undefined, sourceFile: ts.SourceFile) {
+    return params?.map(p => ({
+      name: p.name.text,
+      ...(p.default ? { default: this.lowerTypeNode(p.default, sourceFile) } : {}),
+    }));
+  }
+
   private baseNames(
     node: ts.ClassDeclaration | ts.InterfaceDeclaration,
     keyword: ts.SyntaxKind
   ): string[] {
     return this.baseDeclarations(node, keyword).map(d => d.name!.text);
+  }
+
+  /**
+   * The statements of a module, with those of its namespaces in their place: a
+   * namespace is only a name for a group of declarations, so its members become
+   * declarations of the module, which refer to each other by their own names
+   */
+  private flattenNamespaces(sourceFile: ts.SourceFile): ts.Node[] {
+    const result: ts.Node[] = [];
+    const declared = new Map<string, string>();
+    const note = (name: string, owner: string, node: ts.Node) => {
+      const before = declared.get(name);
+      if (before !== undefined && before !== owner) {
+        this.unsupported(node, sourceFile,
+          `the name ${name} is declared in ${before || 'the module'} and in ${owner || 'the module'}: give them different names`);
+      }
+      declared.set(name, owner);
+    };
+    const visit = (statements: readonly ts.Node[], owner: string) => {
+      for (const statement of statements) {
+        if (ts.isModuleDeclaration(statement) && !isAmbient(statement)) {
+          if (!ts.isIdentifier(statement.name) || !statement.body || !ts.isModuleBlock(statement.body)) {
+            this.unsupported(statement, sourceFile, 'only `namespace Name { ... }` is supported');
+          }
+          const inner = owner ? `${owner}.${statement.name.text}` : statement.name.text;
+          visit(statement.body.statements, inner);
+          continue;
+        }
+        if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) ||
+            ts.isInterfaceDeclaration(statement) || ts.isEnumDeclaration(statement) ||
+            ts.isTypeAliasDeclaration(statement)) {
+          if (statement.name) note(statement.name.text, owner, statement);
+        } else if (ts.isVariableStatement(statement)) {
+          for (const d of statement.declarationList.declarations) {
+            if (ts.isIdentifier(d.name)) note(d.name.text, owner, statement);
+          }
+        } else if (owner && !ts.isEmptyStatement(statement)) {
+          this.unsupported(statement, sourceFile, 'a namespace can only hold declarations');
+        }
+        result.push(statement);
+      }
+    };
+    visit(sourceFile.statements, '');
+    return result;
+  }
+
+  /** Is the expression the name of a namespace, as `A` in `A.f`? */
+  private isNamespaceName(node: ts.Node): boolean {
+    const symbol = this.typeChecker.getSymbolAtLocation(node);
+    return !!symbol && (symbol.flags & (ts.SymbolFlags.ValueModule | ts.SymbolFlags.NamespaceModule)) !== 0 &&
+      !!symbol.declarations?.some(d => ts.isModuleDeclaration(d) && !isAmbient(d) && !d.getSourceFile().isDeclarationFile);
+  }
+
+  /** `A.f` and `A.B.f` name what is declared in the namespace: that is `f` */
+  private namespaceMember(node: ts.Node): ts.Identifier | undefined {
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name) && this.isNamespaceName(node.expression)) {
+      return node.name;
+    }
+    if (ts.isQualifiedName(node) && this.isNamespaceName(node.left)) return node.right;
+    return undefined;
   }
 
   private lowerModule(sourceFile: ts.SourceFile): IRModule {
@@ -240,7 +328,7 @@ export class IRLowering {
     this.cells = findCells(sourceFile, this.typeChecker);
     this.checkCells(sourceFile);
     
-    ts.forEachChild(sourceFile, (node) => {
+    this.flattenNamespaces(sourceFile).forEach((node) => {
       // Taking a value apart runs in main(), as the rest of the module's statements do
       if (this.isDestructuring(node)) {
         if (ts.isVariableStatement(node)) this.checkNotUsedByFunctions(node, sourceFile);
@@ -511,15 +599,6 @@ export class IRLowering {
     const name = node.name?.getText(sourceFile);
     if (!name) return null;
 
-    if (node.typeParameters?.length && node.heritageClauses?.length) {
-      this.unsupported(node, sourceFile, 'a generic class that extends or implements something is not supported yet');
-    }
-    if (node.typeParameters?.some(p => p.constraint || p.default)) {
-      // T extends Named works in functions, where the constraint tells members apart
-      for (const p of node.typeParameters) {
-        if (p.default) this.unsupported(p, sourceFile, 'a default for a type parameter is not supported yet');
-      }
-    }
 
     const fields: IRField[] = [];
     const parameterFields: IRField[] = [];
@@ -606,8 +685,11 @@ export class IRLowering {
       methods,
       constructor,
       extends: this.baseNames(node, ts.SyntaxKind.ExtendsKeyword)[0],
+      ...this.withArgs('extendsArgs', this.baseTypeArguments(node, ts.SyntaxKind.ExtendsKeyword, sourceFile)[0]),
       implements: this.baseNames(node, ts.SyntaxKind.ImplementsKeyword),
-      ...(node.typeParameters?.length ? { typeParams: node.typeParameters.map(p => ({ name: p.name.text })) } : {}),
+      ...this.withArgs('implementsArgs', this.baseTypeArguments(node, ts.SyntaxKind.ImplementsKeyword, sourceFile),
+        lists => lists.some(l => l.length > 0)),
+      ...(node.typeParameters?.length ? { typeParams: this.lowerTypeParams(node.typeParameters, sourceFile) } : {}),
     };
   }
 
@@ -637,7 +719,10 @@ export class IRLowering {
       properties,
       methods,
       extends: this.baseNames(node, ts.SyntaxKind.ExtendsKeyword),
+      ...this.withArgs('extendsArgs', this.baseTypeArguments(node, ts.SyntaxKind.ExtendsKeyword, sourceFile),
+        lists => lists.some(l => l.length > 0)),
       isNominal: this.nominalInterfaces.has(node),
+      ...(node.typeParameters?.length ? { typeParams: this.lowerTypeParams(node.typeParameters, sourceFile) } : {}),
     };
   }
 
@@ -657,6 +742,7 @@ export class IRLowering {
       returnType,
       body,
       async,
+      ...(node.typeParameters?.length ? { typeParams: this.lowerTypeParams(node.typeParameters, sourceFile) } : {}),
       isStatic,
     };
   }
@@ -773,6 +859,18 @@ export class IRLowering {
 
     // Expression statement
     if (ts.isExpressionStatement(node)) {
+      // yield* xs: each item of xs is yielded in turn
+      if (ts.isYieldExpression(node.expression) && node.expression.asteriskToken && node.expression.expression) {
+        const source = this.lowerExpression(node.expression.expression, sourceFile);
+        const element = source.type.kind === 'array' || source.type.kind === 'generator'
+          ? source.type.element : types.void();
+        const item = this.freshName();
+        this.declaredVariables.set(item, element);
+        return stmts.forOf(item, element, source, [{
+          kind: 'expressionStatement',
+          expression: exprs.unary(UnaryOp.Yield, exprs.identifier(item, element), types.void()),
+        } as IRStatement]);
+      }
       // Handle assignments specially (result = "value")
       if (ts.isBinaryExpression(node.expression) && 
           node.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
@@ -876,7 +974,6 @@ export class IRLowering {
     
     // For-of statement
     if (ts.isForOfStatement(node)) {
-      if (node.awaitModifier) this.unsupported(node, sourceFile, 'for await is not supported yet');
       // Get the loop variable
       const varDecl = node.initializer;
       let varName: string;
@@ -928,7 +1025,10 @@ export class IRLowering {
           : undefined;
         body.unshift(...this.destructure(loopPattern, exprs.identifier(varName, varType), mutable, sourceFile, pair));
       }
-      const loop = stmts.forOf(varName, varType, iterable, body);
+      if (node.awaitModifier && !(iterable.type.kind === 'generator' && iterable.type.async)) {
+        this.unsupported(node, sourceFile, 'for await works on async generators only');
+      }
+      const loop = { ...stmts.forOf(varName, varType, iterable, body), ...(node.awaitModifier ? { await: true } : {}) } as IRStatement;
       const shared = ts.isVariableDeclarationList(varDecl) && this.cells.has(varDecl.declarations[0]);
       return shared ? { ...loop, cell: true } as IRStatement : loop;
     }
@@ -1333,6 +1433,7 @@ export class IRLowering {
           object: this.convertExprToExpression(ssaExpr.object),
           member: ssaExpr.member,
           optional: ssaExpr.optional,  // preserve optional chaining flag
+          ...(ssaExpr.typeArgs ? { typeArgs: ssaExpr.typeArgs } : {}),
           type: ssaExpr.type,
         };
       
@@ -1486,6 +1587,11 @@ export class IRLowering {
       return expr.literal(node.text, types.string());
     }
 
+    // 12n: the digits are kept as text
+    if (ts.isBigIntLiteral(node)) {
+      return expr.literal(node.text.slice(0, -1).replace(/_/g, ''), { kind: 'bigint' });
+    }
+
     // /ab+/gi: the pattern and the flags, compiled when the program first runs it
     if (ts.isRegularExpressionLiteral(node)) {
       const text = node.getText(sourceFile);
@@ -1558,7 +1664,7 @@ export class IRLowering {
     // yield value, in a function*
     if (ts.isYieldExpression(node)) {
       if (node.asteriskToken || !node.expression) {
-        this.unsupported(node, sourceFile, 'write yield with a value; yield* is not supported yet');
+        this.unsupported(node, sourceFile, 'write yield with a value; yield* is supported as a statement (`yield* items;`), not inside an expression');
       }
       return expr.unary(UnaryOp.Yield, this.lowerExpr(node.expression, sourceFile), types.void());
     }
@@ -1607,6 +1713,9 @@ export class IRLowering {
 
     // Property access (including optional chaining)
     if (ts.isPropertyAccessExpression(node)) {
+      // A.f, where A is a namespace: f is declared by the module
+      const inNamespace = this.namespaceMember(node);
+      if (inNamespace) return this.lowerValue(inNamespace, sourceFile, expectedType);
       // Color.Red: an enum member is its value
       const member = this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.find(ts.isEnumMember);
       if (member) {
@@ -1713,14 +1822,17 @@ export class IRLowering {
 
     // New expression
     if (ts.isNewExpression(node)) {
-      const className = node.expression.getText(sourceFile);
+      const className = (this.namespaceMember(node.expression) ?? node.expression).getText(sourceFile);
       if (className === 'RegExp') {
         return expr.new('RegExp', Array.from(node.arguments ?? []).map(a => this.lowerExpr(a, sourceFile)), { kind: 'regexp' });
       }
       // For Map/Array/etc., use expectedType from variable declaration if available
       // This handles `const x: Map<K,V> = new Map()` correctly
       let type: IRType;
-      if (expectedType) {
+      // (a class made where its interface is expected is its own type, not the interface's)
+      const expectsOther = expectedType && (expectedType.kind === 'class' || expectedType.kind === 'interface') &&
+        expectedType.name !== className;
+      if (expectedType && !expectsOther) {
         type = expectedType;
       } else if (node.typeArguments && node.typeArguments.length > 0) {
         // Handle explicit type arguments: new Map<K, V>()
@@ -1743,6 +1855,10 @@ export class IRLowering {
         type = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
       }
       
+      if ((type.kind === 'class' || type.kind === 'interface') && type.name !== className) {
+        type = this.inferType(node);
+      }
+
       // new Set([]) needs to know what the empty literal holds
       const expected = type.kind === 'set' ? types.array(type.element) : undefined;
       const nodeArgs = Array.from(node.arguments ?? []);
@@ -2240,13 +2356,14 @@ export class IRLowering {
   private genericCallTypeArguments(node: ts.CallExpression): IRType[] | undefined {
     const signature = this.typeChecker.getResolvedSignature(node);
     const declaration = signature?.getDeclaration();
-    if (!signature || !declaration || !ts.isFunctionDeclaration(declaration) ||
+    if (!signature || !declaration || !(ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) ||
         !declaration.typeParameters?.length || declaration.getSourceFile().isDeclarationFile) {
       return undefined;
     }
     const given = (this.typeChecker as any).getTypeArgumentsForResolvedSignature?.(signature) as ts.Type[] | undefined;
-    if (!given || given.length !== declaration.typeParameters.length) return undefined;
-    return given.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)));
+    // (a method of a generic class may be given the types of its class first)
+    if (!given || given.length < declaration.typeParameters.length) return undefined;
+    return given.slice(given.length - declaration.typeParameters.length).map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)));
   }
 
   /** `[...a, 1, ...b]`: the pieces are joined with concat, and a lone `[...a]` is a copy */
@@ -2328,7 +2445,7 @@ export class IRLowering {
       this.unsupported(node, sourceFile, '?.() is not supported yet: test for the function first');
     }
     // Check if this is a method call (obj.method(args) or obj?.method(args))
-    if (ts.isPropertyAccessExpression(node.expression)) {
+    if (ts.isPropertyAccessExpression(node.expression) && !this.namespaceMember(node.expression)) {
       const object = this.lowerExpr(node.expression.expression, sourceFile);
       const method = node.expression.name.text;
       const optional = !!node.expression.questionDotToken;  // preserve optional chaining
@@ -2363,9 +2480,12 @@ export class IRLowering {
       const memberType = this.inferType(node.expression);
       // A function held in a field is read like any other field, so one that
       // may be absent is unwrapped where the checker knows it is there
-      const callee = this.isField(node.expression)
+      let callee = this.isField(node.expression)
         ? this.lowerExpr(node.expression, sourceFile)
         : expr.fieldAccess(object, name, memberType, optional);
+      // a generic method is called with its types spelled out, as a generic function is
+      const methodTypeArgs = this.genericCallTypeArguments(node);
+      if (methodTypeArgs && ['member', 'memberAccess'].includes((callee as { kind: string }).kind)) callee = { ...callee, typeArgs: methodTypeArgs } as IRExpr;
       return expr.call(callee, args, type);
     }
     
@@ -2435,6 +2555,8 @@ export class IRLowering {
         return types.number();
       case ts.SyntaxKind.StringKeyword:
         return types.string();
+      case ts.SyntaxKind.BigIntKeyword:
+        return { kind: 'bigint' };
       case ts.SyntaxKind.BooleanKeyword:
         return types.boolean();
       case ts.SyntaxKind.VoidKeyword:
@@ -2459,7 +2581,7 @@ export class IRLowering {
     }
 
     if (ts.isTypeReferenceNode(typeNode)) {
-      const name = typeNode.typeName.getText(sourceFile);
+      const name = (this.namespaceMember(typeNode.typeName) ?? typeNode.typeName).getText(sourceFile);
       
       if (name === 'number') return types.number();
       if (name === 'integer') return types.integer();
@@ -2472,7 +2594,7 @@ export class IRLowering {
       const named = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
       // An interface no class implements describes the shape of an object: it is that shape
       const shape = named?.declarations?.find(ts.isInterfaceDeclaration);
-      if (shape && !typeNode.typeArguments && !this.nominalInterfaces.has(shape) &&
+      if (shape && !this.nominalInterfaces.has(shape) &&
           !shape.getSourceFile().isDeclarationFile && !shape.heritageClauses) {
         const structural = this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
         if (structural.kind === 'struct') return structural;
@@ -2519,6 +2641,9 @@ export class IRLowering {
       if (['Generator', 'IterableIterator', 'Iterable', 'IterableIterator'].includes(name) && typeNode.typeArguments?.length) {
         return { kind: 'generator', element: this.lowerTypeNode(typeNode.typeArguments[0], sourceFile) };
       }
+      if (['AsyncGenerator', 'AsyncIterableIterator', 'AsyncIterable'].includes(name) && typeNode.typeArguments?.length) {
+        return { kind: 'generator', element: this.lowerTypeNode(typeNode.typeArguments[0], sourceFile), async: true };
+      }
 
       // Promise type
       if (name === 'Promise' && typeNode.typeArguments) {
@@ -2542,7 +2667,8 @@ export class IRLowering {
       const expanded = this.expandTypeAlias(typeNode, sourceFile);
       if (expanded) return expanded;
       // Box<number>: a generic class with the types it is given
-      if (typeNode.typeArguments?.length && named?.declarations?.some(ts.isClassDeclaration)) {
+      if (typeNode.typeArguments?.length && named?.declarations?.some(d =>
+          ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d))) {
         return {
           ...types.class(name, Ownership.Own),
           typeArgs: typeNode.typeArguments.map(a => this.lowerTypeNode(a, sourceFile)),
@@ -2756,6 +2882,9 @@ export class IRLowering {
     if (tsType.flags & ts.TypeFlags.String) {
       return types.string();
     }
+    if (tsType.flags & ts.TypeFlags.BigIntLike) {
+      return { kind: 'bigint' };
+    }
     if (tsType.flags & ts.TypeFlags.Boolean) {
       return types.boolean();
     }
@@ -2801,10 +2930,11 @@ export class IRLowering {
     // This prevents TypeScript from trying to expand Promise's internal types
     if (tsType.symbol?.name === 'TemplateStringsArray') return types.array(types.string());
 
-    if (tsType.symbol && ['Generator', 'IterableIterator'].includes(tsType.symbol.name)) {
+    if (tsType.symbol && ['Generator', 'IterableIterator', 'AsyncGenerator', 'AsyncIterableIterator'].includes(tsType.symbol.name)) {
       const [element] = (tsType as ts.TypeReference).typeArguments ?? [];
       return {
         kind: 'generator',
+        ...(tsType.symbol.name.startsWith('Async') ? { async: true } : {}),
         element: element ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element), visited) : types.void(),
       };
     }
@@ -2869,7 +2999,7 @@ export class IRLowering {
           const className = tsType.symbol.name;
           // Default to 'own' ownership for class instances created with 'new'
           const given = this.typeChecker.isArrayType(tsType) ? [] : ((tsType as ts.TypeReference).typeArguments ?? []);
-          const generic = ts.isClassDeclaration(decl) && decl.typeParameters?.length && given.length > 0;
+          const generic = decl.typeParameters?.length && given.length > 0;
           return generic
             ? { ...types.class(className, Ownership.Own), typeArgs: given.map(t =>
                 this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t), visited)) } as IRType

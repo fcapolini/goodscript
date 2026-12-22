@@ -41,6 +41,8 @@ public:
     std::cout << String::from(value).toUtf8() << std::endl;
   }
   
+  static void log(const BigInt& value);  // written as 123n, defined with BigInt
+
   static void log(bool value) {
     std::cout << (value ? "true" : "false") << std::endl;
   }

@@ -31,6 +31,26 @@ const b = new Bag(); let t = 0; for (const v of b.each()) { t += v; } console.lo
 `, mode)).toEqual(['36']);
     });
 
+    it('should delegate with yield* to a generator and to an array', () => {
+      expect(cpp.run(`
+function* inner(): Generator<number> { yield 1; yield 2; }
+function* outer(): Generator<number> { yield 0; yield* inner(); yield* [10, 11]; yield 3; }
+let s = ''; for (const x of outer()) { s += x + ','; } console.log(s);
+`, mode)).toEqual(['0,1,2,10,11,3,']);
+    });
+
+    it('should compile an async generator and for await', () => {
+      expect(cpp.run(`
+async function* count(n: number): AsyncGenerator<number> { for (let i = 0; i < n; i++) { yield i * 3; } }
+async function main(): Promise<void> {
+  let total = 0;
+  for await (const x of count(4)) { if (x === 3) { continue; } total += x; console.log(x); }
+  console.log(total);
+}
+main();
+`, mode)).toEqual(['0', '6', '9', '15']);
+    });
+
     it('should test properties of classes with in', () => {
       expect(cpp.run(`
 class P { x: number = 1; y?: number; }
