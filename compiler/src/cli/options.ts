@@ -10,6 +10,8 @@ import * as fs from 'fs';
 export interface CliOptions {
   // tsc-compatible flags
   files: string[];
+  run?: boolean;           // gsc run: compile, then execute
+  runArgs?: string[];      // arguments after -- passed to the program
   project?: string;        // -p, --project
   outDir?: string;
   outFile?: string;
@@ -55,6 +57,19 @@ export function parseArguments(args: string[]): ParsedOptions {
   
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    
+    // `run` subcommand: compile, then execute
+    if (i === 0 && arg === 'run') {
+      options.run = true;
+      options.runArgs = [];
+      continue;
+    }
+    
+    // Everything after -- belongs to the program being run
+    if (arg === '--' && options.run) {
+      options.runArgs = args.slice(i + 1);
+      break;
+    }
     
     // Help flags
     if (arg === '--help' || arg === '-h' || arg === '-?') {
@@ -320,6 +335,16 @@ export function validateOptions(options: CliOptions): string[] {
   
   if (options.output && options.gsTarget !== 'cpp') {
     errors.push('-o requires --gsTarget cpp');
+  }
+  
+  if (options.run) {
+    if (options.watch) errors.push('run cannot be used with --watch');
+    if (options.gsCodegen) errors.push('run cannot be used with --gsCodegen: there is no binary to run');
+    if (options.gsValidateOnly) errors.push('run cannot be used with --gsValidateOnly');
+    if (options.gsTarget !== 'cpp' && options.gsTarget !== 'js') {
+      errors.push('run needs --gsTarget cpp or js');
+    }
+    if (options.gsTriple) errors.push('run cannot be used with --gsTriple: the binary would be for another machine');
   }
   
   // Note: We don't error if output is set with gsCodegen, we just ignore it

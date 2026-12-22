@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as nodeFs from 'fs';
 import * as nodeOs from 'os';
 import * as nodePath from 'path';
-import { compileCommand } from '../src/cli/commands.js';
+import { compileCommand, runCommand } from '../src/cli/commands.js';
 import { parseArguments, validateOptions, applyDefaults, loadTsConfig, mergeOptions } from '../src/cli/options.js';
 
 describe('CLI Options Parser', () => {
@@ -610,5 +610,87 @@ const code: number = HTTP.syncFetch("u").code;
     const result = await compileSource(source);
 
     expect(result.errors.filter(e => e.includes(' TS'))).toEqual([]);
+  });
+});
+
+describe('gsc run', () => {
+  it('should parse the run subcommand and the arguments after --', () => {
+    const { options, errors } = parseArguments(['run', 'main-gs.ts', '--', '--name', 'world']);
+
+    expect(errors).toEqual([]);
+    expect(options.run).toBe(true);
+    expect(options.files).toEqual(['main-gs.ts']);
+    expect(options.runArgs).toEqual(['--name', 'world']);
+  });
+
+  it('should only treat run as a subcommand when it comes first', () => {
+    const { options } = parseArguments(['main-gs.ts', 'run']);
+
+    expect(options.run).toBeUndefined();
+    expect(options.files).toEqual(['main-gs.ts', 'run']);
+  });
+
+  it.each([
+    [['--watch'], 'run cannot be used with --watch'],
+    [['--gsTarget', 'cpp', '--gsCodegen'], '--gsCodegen'],
+    [['--gsValidateOnly'], '--gsValidateOnly'],
+    [['--gsTarget', 'ts'], 'run needs --gsTarget cpp or js'],
+    [['--gsTarget', 'cpp', '--gsTriple', 'wasm32-wasi'], '--gsTriple'],
+  ])('should reject run with %j', (flags, message) => {
+    const { options } = parseArguments(['run', 'main-gs.ts', ...flags]);
+    const errors = validateOptions(applyDefaults(options));
+
+    expect(errors.join('\n')).toContain(message);
+  });
+
+  describe('running a js program', () => {
+    let dir: string;
+    const cwd = process.cwd();
+
+    beforeEach(() => {
+      dir = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gsc-run-'));
+      process.chdir(dir);
+    });
+
+    afterEach(() => {
+      process.chdir(cwd);
+      nodeFs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    async function runSource(source: string, runArgs: string[] = []) {
+      nodeFs.writeFileSync('main-gs.ts', source);
+      const { options } = parseArguments(['run', 'main-gs.ts', '--', ...runArgs]);
+      const merged = applyDefaults(options);
+      const compiled = await compileCommand(merged);
+      expect(compiled.errors).toEqual([]);
+      return runCommand(merged, compiled);
+    }
+
+    it("should return the program's exit code", async () => {
+      const code = await runSource(
+        'interface Proc { exit(code: number): void; }\n' +
+        'const proc = (globalThis as unknown as { process: Proc }).process;\nproc.exit(7);'
+      );
+
+      expect(code).toBe(7);
+    });
+
+    it('should pass the arguments after -- to the program', async () => {
+      const code = await runSource(
+        'interface Proc { argv: string[]; exit(code: number): void; }\n' +
+        'const proc = (globalThis as unknown as { process: Proc }).process;\n' +
+        'proc.exit(proc.argv[2] === "go" ? 0 : 9);',
+        ['go']
+      );
+
+      expect(code).toBe(0);
+    });
+
+    it('should fail without a binary to run', async () => {
+      const { options } = parseArguments(['run', '--gsTarget', 'cpp']);
+      const code = await runCommand(applyDefaults(options), { success: true, errors: [], warnings: [] });
+
+      expect(code).toBe(1);
+    });
   });
 });

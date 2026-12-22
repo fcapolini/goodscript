@@ -4,8 +4,10 @@
 
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { spawn } from 'child_process';
 import ts from 'typescript';
 import { CliOptions } from './options.js';
 import { Validator } from '../frontend/validator.js';
@@ -25,6 +27,10 @@ export interface CommandResult {
   success: boolean;
   errors: string[];
   warnings: string[];
+  /** Native binary built by a cpp compile */
+  binaryPath?: string;
+  /** JavaScript files emitted by a js compile */
+  jsFiles?: string[];
 }
 
 /**
@@ -150,8 +156,9 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     }
     
     // Use TypeScript's own compiler for js/ts targets
+    const jsFiles: string[] = [];
     if ((options.gsTarget === 'js' || options.gsTarget === 'ts') && generatedFiles.size === 0) {
-      await compileWithTypeScript(program, options, errors, warnings);
+      await compileWithTypeScript(program, options, errors, warnings, jsFiles);
     }
     
     // Write generated C++ files to dist/build/ (or dist/ if only generating code)
@@ -171,15 +178,16 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     }
     
     // Phase 6: Compile to binary (default for C++ target unless --gsCodegen)
+    let binaryPath: string | undefined;
     if (options.gsTarget === 'cpp' && !options.gsCodegen) {
-      await compileToBinary(generatedFiles, files, options, errors, warnings);
+      binaryPath = await compileToBinary(generatedFiles, files, options, errors, warnings);
     }
     
     if (errors.length === 0) {
       console.log('✅ Compilation successful');
     }
     
-    return { success: errors.length === 0, errors, warnings };
+    return { success: errors.length === 0, errors, warnings, binaryPath, jsFiles };
     
   } catch (err) {
     errors.push(`Fatal error: ${err instanceof Error ? err.message : String(err)}`);
@@ -194,7 +202,8 @@ async function compileWithTypeScript(
   program: ts.Program,
   options: CliOptions,
   errors: string[],
-  _warnings: string[]
+  _warnings: string[],
+  jsFiles: string[]
 ): Promise<void> {
   const outDir = options.outDir || 'dist';
   await fs.mkdir(outDir, { recursive: true });
@@ -205,6 +214,7 @@ async function compileWithTypeScript(
       // Write file callback (synchronous)
       const relativePath = path.relative(process.cwd(), fileName);
       fsSync.writeFileSync(fileName, data, 'utf-8');
+      if (fileName.endsWith('.js')) jsFiles.push(path.resolve(fileName));
       console.log(`  ✓ ${relativePath}`);
     },
     undefined, // cancellation token
@@ -240,35 +250,15 @@ async function compileToBinary(
   options: CliOptions,
   errors: string[],
   _warnings: string[]
-): Promise<void> {
+): Promise<string | undefined> {
   console.log('\n🔨 Compiling to native binary...');
   
   const buildDir = path.join(options.outDir || 'dist', 'build');
-  const distDir = options.outDir || 'dist';
   const vendorDir = path.join(PACKAGE_ROOT, 'vendor');
   const runtimeDir = path.join(PACKAGE_ROOT, 'runtime/cpp');
   const cppcoroDir = path.join(PACKAGE_ROOT, 'vendor/cppcoro/include');
   
-  // Determine output path (binary goes to dist/, not dist/build/)
-  let outputPath: string;
-  if (options.output) {
-    // User specified output (via -o or tsconfig.json goodscript.outFile)
-    // If relative path, make it relative to distDir; if absolute, use as-is
-    outputPath = path.isAbsolute(options.output) 
-      ? options.output 
-      : path.join(distDir, options.output);
-  } else if (sourceFiles.length > 0) {
-    // Default: use first TypeScript source file for binary name
-    // Example: src/main-gs.ts -> main, src/app-gs.ts -> app
-    const firstSourceFile = sourceFiles[0];
-    const basename = path.basename(firstSourceFile)
-      .replace(/-gs\.(tsx?)$/, '')  // Remove -gs.ts or -gs.tsx
-      .replace(/\.(ts|tsx|js|jsx)$/, '');  // Remove .ts, .tsx, .js, .jsx
-    outputPath = path.join(distDir, basename);
-  } else {
-    // Fallback
-    outputPath = path.join(distDir, 'a.out');
-  }
+  const outputPath = binaryOutputPath(sourceFiles, options);
   
   const compiler = new ZigCompiler(buildDir, vendorDir);
   
@@ -297,12 +287,88 @@ async function compileToBinary(
   if (result.success) {
     console.log(`✅ Binary compiled: ${result.outputPath}`);
     console.log(`   Build time: ${result.buildTime}ms`);
-  } else {
-    errors.push('Binary compilation failed');
-    for (const diag of result.diagnostics) {
-      errors.push(`  ${diag}`);
-    }
+    return outputPath;
   }
+  
+  errors.push('Binary compilation failed');
+  for (const diag of result.diagnostics) {
+    errors.push(`  ${diag}`);
+  }
+  return undefined;
+}
+
+/**
+ * Where the native binary goes (in dist/, not dist/build/)
+ */
+function binaryOutputPath(sourceFiles: string[], options: CliOptions): string {
+  const distDir = options.outDir || 'dist';
+  
+  if (options.output) {
+    // User specified output (via -o or tsconfig.json goodscript.outFile)
+    // If relative path, make it relative to distDir; if absolute, use as-is
+    return path.isAbsolute(options.output)
+      ? options.output
+      : path.join(distDir, options.output);
+  }
+  
+  if (sourceFiles.length > 0) {
+    // Default: use first TypeScript source file for binary name
+    // Example: src/main-gs.ts -> main, src/app-gs.ts -> app
+    const basename = path.basename(sourceFiles[0])
+      .replace(/-gs\.(tsx?)$/, '')  // Remove -gs.ts or -gs.tsx
+      .replace(/\.(ts|tsx|js|jsx)$/, '');  // Remove .ts, .tsx, .js, .jsx
+    return path.join(distDir, basename);
+  }
+  
+  return path.join(distDir, 'a.out');
+}
+
+/**
+ * Run what a successful compile produced, passing the program's arguments
+ * through, and resolve to its exit code
+ */
+export async function runCommand(
+  options: CliOptions,
+  compiled: CommandResult
+): Promise<number> {
+  let command: string;
+  let args: string[];
+  
+  if (options.gsTarget === 'cpp') {
+    if (!compiled.binaryPath) {
+      console.error('❌ No binary was built, so there is nothing to run');
+      return 1;
+    }
+    command = path.resolve(compiled.binaryPath);
+    args = options.runArgs ?? [];
+  } else {
+    // js: run the emitted file for the first input, or the only one emitted
+    const jsFiles = compiled.jsFiles ?? [];
+    const first = options.files[0] && path.parse(options.files[0]).name;
+    const entry = (first && jsFiles.find(f => path.parse(f).name === first))
+      ?? (jsFiles.length === 1 ? jsFiles[0] : undefined);
+    if (!entry) {
+      console.error('❌ Could not tell which file to run: name the entry file on the command line');
+      return 1;
+    }
+    command = process.execPath;
+    args = [entry, ...(options.runArgs ?? [])];
+  }
+  
+  return new Promise<number>((resolve) => {
+    const proc = spawn(command, args, { stdio: 'inherit' });
+    proc.on('error', (err) => {
+      console.error(`❌ Failed to run ${command}: ${err.message}`);
+      resolve(1);
+    });
+    proc.on('close', (code, signal) => {
+      resolve(code ?? (signal ? 128 + (signalNumber(signal) ?? 0) : 1));
+    });
+  });
+}
+
+function signalNumber(signal: NodeJS.Signals): number | undefined {
+  return os.constants.signals[signal];
 }
 
 /**

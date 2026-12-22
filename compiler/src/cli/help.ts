@@ -7,6 +7,7 @@ GoodScript Compiler v0.12.4
 
 USAGE:
   gsc [options] [files...]
+  gsc run [options] [files...] [-- program args...]
 
 DESCRIPTION:
   Compiles GoodScript/TypeScript files to native binaries or JavaScript.
@@ -25,6 +26,12 @@ COMMON EXAMPLES:
 
   gsc --gsTarget cpp --gsCodegen src/main-gs.ts
     Generate C++ code only (no compilation)
+
+  gsc run src/main-gs.ts
+    Compile and run (JavaScript by default)
+
+  gsc run --gsTarget cpp src/main-gs.ts -- --name world
+    Compile to a native binary, run it, and pass it "--name world"
 
   gsc --project tsconfig.json
     Use tsconfig.json configuration
@@ -82,6 +89,13 @@ EXAMPLES:
 
   Type-check only:
     gsc --noEmit src/**/*-gs.ts
+
+RUN:
+
+  gsc run compiles, then runs the result and exits with the program's exit
+  code. The compiler's progress goes to stderr so the program's stdout is
+  its own. Works with --gsTarget js and cpp (not with --gsCodegen, --watch,
+  --gsTriple or --gsValidateOnly). Arguments after -- go to the program.
 
 CONFIGURATION:
 

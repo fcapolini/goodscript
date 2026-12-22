@@ -3,11 +3,12 @@
 /**
  * GoodScript Compiler CLI (gsc)
  * 
- * Drop-in replacement for tsc with GoodScript-specific --gs* flags
+ * Drop-in replacement for tsc with GoodScript-specific --gs* flags,
+ * plus `gsc run` to compile and execute
  */
 
 import { parseArguments, mergeOptions, validateOptions, applyDefaults } from './options.js';
-import { compileCommand, watchCommand } from './commands.js';
+import { compileCommand, watchCommand, runCommand } from './commands.js';
 import { HELP_TEXT, VERSION_TEXT } from './help.js';
 
 async function main() {
@@ -58,6 +59,11 @@ async function main() {
     process.exit(1);
   }
   
+  // Keep the program's stdout clean: the compiler's progress goes to stderr
+  if (options.run) {
+    console.log = console.error;
+  }
+  
   // Execute command
   try {
     const result = options.watch 
@@ -79,6 +85,10 @@ async function main() {
         console.error(`  ${error}`);
       }
       process.exit(1);
+    }
+    
+    if (options.run && result.success) {
+      process.exit(await runCommand(options, result));
     }
     
     process.exit(result.success ? 0 : 1);
