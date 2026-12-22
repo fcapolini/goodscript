@@ -33,6 +33,7 @@ export type IRType =
   | { kind: 'intersection'; types: IRType[] }
   | { kind: 'typeAlias'; name: string; aliasedType: IRType }
   | { kind: 'nullable'; inner: IRType }
+  | { kind: 'tuple'; elements: IRType[] }
   | { kind: 'typeParam'; name: string; constraint?: IRType };  // T inside a generic function
 
 export enum PrimitiveType {

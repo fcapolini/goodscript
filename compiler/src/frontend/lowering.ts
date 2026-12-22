@@ -507,6 +507,16 @@ export class IRLowering {
     const name = node.name?.getText(sourceFile);
     if (!name) return null;
 
+    if (node.typeParameters?.length && node.heritageClauses?.length) {
+      this.unsupported(node, sourceFile, 'a generic class that extends or implements something is not supported yet');
+    }
+    if (node.typeParameters?.some(p => p.constraint || p.default)) {
+      // T extends Named works in functions, where the constraint tells members apart
+      for (const p of node.typeParameters) {
+        if (p.default) this.unsupported(p, sourceFile, 'a default for a type parameter is not supported yet');
+      }
+    }
+
     const fields: IRField[] = [];
     const parameterFields: IRField[] = [];
     const methods: Array<{ name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; isStatic: boolean }> = [];
@@ -593,6 +603,7 @@ export class IRLowering {
       constructor,
       extends: this.baseNames(node, ts.SyntaxKind.ExtendsKeyword)[0],
       implements: this.baseNames(node, ts.SyntaxKind.ImplementsKeyword),
+      ...(node.typeParameters?.length ? { typeParams: node.typeParameters.map(p => ({ name: p.name.text })) } : {}),
     };
   }
 
@@ -657,7 +668,6 @@ export class IRLowering {
     if (owner && ts.isFunctionLike(owner)) {
       owner.parameters.forEach((p, i) => {
         if (ts.isIdentifier(p.name)) return;
-        this.rejectTuple(p, this.typeChecker.getTypeAtLocation(p), this.sourceFileOf(p));
         const type = this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(p));
         statements.push(...this.destructure(p.name, exprs.identifier(`_param${i}`, type), false, sourceFile));
       });
@@ -875,9 +885,6 @@ export class IRLowering {
         loopPattern = decl.name as ts.BindingPattern;
         varName = this.freshName();
         const elementType = this.typeChecker.getTypeAtLocation(decl);
-        if (!this.typeChecker.getTypeAtLocation(node.expression).symbol?.name.startsWith('Map')) {
-          this.rejectTuple(decl, elementType, sourceFile);
-        }
         varType = decl.type
           ? this.lowerTypeNode(decl.type, sourceFile)
           : this.convertTsTypeToIRType(elementType);
@@ -896,8 +903,14 @@ export class IRLowering {
         this.unsupported(node, sourceFile, 'declare the loop variable in the for statement');
       }
       
-      // Get the iterable expression
-      const iterable = this.lowerExpression(node.expression, sourceFile);
+      // Get the iterable expression. Looping over map.entries() is looping over the map
+      const entriesOf = ts.isCallExpression(node.expression) && node.expression.arguments.length === 0 &&
+        ts.isPropertyAccessExpression(node.expression.expression) &&
+        node.expression.expression.name.text === 'entries' &&
+        this.typeChecker.getTypeAtLocation(node.expression.expression.expression).symbol?.name === 'Map'
+        ? node.expression.expression.expression
+        : undefined;
+      const iterable = this.lowerExpression(entriesOf ?? node.expression, sourceFile);
       
       // Get the body
       const body = ts.isBlock(node.statement)
@@ -1027,7 +1040,6 @@ export class IRLowering {
       const decl = node.declarationList.declarations[0];
       if (!decl.initializer) this.unsupported(decl, sourceFile, 'a pattern needs a value to take apart');
       const mutable = (node.declarationList.flags & ts.NodeFlags.Const) === 0;
-      this.rejectTuple(decl, this.typeChecker.getTypeAtLocation(decl.initializer), sourceFile);
       const type = decl.type
         ? this.lowerTypeNode(decl.type, sourceFile)
         : this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(decl.initializer));
@@ -1063,13 +1075,6 @@ export class IRLowering {
       { kind: 'label', name: `${name}_continue` },
     ];
     return [loop, { kind: 'label', name: `${name}_break` }];
-  }
-
-  /** A tuple has no C++ type yet, so taking one apart cannot work */
-  private rejectTuple(node: ts.Node, type: ts.Type, sourceFile: ts.SourceFile): void {
-    if (this.typeChecker.isTupleType(type)) {
-      this.unsupported(node, sourceFile, 'tuples are not supported yet: use an array or a class');
-    }
   }
 
   private freshName(): string {
@@ -1115,9 +1120,6 @@ export class IRLowering {
     if (ts.isArrayBindingPattern(pattern)) {
       pattern.elements.forEach((element, i) => {
         if (ts.isOmittedExpression(element)) return;
-        if (element.initializer) {
-          this.unsupported(element, sourceFile, 'default values in a pattern are not supported yet');
-        }
         const index = exprs.literal(i, types.number());
         if (element.dotDotDotToken) {
           const type = typeOf(element);
@@ -1130,23 +1132,49 @@ export class IRLowering {
           if (i > 1) this.unsupported(element, sourceFile, 'a Map entry has a key and a value only');
           take(element, exprs.memberAccess(source, i === 0 ? 'first' : 'second', i === 0 ? pair.key : pair.value),
             i === 0 ? pair.key : pair.value);
+        } else if (element.initializer) {
+          // The default is for an element past the end
+          const present = exprs.binary(BinaryOp.Lt, index,
+            exprs.memberAccess(source, 'length', types.number()), types.boolean());
+          const fallback = this.lowerExpression(element.initializer, sourceFile, type);
+          take(element, {
+            kind: 'conditional', condition: present,
+            thenExpr: exprs.indexAccess(source, index, type), elseExpr: fallback, type,
+          } as IRExpression, type);
         } else {
           take(element, exprs.indexAccess(source, index, type), type);
         }
       });
     } else {
+      const named = new Set<string>();
       for (const element of pattern.elements) {
-        if (element.initializer) {
-          this.unsupported(element, sourceFile, 'default values in a pattern are not supported yet');
-        }
         if (element.dotDotDotToken) {
-          this.unsupported(element, sourceFile, 'a rest element in an object pattern is not supported yet');
+          // { a, ...rest }: an object of the other properties
+          const type = typeOf(element);
+          if (type.kind !== 'struct') this.unsupported(element, sourceFile, 'a rest element needs an object type');
+          take(element, exprs.objectLiteral(type.fields.map(f => ({
+            key: f.name, value: exprs.memberAccess(source, f.name, f.type),
+          })), type), type);
+          continue;
         }
         const key = element.propertyName ?? element.name;
         if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) {
           this.unsupported(element, sourceFile, 'a computed property in a pattern is not supported yet');
         }
+        named.add(key.text);
         const type = typeOf(element);
+        if (element.initializer) {
+          // The default is for a property that may be missing: otherwise it never applies
+          const owner = this.typeChecker.getTypeAtLocation(pattern);
+          const property = this.typeChecker.getPropertyOfType(owner, key.text);
+          const declaredType = property && this.typeChecker.getTypeOfSymbolAtLocation(property, element);
+          if (declaredType && this.mayBeAbsent(declaredType)) {
+            const read = exprs.memberAccess(source, key.text, this.convertTsTypeToIRType(declaredType));
+            const fallback = this.lowerExpression(element.initializer, sourceFile, type);
+            take(element, exprs.binary(BinaryOp.Coalesce, read, fallback, type), type);
+            continue;
+          }
+        }
         take(element, exprs.memberAccess(source, key.text, type), type);
       }
     }
@@ -1596,13 +1624,14 @@ export class IRLowering {
       // 2. Fall back to contextual type (from return type, assignment, etc.)
       // 3. Fall back to type inference
       let fullType: IRType;
-      if (expectedType && expectedType.kind === 'array') {
+      if (expectedType && (expectedType.kind === 'array' || expectedType.kind === 'tuple')) {
         fullType = expectedType;
       } else {
         const contextualType = this.typeChecker.getContextualType(node);
         fullType = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
       }
       
+      if (fullType.kind === 'tuple') return expr.array(elements, fullType);
       const elementType = fullType.kind === 'array' ? fullType.element : types.void();
       const arrayType = types.array(elementType);
       return expr.array(elements, arrayType);
@@ -1890,7 +1919,6 @@ export class IRLowering {
           this.unsupported(p, sourceFile, 'a pattern with a default value or as a rest parameter is not supported yet');
         }
         const patternType = this.typeChecker.getTypeAtLocation(p);
-        this.rejectTuple(p, patternType, sourceFile);
         if (!p.type && paramType.kind === 'primitive' && paramType.type === PrimitiveType.Void) {
           paramType = this.convertTsTypeToIRType(patternType);
         }
@@ -2368,6 +2396,13 @@ export class IRLowering {
 
       // An enum is the number or string its members stand for
       const named = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
+      // An interface no class implements describes the shape of an object: it is that shape
+      const shape = named?.declarations?.find(ts.isInterfaceDeclaration);
+      if (shape && !typeNode.typeArguments && !this.nominalInterfaces.has(shape) &&
+          !shape.getSourceFile().isDeclarationFile && !shape.heritageClauses) {
+        const structural = this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
+        if (structural.kind === 'struct') return structural;
+      }
       if (named && named.flags & (ts.SymbolFlags.Enum | ts.SymbolFlags.EnumMember)) {
         return this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
       }
@@ -2421,12 +2456,31 @@ export class IRLowering {
         return types.set(element, Ownership.Value);
       }
 
-      return this.expandTypeAlias(typeNode, sourceFile) ?? types.class(name, Ownership.Own);
+      const expanded = this.expandTypeAlias(typeNode, sourceFile);
+      if (expanded) return expanded;
+      // Box<number>: a generic class with the types it is given
+      if (typeNode.typeArguments?.length && named?.declarations?.some(ts.isClassDeclaration)) {
+        return {
+          ...types.class(name, Ownership.Own),
+          typeArgs: typeNode.typeArguments.map(a => this.lowerTypeNode(a, sourceFile)),
+        } as IRType;
+      }
+      return types.class(name, Ownership.Own);
     }
 
     if (ts.isArrayTypeNode(typeNode)) {
       const element = this.lowerTypeNode(typeNode.elementType, sourceFile);
       return types.array(element, Ownership.Value);
+    }
+
+    if (ts.isTupleTypeNode(typeNode)) {
+      if (typeNode.elements.some(e => ts.isRestTypeNode(e) || ts.isOptionalTypeNode(e) || ts.isNamedTupleMember(e) && (e.dotDotDotToken || e.questionToken))) {
+        this.unsupported(typeNode, sourceFile, 'a tuple with optional or rest elements is not supported yet');
+      }
+      return {
+        kind: 'tuple',
+        elements: typeNode.elements.map(e => this.lowerTypeNode(ts.isNamedTupleMember(e) ? e.type : e, sourceFile)),
+      };
     }
 
     // Function type: (x: number) => number
@@ -2671,6 +2725,15 @@ export class IRLowering {
       return types.promise(types.void());
     }
     
+    // A tuple: a fixed list of values of types of their own
+    if (this.typeChecker.isTupleType(tsType)) {
+      const parts = this.typeChecker.getTypeArguments(tsType as ts.TypeReference);
+      return {
+        kind: 'tuple',
+        elements: parts.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t), visited)),
+      };
+    }
+
     // Check for array types (BEFORE general Object check!)
     if (this.typeChecker.isArrayType(tsType)) {
       const typeArgs = this.typeChecker.getTypeArguments(tsType as ts.TypeReference);
@@ -2707,7 +2770,12 @@ export class IRLowering {
             (ts.isInterfaceDeclaration(decl) && this.nominalInterfaces.has(decl))) {
           const className = tsType.symbol.name;
           // Default to 'own' ownership for class instances created with 'new'
-          return types.class(className, Ownership.Own);
+          const given = this.typeChecker.isArrayType(tsType) ? [] : ((tsType as ts.TypeReference).typeArguments ?? []);
+          const generic = ts.isClassDeclaration(decl) && decl.typeParameters?.length && given.length > 0;
+          return generic
+            ? { ...types.class(className, Ownership.Own), typeArgs: given.map(t =>
+                this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t), visited)) } as IRType
+            : types.class(className, Ownership.Own);
         }
       }
     }

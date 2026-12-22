@@ -104,5 +104,22 @@ console.log(b.size);
 console.log(b.double());
 `, mode)).toEqual(['3', '6']);
     });
+
+    it('should use an interface as the type of an object literal', () => {
+      expect(cpp.run(`
+interface Point { x: number; y: number; }
+function sum(p: Point): number { return p.x + p.y; }
+function origin(): Point { return { x: 0, y: 1 }; }
+const p: Point = { x: 1, y: 2 };
+const q: Point = { ...p, y: 5 };
+console.log(p.x);
+console.log(sum(p));
+console.log(sum({ x: 3, y: 4 }));
+console.log(origin().y);
+console.log(q.y);
+const all: Point[] = [p, q];
+console.log(all.length);
+`, mode)).toEqual(['1', '3', '7', '1', '5', '2']);
+    });
   });
 });

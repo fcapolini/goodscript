@@ -70,6 +70,7 @@ export class CppCodegen {
   private currentFunctionReturnType: IRType | null = null;  // Track current function return type for nullopt returns
   private hierarchy = new Hierarchy([]);
   private userClassNames = new Set<string>();
+  private templateDefinitions: Array<() => void> = []; // generic definitions, for the end of the header
   private currentBaseClass: string | undefined;  // What 'super' refers to
   private currentClass: IRClassDecl | undefined;
   private inConstructor = false;
@@ -88,6 +89,11 @@ export class CppCodegen {
       return `${name}_`;
     }
     return name;
+  }
+
+  /** A method name: only C++'s own keywords clash with it, not the standard library's names */
+  private methodName(name: string): string {
+    return CPP_KEYWORDS.has(name) ? `${name}_` : name;
   }
 
   /**
@@ -234,7 +240,7 @@ export class CppCodegen {
     // Forward declarations for classes
     for (const decl of module.declarations) {
       if (decl.kind === 'class') {
-        this.emit(`class ${decl.name};`);
+        this.emit(`${this.templatePrefix(decl)}class ${decl.name};`);
       }
     }
     if (module.declarations.some(d => d.kind === 'class')) {
@@ -280,6 +286,9 @@ export class CppCodegen {
       this.emit('');
     };
     module.declarations.forEach(declare);
+
+    // What a template needs written out where it is declared: after every type it uses
+    for (const definition of this.templateDefinitions.splice(0)) definition();
 
     for (const { name, type } of module.globals ?? []) {
       this.emit(`extern ${this.generateCppType(type)} ${this.sanitizeIdentifier(name)};`);
@@ -363,10 +372,25 @@ export class CppCodegen {
     }
   }
 
+  /** `template <typename T> ` for a generic class, else nothing */
+  private templatePrefix(cls: IRClassDecl): string {
+    return cls.typeParams?.length ? `template <${cls.typeParams.map(p => `typename ${p.name}`).join(', ')}> ` : '';
+  }
+
+  /** Box<T> out of line, as C++ wants it in the name of a member */
+  private classScope(cls: IRClassDecl): string {
+    const name = this.sanitizeIdentifier(cls.name);
+    return cls.typeParams?.length ? `${name}<${cls.typeParams.map(p => p.name).join(', ')}>` : name;
+  }
+
   private generateHeaderFunction(func: IRFunctionDecl): void {
-    // A template is defined where it is declared, for every file that calls it
+    // A template is defined in the header, for every file that calls it, once
+    // the types its body uses are declared
     if (func.typeParams?.length) {
-      this.generateSourceFunction(func, true);
+      const prefix = `template <${func.typeParams.map(p => `typename ${p.name}`).join(', ')}>`;
+      const returnType = this.generateCppType(func.returnType);
+      this.emit(`${prefix} ${returnType} ${this.sanitizeIdentifier(func.name)}(${this.generateDeclaredParams(func.params)});`);
+      this.templateDefinitions.push(() => { this.generateSourceFunction(func, true); this.emit(''); });
       return;
     }
     const returnType = this.generateCppType(func.returnType);
@@ -386,7 +410,7 @@ export class CppCodegen {
     const related = this.hierarchy.isRelated(cls);
     const inherited = this.hierarchy.inheritedFields(cls);
     const className = this.sanitizeIdentifier(cls.name);
-    this.emit(`class ${className}${inheritance} {`);
+    this.emit(`${this.templatePrefix(cls)}class ${className}${inheritance} {`);
     this.emit('public:');
     this.indent++;
 
@@ -405,13 +429,13 @@ export class CppCodegen {
       const modifier = method.isStatic ? 'static ' : related ? 'virtual ' : '';
       const returnType = this.generateCppType(method.returnType);
       const params = this.generateDeclaredParams(method.params);
-      this.emit(`${modifier}${returnType} ${this.sanitizeIdentifier(method.name)}(${params});`);
+      this.emit(`${modifier}${returnType} ${this.methodName(method.name)}(${params});`);
     }
     for (const { method, from } of this.hierarchy.forwardedMethods(cls)) {
       const returnType = this.generateCppType(method.returnType);
       const params = method.params.map(p => this.generateParam(p)).join(', ');
       const args = method.params.map(p => this.sanitizeIdentifier(p.name)).join(', ');
-      const name = this.sanitizeIdentifier(method.name);
+      const name = this.methodName(method.name);
       this.emit(`${returnType} ${name}(${params}) override { return ${this.sanitizeIdentifier(from)}::${name}(${args}); }`);
     }
 
@@ -430,6 +454,11 @@ export class CppCodegen {
 
     this.indent--;
     this.emit('};');
+
+    // A generic class is defined in the header whole
+    if (cls.typeParams?.length) {
+      this.templateDefinitions.push(() => { this.generateSourceClass(cls, true); });
+    }
   }
 
   private generateHeaderInterface(iface: IRInterfaceDecl): void {
@@ -453,7 +482,7 @@ export class CppCodegen {
     for (const method of iface.methods) {
       const returnType = this.generateCppType(method.returnType);
       const params = this.generateDeclaredParams(method.params);
-      this.emit(`virtual ${returnType} ${this.sanitizeIdentifier(method.name)}(${params}) = 0;`);
+      this.emit(`virtual ${returnType} ${this.methodName(method.name)}(${params}) = 0;`);
     }
 
     this.emit('');
@@ -558,7 +587,7 @@ export class CppCodegen {
         this.generateSourceFunction(decl);
         break;
       case 'class':
-        this.generateSourceClass(decl);
+        if (!decl.typeParams?.length) this.generateSourceClass(decl);
         break;
       case 'interface':
         // Interfaces are header-only (no source file implementation needed)
@@ -725,7 +754,8 @@ export class CppCodegen {
       }
     }
 
-    this.emit(`${className}::${className}(${params.map(p => this.generateCppParam(p)).join(', ')})`);
+    if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
+    this.emit(`${this.classScope(cls)}::${className}(${params.map(p => this.generateCppParam(p)).join(', ')})`);
     this.indent++;
     inits.forEach((init, i) => this.emit(`${i === 0 ? ': ' : ', '}${init}`));
     this.indent--;
@@ -747,7 +777,7 @@ export class CppCodegen {
     this.emit('');
   }
 
-  private generateSourceClass(cls: IRClassDecl): void {
+  private generateSourceClass(cls: IRClassDecl, _inHeader = false): void {
     this.currentBaseClass = cls.extends;
     this.currentClass = cls;
     this.inConstructor = false;
@@ -809,7 +839,7 @@ export class CppCodegen {
 
     // Method implementations
     for (const method of cls.methods) {
-      const staticMod = `${this.sanitizeIdentifier(cls.name)}::`; // static ones too, which the class declares
+      const staticMod = `${this.classScope(cls)}::`; // static ones too, which the class declares
       const returnType = this.generateCppType(method.returnType);
       const params = method.params.map(p => this.generateCppParam(p)).join(', ');
       
@@ -817,7 +847,8 @@ export class CppCodegen {
       const previousReturnType = this.currentFunctionReturnType;
       this.currentFunctionReturnType = method.returnType;
       
-      this.emit(`${returnType} ${staticMod}${this.sanitizeIdentifier(method.name)}(${params}) {`);
+      if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
+      this.emit(`${returnType} ${staticMod}${this.methodName(method.name)}(${params}) {`);
       this.indent++;
       this.emitCellParams(method.params);
       this.generateFunctionBody(method.body, method.async);
@@ -2089,6 +2120,13 @@ export class CppCodegen {
       case 'indexAccess': {
         const obj = this.generateExpression(expr.object);
         const index = this.generateExpression(expr.index);
+        // A tuple is read by a constant position
+        if (expr.object.type.kind === 'tuple') {
+          if (expr.index.kind !== 'literal' || typeof expr.index.value !== 'number') {
+            throw new Error('a tuple can only be read at a position written as a number');
+          }
+          return `std::get<${expr.index.value}>(${obj})`;
+        }
         // Use safe get_or_default() method instead of operator[] to match JavaScript semantics
         // Cast index to int if it's a number type to avoid ambiguous overload
         const finalIndex = `static_cast<int>(${index})`;
@@ -2105,6 +2143,9 @@ export class CppCodegen {
         const elements = expr.elements.map((el: IRExpression) => this.generateExpression(el)).join(', ');
         // Infer element type from the array type
         const arrayType = expr.type;
+        if (arrayType.kind === 'tuple') {
+          return `${this.generateCppType(arrayType)}{ ${elements} }`;
+        }
         if (arrayType.kind === 'array') {
           const elementType = this.generateCppType(arrayType.element);
           return `gs::Array<${elementType}>{ ${elements} }`;
@@ -2155,11 +2196,14 @@ export class CppCodegen {
         }
         
         // For user-defined classes in GC mode, use new to allocate on heap
+        const made = expr.type.kind === 'class' && expr.type.typeArgs?.length
+          ? this.templateName({ ...expr.type, name: className })
+          : className;
         if (this.mode === 'gc') {
           // Parenthesized, so that `new A().n` reads as (new A())->n
-          return `(new ${className}(${args}))`;
+          return `(new ${made}(${args}))`;
         } else {
-          return `gs::make_shared<${className}>(${args})`;
+          return `gs::make_shared<${made}>(${args})`;
         }
       }
       
@@ -2459,6 +2503,9 @@ export class CppCodegen {
       case 'new':
         return this.generateNew(expr.className, expr.args, expr.type);
       case 'array': {
+        if (expr.type.kind === 'tuple') {
+          return `${this.generateCppType(expr.type)}{ ${expr.elements.map(e => this.generateExpr(e)).join(', ')} }`;
+        }
         // Extract element type from array type
         const elementType = expr.type.kind === 'array' ? expr.type.element : types.void();
         return `gs::Array<${this.generateCppType(elementType)}>{ ${expr.elements.map(e => this.generateExpr(e)).join(', ')} }`;
@@ -2629,9 +2676,11 @@ export class CppCodegen {
         return this.generatePrimitiveType(type.type);
       case 'class':
       case 'interface':
-        return this.generatePointerType(type.name, type.ownership);
+        return this.generatePointerType(this.templateName(type), type.ownership);
       case 'typeParam':
         return type.name;
+      case 'tuple':
+        return `std::tuple<${type.elements.map(e => this.generateCppType(e)).join(', ')}>`;
       case 'struct':
         return this.getOrCreateStructType(type.fields);
       case 'array':
@@ -2729,6 +2778,13 @@ export class CppCodegen {
     const present = type.types.filter(t => !this.isNullType(t));
     return present.length === 1 && present.length < type.types.length &&
       (present[0].kind === 'class' || present[0].kind === 'interface');
+  }
+
+  /** Box<double> for a generic class given its types, else just the name */
+  private templateName(type: Extract<IRType, { kind: 'class' | 'interface' }>): string {
+    return type.typeArgs?.length
+      ? `${type.name}<${type.typeArgs.map(a => this.generateCppType(a)).join(', ')}>`
+      : type.name;
   }
 
   private generatePointerType(typeName: string, ownership?: Ownership): string {

@@ -111,6 +111,51 @@ for (const [key, value] of m) { total += value; console.log(key); }
 console.log(total);
 `, mode)).toEqual(['a', 'b', '3']);
     });
+
+    it('should use default values and object rest elements', () => {
+      expect(cpp.run(`
+const xs: number[] = [1];
+const [a = 10, b = 20] = xs;
+console.log(a);
+console.log(b);
+class Opts { n?: number; label: string = 'x'; }
+const o = new Opts();
+const { n = 7, label = 'y' } = o;
+console.log(n);
+console.log(label);
+const p = { x: 1, y: 2, z: 3 };
+const { x, ...others } = p;
+console.log(x);
+console.log(others.y + others.z);
+`, mode)).toEqual(['1', '20', '7', 'x', '1', '5']);
+    });
+
+    it('should loop over map.entries()', () => {
+      expect(cpp.run(`
+const m = new Map<string, number>();
+m.set('a', 1);
+m.set('b', 2);
+for (const [k, v] of m.entries()) { console.log(k + v); }
+`, mode)).toEqual(['a1', 'b2']);
+    });
+
+    it('should use tuples', () => {
+      expect(cpp.run(`
+function pair(): [number, string] { return [1, 'a']; }
+const [n, s] = pair();
+console.log(n);
+console.log(s);
+const t: [string, number, boolean] = ['x', 2, true];
+console.log(t[0]);
+console.log(t[1] + 1);
+console.log(t[2]);
+t[1] = 9;
+console.log(t[1]);
+const [first, , third] = t;
+console.log(first);
+console.log(third);
+`, mode)).toEqual(['1', 'a', 'x', '3', 'true', '9', 'x', 'true']);
+    });
   });
 });
 
@@ -120,9 +165,7 @@ describe('Destructuring the compiler cannot translate yet', () => {
   const generate = (source: string) => () => cpp.generate(source, 'gc');
 
   it.each([
-    ['a default value', 'const xs: number[] = [2, 3];\nconst [a = 1] = xs;', 'default values'],
-    ['a tuple', 'function f(): [number, string] { return [1, "a"]; }\nconst [n, s] = f();', 'tuples'],
-    ['an object rest element', 'class P { x: number = 1; y: number = 2; }\nconst { x, ...others } = new P();', 'rest element'],
+    ['a computed property', 'const k = "x";\nconst { [k]: v } = { x: 1 };', 'computed property'],
     ['a module variable used by a function', 'const [a, b] = [1, 2];\nfunction f(): number { return a + b; }', 'used by a function'],
     ['a pattern as an arrow expression parameter', 'const f = ([a, b]: number[]): number => a + b;', 'function body in braces'],
   ])('should reject %s', (_, source, text) => {

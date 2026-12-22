@@ -88,3 +88,61 @@ console.log(nameOf(new Named()));
     });
   });
 });
+
+describe.skipIf(!hasCompiler())('Generic classes in generated C++', () => {
+  const cpp = new CppHarness();
+  afterAll(() => cpp.dispose());
+
+  describe.each(['gc', 'ownership'] as const)('%s mode', mode => {
+    it('should make a class of the types it is given', () => {
+      expect(cpp.run(`
+class Box<T> {
+  value: T;
+  constructor(v: T) { this.value = v; }
+  get(): T { return this.value; }
+  set(v: T): void { this.value = v; }
+}
+const b = new Box<number>(5);
+console.log(b.get());
+b.set(7);
+console.log(b.value);
+const s = new Box('hi');
+console.log(s.get());
+`, mode)).toEqual(['5', '7', 'hi']);
+    });
+
+    it('should hold collections and use the class as a type', () => {
+      expect(cpp.run(`
+class Stack<T> {
+  items: T[] = [];
+  push(x: T): void { this.items.push(x); }
+  pop(): T { return this.items.pop()!; }
+  size(): number { return this.items.length; }
+}
+function fill(s: Stack<string>): void { s.push('a'); s.push('b'); }
+const st = new Stack<string>();
+fill(st);
+console.log(st.size());
+console.log(st.pop());
+const boxes: Stack<number>[] = [new Stack<number>()];
+boxes[0].push(4);
+console.log(boxes[0].size());
+`, mode)).toEqual(['2', 'b', '1']);
+    });
+
+    it('should have several type parameters and return the class with them turned around', () => {
+      expect(cpp.run(`
+class Pair<A, B> {
+  first: A;
+  second: B;
+  constructor(a: A, b: B) { this.first = a; this.second = b; }
+  swap(): Pair<B, A> { return new Pair<B, A>(this.second, this.first); }
+}
+const p = new Pair<number, string>(1, 'a');
+const q = p.swap();
+console.log(q.first);
+console.log(q.second);
+`, mode)).toEqual(['a', '1']);
+    });
+  });
+});
