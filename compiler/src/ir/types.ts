@@ -34,6 +34,7 @@ export type IRType =
   | { kind: 'typeAlias'; name: string; aliasedType: IRType }
   | { kind: 'nullable'; inner: IRType }
   | { kind: 'tuple'; elements: IRType[] }
+  | { kind: 'generator'; element: IRType }  // what a function* gives: a sequence made as it is read
   | { kind: 'typeParam'; name: string; constraint?: IRType };  // T inside a generic function
 
 export enum PrimitiveType {
@@ -463,6 +464,7 @@ export enum UnaryOp {
   BitNot = '~',
   Typeof = 'typeof',
   Await = 'await',
+  Yield = 'yield',
   PreIncrement = 'pre++',
   PreDecrement = 'pre--',
   PostIncrement = 'post++',

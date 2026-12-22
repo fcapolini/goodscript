@@ -1482,6 +1482,10 @@ export class IRLowering {
       return expr.literal(node.text, types.string());
     }
 
+    if (ts.isTaggedTemplateExpression(node)) {
+      return this.lowerTaggedTemplate(node, sourceFile);
+    }
+
     // Template literals (e.g., `Hello, ${name}!`)
     if (ts.isTemplateExpression(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       return this.lowerTemplateExpression(node, sourceFile);
@@ -1535,6 +1539,14 @@ export class IRLowering {
     if (ts.isTypeOfExpression(node)) {
       const operand = this.lowerExpr(node.expression, sourceFile);
       return expr.unary(UnaryOp.Typeof, operand, types.string());
+    }
+
+    // yield value, in a function*
+    if (ts.isYieldExpression(node)) {
+      if (node.asteriskToken || !node.expression) {
+        this.unsupported(node, sourceFile, 'write yield with a value; yield* is not supported yet');
+      }
+      return expr.unary(UnaryOp.Yield, this.lowerExpr(node.expression, sourceFile), types.void());
     }
 
     // Await expression
@@ -2013,9 +2025,29 @@ export class IRLowering {
     return expr.call(setter, [value], types.void());
   }
 
+  /** `"x" in o`: whether the type of o has the property, which is only in doubt if it is optional */
+  private lowerIn(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
+    if (!ts.isStringLiteralLike(node.left)) {
+      this.unsupported(node, sourceFile, 'in needs the property name written as a string');
+    }
+    const owner = this.typeChecker.getTypeAtLocation(node.right);
+    if (owner.isUnion()) {
+      this.unsupported(node, sourceFile, 'in on a union of object types is not supported yet');
+    }
+    const key = node.left.text;
+    const property = this.typeChecker.getPropertyOfType(owner, key);
+    const yes = expr.literal(true, types.boolean());
+    if (!property) return expr.literal(false, types.boolean());
+    const propertyType = this.typeChecker.getTypeOfSymbolAtLocation(property, node.right);
+    if (!(property.flags & ts.SymbolFlags.Optional) && !this.mayBeAbsent(propertyType)) return yes;
+    const read = expr.fieldAccess(this.lowerExpr(node.right, sourceFile), key, this.convertTsTypeToIRType(propertyType), false);
+    return expr.binary(BinaryOp.Ne, read, expr.literal(null, types.void()), types.boolean());
+  }
+
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
     const accessor = this.lowerAccessorAssignment(node, sourceFile);
     if (accessor) return accessor;
+    if (node.operatorToken.kind === ts.SyntaxKind.InKeyword) return this.lowerIn(node, sourceFile);
     const compound = this.getCompoundAssignmentOp(node.operatorToken.kind);
     if (compound) {
       // x += y is x = x + y, which needs a target that is safe to read twice
@@ -2437,6 +2469,13 @@ export class IRLowering {
         return types.array(element, Ownership.Value);
       }
 
+      if (name === 'TemplateStringsArray') return types.array(types.string(), Ownership.Value);
+
+      // A generator: the sequence a function* gives
+      if (['Generator', 'IterableIterator', 'Iterable', 'IterableIterator'].includes(name) && typeNode.typeArguments?.length) {
+        return { kind: 'generator', element: this.lowerTypeNode(typeNode.typeArguments[0], sourceFile) };
+      }
+
       // Promise type
       if (name === 'Promise' && typeNode.typeArguments) {
         const resultType = this.lowerTypeNode(typeNode.typeArguments[0], sourceFile);
@@ -2716,6 +2755,16 @@ export class IRLowering {
     
     // Check for Promise types (BEFORE general Object check!)
     // This prevents TypeScript from trying to expand Promise's internal types
+    if (tsType.symbol?.name === 'TemplateStringsArray') return types.array(types.string());
+
+    if (tsType.symbol && ['Generator', 'IterableIterator'].includes(tsType.symbol.name)) {
+      const [element] = (tsType as ts.TypeReference).typeArguments ?? [];
+      return {
+        kind: 'generator',
+        element: element ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element), visited) : types.void(),
+      };
+    }
+
     if (tsType.symbol && tsType.symbol.name === 'Promise') {
       const typeArgs = (tsType as ts.TypeReference).typeArguments;
       if (typeArgs && typeArgs.length >= 1) {
@@ -2838,6 +2887,64 @@ export class IRLowering {
     }
 
     return result;
+  }
+
+  /**
+   * tag`a${x}b`: String.raw joins the text as it was written, and a function of
+   * the program's is called with the pieces of text as an array, then the values
+   */
+  private lowerTaggedTemplate(node: ts.TaggedTemplateExpression, sourceFile: ts.SourceFile): IRExpr {
+    const template = node.template;
+    const pieces = ts.isNoSubstitutionTemplateLiteral(template)
+      ? [template]
+      : [template.head, ...template.templateSpans.map(s => s.literal)];
+    const values = ts.isNoSubstitutionTemplateLiteral(template)
+      ? []
+      : template.templateSpans.map(s => s.expression);
+
+    const isRaw = ts.isPropertyAccessExpression(node.tag) && node.tag.name.text === 'raw' &&
+      ts.isIdentifier(node.tag.expression) && node.tag.expression.text === 'String';
+    if (isRaw) {
+      let result: IRExpr = expr.literal(this.rawText(pieces[0], sourceFile), types.string());
+      values.forEach((value, i) => {
+        result = expr.binary(BinaryOp.Add, result, this.convertToString(this.lowerExpr(value, sourceFile)), types.string());
+        const text = this.rawText(pieces[i + 1], sourceFile);
+        if (text) result = expr.binary(BinaryOp.Add, result, expr.literal(text, types.string()), types.string());
+      });
+      return result;
+    }
+
+    const callee = this.lowerExpr(node.tag, sourceFile);
+    const signature = this.typeChecker.getResolvedSignature(node);
+    const declaration = signature?.getDeclaration();
+    if (!declaration || declaration.getSourceFile().isDeclarationFile) {
+      this.unsupported(node, sourceFile, 'only String.raw and functions of the program can tag a template');
+    }
+    const strings = expr.array(
+      pieces.map(p => expr.literal(p.text, types.string())), types.array(types.string())
+    );
+    const params = declaration.parameters;
+    const rest = params[params.length - 1]?.dotDotDotToken ? params[params.length - 1] : undefined;
+    const fixed = (rest ? params.length - 1 : params.length) - 1; // values before a rest parameter
+    const lowered = values.map(v => this.lowerExpr(v, sourceFile));
+    const args = [strings, ...lowered.slice(0, fixed)];
+    if (rest) {
+      const element = signature && signature.parameters.length > 0
+        ? this.typeChecker.getTypeOfSymbolAtLocation(signature.parameters[signature.parameters.length - 1], node)
+        : undefined;
+      const restType = element && this.typeChecker.isArrayType(element)
+        ? types.array(this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(
+            this.typeChecker.getTypeArguments(element as ts.TypeReference)[0])))
+        : types.array(types.number());
+      args.push(expr.array(lowered.slice(fixed), restType));
+    }
+    return expr.call(callee, args, this.inferType(node));
+  }
+
+  /** The text of a piece of a template as written: `a\n${` is a\n, with the backslash */
+  private rawText(piece: ts.TemplateLiteralLikeNode, sourceFile: ts.SourceFile): string {
+    const written = piece.getText(sourceFile);
+    return written.slice(1, written.endsWith('${') ? -2 : -1);
   }
 
   private convertToString(expr: IRExpr): IRExpr {

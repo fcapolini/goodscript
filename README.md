@@ -72,8 +72,10 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * Import paths must be string literals — no dynamic `import(expr)` (GS127)
 
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
-* Labeled statements, generators (`function*`, `yield`), `do … while`, `enum`, `namespace`, `static` properties
-* The operators `**`, bitwise (`&`, `|`, `~`, …), `??=`, `instanceof`, `in`, and BigInt literals, regular expressions, tagged templates
+* `namespace`, BigInt literals and regular expressions
+* `yield*`, async generators, `for await`, static accessors, and generic classes with a base class or default type parameters
+
+Structural interfaces (no `extends`, no type arguments) are compiled as plain structs, so assigning one copies it, unlike JavaScript, which shares the reference. Use a class when you need shared identity.
 
 **Important differences from JavaScript:**
 
@@ -461,7 +463,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1248 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1289 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -478,7 +480,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1248 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1289 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -593,10 +595,11 @@ pnpm dev
 - [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred
 - [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
 - [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
-- [ ] Language features the validator accepts but the compiler rejects with "not supported yet": getters/setters, labeled statements, generators, `do … while`, `enum`, `namespace`, `static` properties, the `**`, bitwise, `instanceof` and `in` operators, `??=`, BigInt literals, regular expressions and tagged templates
+- [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
+- [ ] Still rejected with "not supported yet": `namespace`, BigInt literals, regular expressions (need PCRE2 linked into the build), `yield*`, async generators, `for await`
 - [ ] Borrow locks do not yet cover early exits inside `switch` cases or the StringBuilder-optimised `for` loop; reads there fail at runtime if the target is gone
-- [ ] Destructuring defaults and object rest elements, tuples, `Map.entries()`, and an interface-typed object literal (`const p: Point = { x: 1 }`) still do not compile
-- [ ] Generic classes, interfaces and methods (generic functions compile, as C++ templates)
+- [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, interface-typed object literals, and generic classes
+- [ ] Generic interfaces, generic methods, and generic classes with a base class
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [ ] Module system integration beyond the current per-file namespaces and imports
 - [ ] VS Code extension (not started)

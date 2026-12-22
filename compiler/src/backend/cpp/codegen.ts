@@ -65,6 +65,7 @@ export class CppCodegen {
   private currentNamespace: string[] = [];
   private structRegistry = new Map<string, { name: string; fields: Array<{ name: string; type: IRType }> }>();
   private structCounter = 0;
+  private isGeneratorContext = false; // in a function*, where return is co_return too
   private isAsyncContext = false;  // Track if we're in an async function (for co_return vs return)
   private variableTypes = new Map<string, IRType>();  // Track variable types for identifier resolution
   private currentFunctionReturnType: IRType | null = null;  // Track current function return type for nullopt returns
@@ -210,6 +211,10 @@ export class CppCodegen {
       this.emit('#include "runtime/cpp/ownership/gs_runtime.hpp"');
     }
     
+    if (this.moduleUsesGenerators(module)) {
+      this.emit('#include <cppcoro/generator.hpp>');
+    }
+
     // cppcoro for async/await support (if module contains async functions)
     if (this.moduleUsesAsync(module)) {
       this.emit('#include <cppcoro/task.hpp>');
@@ -325,6 +330,12 @@ export class CppCodegen {
     return 'GOODSCRIPT_' + basename
       .replace(/[\/\.\-]/g, '_')  // Replace slashes, dots, and dashes with underscores
       .toUpperCase() + '_HPP_';
+  }
+
+  private moduleUsesGenerators(module: IRModule): boolean {
+    return module.declarations.some(decl =>
+      (decl.kind === 'function' && decl.returnType.kind === 'generator') ||
+      (decl.kind === 'class' && decl.methods.some(m => m.returnType.kind === 'generator')));
   }
 
   private moduleUsesAsync(module: IRModule): boolean {
@@ -625,7 +636,7 @@ export class CppCodegen {
     this.emit(`${returnType} ${this.sanitizeIdentifier(func.name)}(${params}) {`);
     this.indent++;
     this.emitCellParams(func.params);
-    this.generateFunctionBody(func.body, func.async);
+    this.generateFunctionBody(func.body, func.async, func.returnType.kind === 'generator');
     this.indent--;
     this.emit('}');
     
@@ -851,7 +862,7 @@ export class CppCodegen {
       this.emit(`${returnType} ${staticMod}${this.methodName(method.name)}(${params}) {`);
       this.indent++;
       this.emitCellParams(method.params);
-      this.generateFunctionBody(method.body, method.async);
+      this.generateFunctionBody(method.body, method.async, method.returnType.kind === 'generator');
       this.indent--;
       this.emit('}');
       
@@ -898,10 +909,12 @@ export class CppCodegen {
   /**
    * Generate C++ code from AST-level function body
    */
-  private generateFunctionBody(body: IRFunctionBody | IRBlock, isAsync?: boolean): void {
+  private generateFunctionBody(body: IRFunctionBody | IRBlock, isAsync?: boolean, isGenerator = false): void {
     // Track if we're in an async function for co_return vs return
     const wasAsync = this.isAsyncContext;
     this.isAsyncContext = isAsync ?? false;
+    const wasGenerator = this.isGeneratorContext;
+    this.isGeneratorContext = isGenerator;
     
     // Support both old IRBlock format (from tests) and new IRFunctionBody format
     if ('statements' in body) {
@@ -916,6 +929,7 @@ export class CppCodegen {
     }
     
     this.isAsyncContext = wasAsync;
+    this.isGeneratorContext = wasGenerator;
   }
 
   /**
@@ -1012,7 +1026,7 @@ export class CppCodegen {
       
       case 'return':
         if (stmt.value) {
-          const returnKeyword = this.isAsyncContext ? 'co_return' : 'return';
+          const returnKeyword = this.isAsyncContext || this.isGeneratorContext ? 'co_return' : 'return';
           
           // Check if we're returning null from a function with optional return type
           const isNullReturn = stmt.value.kind === 'literal' && (stmt.value as IRLiteral).value === null;
@@ -1034,7 +1048,7 @@ export class CppCodegen {
             this.emit(`${returnKeyword} ${valueCode};`);
           }
         } else {
-          const returnKeyword = this.isAsyncContext ? 'co_return' : 'return';
+          const returnKeyword = this.isAsyncContext || this.isGeneratorContext ? 'co_return' : 'return';
           this.emit(`${returnKeyword};`);
         }
         break;
@@ -1838,6 +1852,7 @@ export class CppCodegen {
           // typeof in GoodScript returns a string
           return `gs::typeOf(${operand})`;
         }
+        if (expr.operator === 'yield') return `(co_yield ${operand})`;
         return `(${this.applyUnary(expr.operator, operand)})`;
       }
       
@@ -2292,7 +2307,7 @@ export class CppCodegen {
   private generateTerminator(term: IRTerminator): void {
     switch (term.kind) {
       case 'return':
-        const returnKeyword = this.isAsyncContext ? 'co_return' : 'return';
+        const returnKeyword = this.isAsyncContext || this.isGeneratorContext ? 'co_return' : 'return';
         if (term.value) {
           this.emit(`${returnKeyword} ${this.generateExpr(term.value)};`);
         } else {
@@ -2689,6 +2704,8 @@ export class CppCodegen {
         return `gs::Map<${this.generateCppType(type.key)}, ${this.generateCppType(type.value)}>`;
       case 'set':
         return `gs::Set<${this.generateCppType(type.element)}>`;
+      case 'generator':
+        return `cppcoro::generator<${this.generateCppType(type.element)}>`;
       case 'promise':
         // Promise<T> → cppcoro::task<T>
         return `cppcoro::task<${this.generateCppType(type.resultType)}>`;
