@@ -64,7 +64,7 @@ export class CppHarness {
       '-I', path.join(root, 'vendor/mps/src'),
       '-I', path.join(root, 'vendor/cppcoro/include'),
       '-I', path.join(root, 'vendor/cpp-httplib'),
-      path.join(out, 'main.cpp'), ...(mode === 'gc' ? [this.buildCollector()] : []), '-o', binary,
+      path.join(out, 'main.cpp'), ...this.cppcoroSources(out), ...(mode === 'gc' ? [this.buildCollector()] : []), '-o', binary,
     ], { stdio: 'pipe' });
     return binary;
   }
@@ -81,6 +81,15 @@ export class CppHarness {
       stdout: result.stdout.toString(),
       stderr: result.stderr.toString(),
     };
+  }
+
+  // Async programs link the few cppcoro sources that are not header-only
+  private cppcoroSources(out: string): string[] {
+    const generated = fs.readdirSync(out).filter(f => /\.[ch]pp$/.test(f))
+      .map(f => fs.readFileSync(path.join(out, f), 'utf8'));
+    if (!generated.some(code => code.includes('cppcoro/'))) return [];
+    return ['lightweight_manual_reset_event.cpp', 'spin_wait.cpp', 'spin_mutex.cpp']
+      .map(file => path.join(root, 'vendor/cppcoro/lib', file));
   }
 
   // The GC runtime links against the vendored collector
