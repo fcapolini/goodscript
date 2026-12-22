@@ -138,6 +138,7 @@ describe('Reads through a use<T> (GS307)', () => {
     ['a read in a closure made inside the test', 'function f(r: use<N>): () => number { if (r) { return () => r.id; } return () => 0; }'],
     ['a read after an await that follows the test', 'async function f(r: use<N>): Promise<number> { if (r) { await Promise.resolve(); return r.id; } return 0; }'],
     ['a read after an await that follows an early return', 'async function f(r: use<N>): Promise<number> { if (!r) return 0; await Promise.resolve(); return r.id; }'],
+    ['a read in a loop that awaits, tested before the loop', 'async function f(r: use<N>): Promise<number> { let t = 0; if (r) { for (let i = 0; i < 2; i++) { t += r.id; await Promise.resolve(); } } return t; }'],
     ['a non-null assertion', 'function f(r: use<N>): number { return r!.id; }'],
   ])('should report %s', (_, source) => {
     expect(flagged(source).length).toBeGreaterThan(0);
@@ -157,6 +158,8 @@ describe('Reads through a use<T> (GS307)', () => {
     ['a field with ?.', 'function f(): number | undefined { return h.borrowed?.id; }'],
     ['a read after an await, tested again', 'async function f(r: use<N>): Promise<number> { await Promise.resolve(); if (r) { return r.id; } return 0; }'],
     ['a read before an await', 'async function f(r: use<N>): Promise<number> { if (r) { const id = r.id; await Promise.resolve(); return id; } return 0; }'],
+    ['a read in a loop that awaits, tested inside the loop', 'async function f(r: use<N>): Promise<number> { let t = 0; for (let i = 0; i < 2; i++) { if (r) { t += r.id; } await Promise.resolve(); } return t; }'],
+    ['a read in a loop without an await, tested before the loop', 'function f(r: use<N>): number { let t = 0; if (r) { for (let i = 0; i < 2; i++) { t += r.id; } } return t; }'],
     ['an owned reference', 'function f(r: own<N>): number { return r.id; }'],
     ['a shared reference', 'function f(r: share<N>): number { return r.id; }'],
     ['an unannotated borrow', 'function f(r: N): number { return r.id; }'],

@@ -585,6 +585,28 @@ function awaitBetween(from: number, node: ts.Node): boolean {
     else ts.forEachChild(child, visit);
   };
   if (fn) ts.forEachChild(fn, visit);
+  if (found) return true;
+
+  // In a loop, an await later in the body has run before the next round: a test
+  // made before the loop does not hold inside it
+  for (let at: ts.Node | undefined = node.parent; at && at !== fn; at = at.parent) {
+    if ((ts.isForStatement(at) || ts.isForOfStatement(at) || ts.isForInStatement(at) ||
+         ts.isWhileStatement(at) || ts.isDoStatement(at)) && from < at.getStart() &&
+        containsAwait(at)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function containsAwait(root: ts.Node): boolean {
+  let found = false;
+  const visit = (child: ts.Node) => {
+    if (found) return;
+    if (ts.isAwaitExpression(child)) found = true;
+    else if (!ts.isFunctionLike(child)) ts.forEachChild(child, visit);
+  };
+  ts.forEachChild(root, visit);
   return found;
 }
 
