@@ -16,8 +16,7 @@ describe('Expressions the compiler cannot translate', () => {
     ['a function expression', 'const f = function () { return 1; };', 'function'],
     ['a spread property of a call', 'function f() { return { x: 1 }; } const b = { ...f() };', '...f()'],
     ['a method in an object literal', 'const o = { f() { return 1; } };', 'f()'],
-    ['bitwise not', 'const a: number = 1; const b = ~a;', '~a'],
-    ['an unsupported operator', 'let a: number = 1; const b = a ** 2;', 'a ** 2'],
+    ['an unsupported operator', 'const o = { a: 1 }; const b = "a" in o;', '"a" in o'],
     ['incrementing an array element', 'const a: number[] = [1]; const b = a[0]++;', 'a[0]++'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

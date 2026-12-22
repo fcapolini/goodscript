@@ -75,6 +75,9 @@ function isAsserted(node: ts.Expression): boolean {
 const ARITHMETIC = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
   ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken,
+  ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.AmpersandToken, ts.SyntaxKind.BarToken,
+  ts.SyntaxKind.CaretToken, ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken,
+  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
 ]);
 
 /** Variables, properties, elements and arithmetic on them: reading twice has no effect */
@@ -97,9 +100,19 @@ function isRepeatable(node: ts.Expression): boolean {
     node.kind === ts.SyntaxKind.ThisKeyword;
 }
 
+/** The method that reads or writes a property declared with get or set */
+function accessorName(isGet: boolean, property: string): string {
+  return `${isGet ? 'get' : 'set'}_${property}`;
+}
+
+/** The module variable that holds a class's static property */
+function staticName(className: string, property: string): string {
+  return `${className}__${property}`;
+}
+
 /** A statement that only concerns types and names */
 function isTypeOnly(node: ts.Statement): boolean {
-  return ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) ||
+  return ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node) ||
     ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ||
     (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) ||
     (ts.isFunctionDeclaration(node) && !node.body) || isAmbient(node);
@@ -109,6 +122,7 @@ export class IRLowering {
   private builder = new IRBuilder();
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
+  private pendingStatics: Array<{ name: string; type: IRType; initializer?: IRExpression }> = [];
   private temporaries = 0; // numbers the variables destructuring makes up
   private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
   private moduleVariables = new Map<string, ts.Declaration>(); // of the file being lowered
@@ -269,14 +283,15 @@ export class IRLowering {
         }
       } else {
         const decl = this.lowerDeclaration(node, sourceFile);
+        for (const { name, type, initializer } of this.pendingStatics.splice(0)) {
+          globals.push({ name, type });
+          if (initializer) initStatements.push({ kind: 'assignment', target: name, value: initializer });
+        }
         if (decl) {
           declarations.push(decl);
         } else if (ts.isStatement(node)) {
           // Handle all top-level statements (not just expression statements)
-          const stmt = this.lowerStatementAST(node, sourceFile);
-          if (stmt) {
-            initStatements.push(stmt);
-          }
+          initStatements.push(...this.lowerStatementsOf(node, sourceFile));
         }
       }
     });
@@ -499,8 +514,19 @@ export class IRLowering {
 
     for (const member of node.members) {
       if (ts.isPropertyDeclaration(member)) {
+        // A static property is a module variable of its own, named for its class
         if (member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)) {
-          this.unsupported(member, sourceFile, 'static properties are not supported yet');
+          const staticType = member.type
+            ? this.lowerDeclared(member, sourceFile)
+            : this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(this.typeChecker.getTypeAtLocation(member)));
+          this.pendingStatics.push({
+            name: staticName(name, member.name.getText(sourceFile)),
+            type: staticType,
+            initializer: member.initializer
+              ? this.lowerExpression(member.initializer, sourceFile, staticType)
+              : undefined,
+          });
+          continue;
         }
         const fieldName = member.name.getText(sourceFile);
         const fieldType = this.lowerDeclared(member, sourceFile);
@@ -538,6 +564,20 @@ export class IRLowering {
       } else if (ts.isMethodDeclaration(member)) {
         const method = this.lowerMethod(member, sourceFile);
         if (method) methods.push(method);
+      } else if (ts.isGetAccessor(member) || ts.isSetAccessor(member)) {
+        // An accessor is a pair of methods, and reading or writing the property calls them
+        if (member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)) {
+          this.unsupported(member, sourceFile, 'static accessors are not supported yet');
+        }
+        const isGet = ts.isGetAccessor(member);
+        this.currentFunctionIsAsync = false;
+        methods.push({
+          name: accessorName(isGet, member.name.getText(sourceFile)),
+          params: isGet ? [] : this.lowerParams(member, sourceFile),
+          returnType: isGet ? this.lowerReturnType(member, sourceFile) : types.void(),
+          body: member.body ? this.lowerFunctionBody(member.body, sourceFile) : this.builder.functionBody([]),
+          isStatic: false,
+        });
       } else if (!ts.isSemicolonClassElement(member) && !ts.isIndexSignatureDeclaration(member)) {
         // Getters, setters and static blocks
         this.unsupported(member, sourceFile, 'this class member is not supported yet');
@@ -876,18 +916,29 @@ export class IRLowering {
       return shared ? { ...loop, cell: true } as IRStatement : loop;
     }
 
-    if ((ts.isBreakStatement(node) || ts.isContinueStatement(node)) && node.label) {
-      this.unsupported(node, sourceFile, 'labels are not supported yet');
-    }
-
     // Break statement
     if (ts.isBreakStatement(node)) {
-      return stmts.break();
+      return node.label ? { kind: 'break', label: node.label.text } : stmts.break();
     }
 
     // Continue statement
     if (ts.isContinueStatement(node)) {
-      return stmts.continue();
+      return node.label ? { kind: 'continue', label: node.label.text } : stmts.continue();
+    }
+
+    // do { ... } while (cond) is a loop whose first round skips the test. A
+    // continue still reaches the test, because it runs the increment first
+    if (ts.isDoStatement(node)) {
+      const first = this.freshName();
+      const yes = exprs.literal(true, types.boolean());
+      const no = exprs.literal(false, types.boolean());
+      return stmts.for(
+        stmts.variableDeclaration(first, types.boolean(), yes, true),
+        exprs.binary(BinaryOp.Or, exprs.identifier(first, types.boolean()),
+          this.lowerExpression(node.expression, sourceFile), types.boolean()),
+        exprs.binary(BinaryOp.Assign, exprs.identifier(first, types.boolean()), no, types.boolean()),
+        this.lowerStatements([node.statement])
+      );
     }
 
     // Nested function declaration
@@ -987,8 +1038,31 @@ export class IRLowering {
       const e = (ts.isParenthesizedExpression(node.expression) ? node.expression.expression : node.expression) as ts.BinaryExpression;
       return this.destructuringAssignment(e.left as ts.ArrayLiteralExpression | ts.ObjectLiteralExpression, e.right, sourceFile);
     }
+    if (ts.isLabeledStatement(node)) return this.lowerLabeled(node, sourceFile);
     const lowered = this.lowerStatementAST(node, sourceFile);
     return lowered ? [lowered] : [];
+  }
+
+  /**
+   * `outer: for (...)`: a break or continue naming the label is a goto, to just after the
+   * loop or to the end of its body
+   */
+  private lowerLabeled(node: ts.LabeledStatement, sourceFile: ts.SourceFile): IRStatement[] {
+    const inner = node.statement;
+    if (!ts.isIterationStatement(inner, false) || ts.isForInStatement(inner)) {
+      this.unsupported(node, sourceFile, 'only a loop can be labeled');
+    }
+    const name = node.label.text;
+    const [loop, ...more] = this.lowerStatementsOf(inner, sourceFile);
+    if (!loop || more.length > 0 || !('body' in loop) || !Array.isArray(loop.body)) {
+      this.unsupported(node, sourceFile, 'only a loop can be labeled');
+    }
+    // The body is closed in a block, so that the label does not skip a declaration
+    loop.body = [
+      { kind: 'block', statements: loop.body },
+      { kind: 'label', name: `${name}_continue` },
+    ];
+    return [loop, { kind: 'label', name: `${name}_break` }];
   }
 
   /** A tuple has no C++ type yet, so taking one apart cannot work */
@@ -1327,6 +1401,15 @@ export class IRLowering {
   private narrowed(node: ts.Expression, value: IRExpr): IRExpr {
     const isRead = (ts.isIdentifier(node) && node.text !== 'undefined') ||
       ts.isPropertyAccessExpression(node);
+    // `if (x instanceof B)` makes x a B where it was an A: the variable still holds an A
+    if (isRead && ts.isIdentifier(node) && value.type.kind === 'class') {
+      const symbol = this.typeChecker.getSymbolAtLocation(node);
+      const declared = symbol && this.typeChecker.getTypeOfSymbol(symbol);
+      const held = declared && this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(declared));
+      if (held?.kind === 'class' && held.name !== value.type.name && !isAssignedOrTested(node)) {
+        return { kind: 'cast', value: { ...value, type: held }, type: value.type } as IRExpr;
+      }
+    }
     if (!this.strictNulls || !isRead || !isOptionalType(value.type)) return value;
     const here = this.typeChecker.getTypeAtLocation(node);
     if (isAssignedOrTested(node) || isUnknown(here) || this.mayBeAbsent(here)) return value;
@@ -1470,9 +1553,28 @@ export class IRLowering {
 
     // Property access (including optional chaining)
     if (ts.isPropertyAccessExpression(node)) {
+      // Color.Red: an enum member is its value
+      const member = this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.find(ts.isEnumMember);
+      if (member) {
+        const value = this.typeChecker.getConstantValue(member);
+        if (value === undefined) this.unsupported(node, sourceFile, 'an enum member needs a constant value');
+        return expr.literal(value, typeof value === 'string' ? types.string() : types.number());
+      }
+      // A.count: a static property is a variable of the module
+      const declared = this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.find(
+        (d): d is ts.PropertyDeclaration => ts.isPropertyDeclaration(d) &&
+          !!d.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword) && ts.isClassDeclaration(d.parent));
+      if (declared && declared.parent.name) {
+        return expr.variable(staticName(declared.parent.name.text, node.name.text), 0, this.inferType(node));
+      }
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
       const optional = !!node.questionDotToken;  // true for optional chaining (obj?.field)
+      if (this.accessorOf(node)) {
+        const type = this.inferType(node);
+        const getter = expr.fieldAccess(object, accessorName(true, property), types.function([], type), optional);
+        return expr.call(getter, [], type);
+      }
       let type = this.asDeclared(node.name, this.inferType(node));
       // A number, string or boolean read through ?. is empty when the object is
       if (optional && this.strictNulls && this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
@@ -1851,7 +1953,41 @@ export class IRLowering {
     } as IRExpr;
   }
 
+  /** The property is declared with get or set, in the program */
+  private accessorOf(node: ts.PropertyAccessExpression): boolean {
+    return !!this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.some(d =>
+      (ts.isGetAccessor(d) || ts.isSetAccessor(d)) && !d.getSourceFile().isDeclarationFile);
+  }
+
+  /** `o.x = v` and `o.x += v` for an accessor are calls of its setter */
+  private lowerAccessorAssignment(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    if (!ts.isPropertyAccessExpression(node.left) || !this.accessorOf(node.left)) return undefined;
+    const kind = node.operatorToken.kind;
+    const compound = this.getCompoundAssignmentOp(kind);
+    if (kind !== ts.SyntaxKind.EqualsToken && !compound) {
+      const assigns = kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+      if (assigns) {
+        this.unsupported(node, sourceFile, 'use = or an arithmetic assignment on a property with get and set');
+      }
+      return undefined;
+    }
+    if (compound && !isRepeatable(node.left)) {
+      this.unsupported(node, sourceFile,
+        `${node.operatorToken.getText(sourceFile)} reads its target twice, which is only safe without calls, ++ or --`);
+    }
+    const object = this.lowerExpr(node.left.expression, sourceFile);
+    const type = this.inferType(node.left);
+    const right = this.lowerExpr(node.right, sourceFile, type);
+    const value = compound
+      ? expr.binary(compound, this.lowerExpr(node.left, sourceFile), right, type)
+      : right;
+    const setter = expr.fieldAccess(object, accessorName(false, node.left.name.text), types.function([type], types.void()), false);
+    return expr.call(setter, [value], types.void());
+  }
+
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
+    const accessor = this.lowerAccessorAssignment(node, sourceFile);
+    if (accessor) return accessor;
     const compound = this.getCompoundAssignmentOp(node.operatorToken.kind);
     if (compound) {
       // x += y is x = x + y, which needs a target that is safe to read twice
@@ -1866,6 +2002,21 @@ export class IRLowering {
       const value = expr.binary(
         compound, target, this.lowerExpr(node.right, sourceFile), target.type
       );
+      return expr.binary(BinaryOp.Assign, target, value, target.type);
+    }
+
+    // a ??= b is a = a ?? b, and the same for ||= and &&=
+    const logical = node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionEqualsToken ? BinaryOp.Coalesce
+      : node.operatorToken.kind === ts.SyntaxKind.BarBarEqualsToken ? BinaryOp.Or
+      : node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken ? BinaryOp.And
+      : null;
+    if (logical) {
+      if (!isRepeatable(node.left)) {
+        this.unsupported(node, sourceFile,
+          `${node.operatorToken.getText(sourceFile)} reads its target twice, which is only safe without calls, ++ or --`);
+      }
+      const target = this.lowerExpr(node.left, sourceFile);
+      const value = expr.binary(logical, target, this.lowerExpr(node.right, sourceFile), target.type);
       return expr.binary(BinaryOp.Assign, target, value, target.type);
     }
 
@@ -1913,6 +2064,13 @@ export class IRLowering {
       case ts.SyntaxKind.AsteriskEqualsToken: return BinaryOp.Mul;
       case ts.SyntaxKind.SlashEqualsToken: return BinaryOp.Div;
       case ts.SyntaxKind.PercentEqualsToken: return BinaryOp.Mod;
+      case ts.SyntaxKind.AsteriskAsteriskEqualsToken: return BinaryOp.Pow;
+      case ts.SyntaxKind.AmpersandEqualsToken: return BinaryOp.BitAnd;
+      case ts.SyntaxKind.BarEqualsToken: return BinaryOp.BitOr;
+      case ts.SyntaxKind.CaretEqualsToken: return BinaryOp.BitXor;
+      case ts.SyntaxKind.LessThanLessThanEqualsToken: return BinaryOp.Shl;
+      case ts.SyntaxKind.GreaterThanGreaterThanEqualsToken: return BinaryOp.Shr;
+      case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken: return BinaryOp.UShr;
       default: return null;
     }
   }
@@ -2131,6 +2289,14 @@ export class IRLowering {
       case ts.SyntaxKind.AsteriskToken: return BinaryOp.Mul;
       case ts.SyntaxKind.SlashToken: return BinaryOp.Div;
       case ts.SyntaxKind.PercentToken: return BinaryOp.Mod;
+      case ts.SyntaxKind.AsteriskAsteriskToken: return BinaryOp.Pow;
+      case ts.SyntaxKind.InstanceOfKeyword: return BinaryOp.InstanceOf;
+      case ts.SyntaxKind.AmpersandToken: return BinaryOp.BitAnd;
+      case ts.SyntaxKind.BarToken: return BinaryOp.BitOr;
+      case ts.SyntaxKind.CaretToken: return BinaryOp.BitXor;
+      case ts.SyntaxKind.LessThanLessThanToken: return BinaryOp.Shl;
+      case ts.SyntaxKind.GreaterThanGreaterThanToken: return BinaryOp.Shr;
+      case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken: return BinaryOp.UShr;
       case ts.SyntaxKind.EqualsEqualsEqualsToken: return BinaryOp.Eq;
       case ts.SyntaxKind.ExclamationEqualsEqualsToken: return BinaryOp.Ne;
       case ts.SyntaxKind.LessThanToken: return BinaryOp.Lt;
@@ -2153,6 +2319,7 @@ export class IRLowering {
       case ts.SyntaxKind.MinusToken: return UnaryOp.Neg;
       case ts.SyntaxKind.ExclamationToken: return UnaryOp.Not;
       case ts.SyntaxKind.PlusToken: return UnaryOp.Plus;
+      case ts.SyntaxKind.TildeToken: return UnaryOp.BitNot;
       default: return this.unsupported(node, sourceFile);
     }
   }
@@ -2198,6 +2365,12 @@ export class IRLowering {
       if (name === 'string') return types.string();
       if (name === 'boolean') return types.boolean();
       if (name === 'void') return types.void();
+
+      // An enum is the number or string its members stand for
+      const named = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
+      if (named && named.flags & (ts.SymbolFlags.Enum | ts.SymbolFlags.EnumMember)) {
+        return this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
+      }
 
       // Type parameter of a generic function
       const referred = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
@@ -2423,6 +2596,12 @@ export class IRLowering {
     }
     
     // (the type of `this` is a type parameter too, but not one anyone declared)
+    // An enum is the number or string its members stand for
+    if (tsType.flags & ts.TypeFlags.EnumLike) {
+      const members = tsType.isUnion() ? tsType.types : [tsType];
+      if (members.every(m => m.flags & ts.TypeFlags.StringLike)) return types.string();
+      return types.number();
+    }
     if (tsType.flags & ts.TypeFlags.TypeParameter &&
         tsType.symbol?.declarations?.some(ts.isTypeParameterDeclaration)) {
       const bound = tsType.getConstraint();

@@ -1,9 +1,22 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 
 namespace gs {
+
+// JavaScript's ToInt32 and ToUint32, which the bitwise operators apply to their operands
+inline int32_t toInt32(double x) {
+  if (!std::isfinite(x)) return 0;
+  double m = std::fmod(std::trunc(x), 4294967296.0);
+  if (m < 0) m += 4294967296.0;
+  return static_cast<int32_t>(static_cast<uint32_t>(m));
+}
+
+inline uint32_t toUint32(double x) {
+  return static_cast<uint32_t>(toInt32(x));
+}
 
 /**
  * Math - Mathematical functions and constants

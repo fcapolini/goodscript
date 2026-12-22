@@ -181,6 +181,17 @@ shared_ptr<T> assert_type(const weak_ptr<S>& value, const char* name) {
   return assert_type<T>(value.lock(), name);
 }
 
+// `value instanceof T` for a class hierarchy
+template<typename T, typename S>
+bool is_type(const std::shared_ptr<S>& value) {
+  return std::dynamic_pointer_cast<T>(value) != nullptr;
+}
+
+template<typename T, typename S>
+bool is_type(const weak_ptr<S>& value) {
+  return is_type<T>(value.lock());
+}
+
 /**
  * Helper to create shared_ptr
  */

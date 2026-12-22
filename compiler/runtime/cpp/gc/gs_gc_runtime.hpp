@@ -147,5 +147,11 @@ inline T* assert_type(S* value, const char* name) {
   return result;
 }
 
+// `value instanceof T` for a class hierarchy
+template<typename T, typename S>
+inline bool is_type(S* value) {
+  return dynamic_cast<T*>(value) != nullptr;
+}
+
 } // namespace gs
 

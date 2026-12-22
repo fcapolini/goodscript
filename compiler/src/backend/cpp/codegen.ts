@@ -69,6 +69,7 @@ export class CppCodegen {
   private variableTypes = new Map<string, IRType>();  // Track variable types for identifier resolution
   private currentFunctionReturnType: IRType | null = null;  // Track current function return type for nullopt returns
   private hierarchy = new Hierarchy([]);
+  private userClassNames = new Set<string>();
   private currentBaseClass: string | undefined;  // What 'super' refers to
   private currentClass: IRClassDecl | undefined;
   private inConstructor = false;
@@ -123,6 +124,8 @@ export class CppCodegen {
     this.mode = mode;
     this.sourceMap = sourceMap;
     this.hierarchy = new Hierarchy(program.modules);
+    this.userClassNames = new Set(program.modules.flatMap(m => m.declarations)
+      .filter((d): d is IRClassDecl => d.kind === 'class').map(d => d.name));
     // The topmost class of a hierarchy that shares 'this' enables it for all
     this.sharedThisRoots = new Set(
       program.modules.flatMap(m => m.declarations)
@@ -631,6 +634,7 @@ export class CppCodegen {
       case UnaryOp.PostDecrement: return `${operand}--`;
       case UnaryOp.PreIncrement: return `++${operand}`;
       case UnaryOp.PreDecrement: return `--${operand}`;
+      case UnaryOp.BitNot: return `static_cast<double>(~gs::toInt32(${operand}))`;
       default: return `${op}${operand}`;
     }
   }
@@ -805,7 +809,7 @@ export class CppCodegen {
 
     // Method implementations
     for (const method of cls.methods) {
-      const staticMod = method.isStatic ? '' : `${this.sanitizeIdentifier(cls.name)}::`;
+      const staticMod = `${this.sanitizeIdentifier(cls.name)}::`; // static ones too, which the class declares
       const returnType = this.generateCppType(method.returnType);
       const params = method.params.map(p => this.generateCppParam(p)).join(', ');
       
@@ -1211,11 +1215,15 @@ export class CppCodegen {
       }
       
       case 'break':
-        this.emit('break;');
+        this.emit(stmt.label ? `goto ${stmt.label}_break;` : 'break;');
         break;
       
       case 'continue':
-        this.emit('continue;');
+        this.emit(stmt.label ? `goto ${stmt.label}_continue;` : 'continue;');
+        break;
+
+      case 'label':
+        this.emit(`${stmt.name}:;`);
         break;
       
       case 'block':
@@ -1759,6 +1767,30 @@ export class CppCodegen {
           }
         }
         
+        // ** and the bitwise operators, which work on 32-bit integers as in JavaScript
+        switch (expr.operator) {
+          case BinaryOp.InstanceOf: {
+            const target = expr.right.kind === 'identifier' ? expr.right.name : undefined;
+            const source = this.objectName(expr.left.type);
+            if (!target || !source) return `false`;
+            if (source === target) return `(${left} != nullptr)`;
+            if (!this.hierarchy.isPolymorphic(source) || !this.hierarchy.isPolymorphic(target)) return `false`;
+            return `gs::is_type<${this.sanitizeIdentifier(target)}>(${left})`;
+          }
+          case BinaryOp.Pow:
+            return `std::pow(static_cast<double>(${left}), static_cast<double>(${right}))`;
+          case BinaryOp.BitAnd:
+          case BinaryOp.BitOr:
+          case BinaryOp.BitXor:
+            return `static_cast<double>(gs::toInt32(${left}) ${expr.operator} gs::toInt32(${right}))`;
+          case BinaryOp.Shl:
+            return `static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(gs::toInt32(${left})) << (gs::toUint32(${right}) & 31)))`;
+          case BinaryOp.Shr:
+            return `static_cast<double>(gs::toInt32(${left}) >> (gs::toUint32(${right}) & 31))`;
+          case BinaryOp.UShr:
+            return `static_cast<double>(gs::toUint32(${left}) >> (gs::toUint32(${right}) & 31))`;
+        }
+
         // Special handling for division: always use floating-point division
         // This matches JavaScript semantics where / always produces a number
         if (expr.operator === BinaryOp.Div) {
@@ -1941,6 +1973,11 @@ export class CppCodegen {
         if (expr.object.kind === 'identifier' && expr.object.name === 'super' && this.currentBaseClass) {
           const suffix = expr.type.kind === 'function' && !expr.field ? '' : '_';
           return `${this.sanitizeIdentifier(this.currentBaseClass)}::${member}${suffix}`;
+        }
+
+        // A.make(): a static method of one of the program's classes
+        if (expr.object.kind === 'identifier' && this.userClassNames.has(expr.object.name)) {
+          return `${this.sanitizeIdentifier(expr.object.name)}::${member}`;
         }
 
         // Special handling for Math static methods

@@ -444,6 +444,14 @@ export enum BinaryOp {
   And = '&&',
   Or = '||',
   Coalesce = '??',
+  Pow = '**',
+  InstanceOf = 'instanceof',
+  BitAnd = '&',
+  BitOr = '|',
+  BitXor = '^',
+  Shl = '<<',
+  Shr = '>>',
+  UShr = '>>>',
   Assign = '=',
 }
 
@@ -451,6 +459,7 @@ export enum UnaryOp {
   Not = '!',
   Neg = '-',
   Plus = '+',
+  BitNot = '~',
   Typeof = 'typeof',
   Await = 'await',
   PreIncrement = 'pre++',
@@ -496,8 +505,9 @@ export type IRStatement =
   | { kind: 'switch'; expression: IRExpression; cases: Array<{ values: IRExpression[] | 'default'; body: IRStatement[] }>; location?: { line: number; column: number } }
   | { kind: 'for'; init: IRStatement | null; condition?: IRExpression; increment?: IRExpression; body: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'for-of'; variable: string; variableType: IRType; iterable: IRExpression; body: IRStatement[]; cell?: boolean; location?: { line: number; column: number } }
-  | { kind: 'break'; location?: { line: number; column: number } }
-  | { kind: 'continue'; location?: { line: number; column: number } }
+  | { kind: 'break'; label?: string; location?: { line: number; column: number } }
+  | { kind: 'continue'; label?: string; location?: { line: number; column: number } }
+  | { kind: 'label'; name: string }  // where a labeled break or continue goes to
   | { kind: 'try'; tryBlock: IRStatement[]; catchClause?: { variable: string; variableType: IRType; body: IRStatement[] }; finallyBlock?: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'throw'; expression: IRExpression; location?: { line: number; column: number } }
   | { kind: 'block'; statements: IRStatement[]; location?: { line: number; column: number } }
