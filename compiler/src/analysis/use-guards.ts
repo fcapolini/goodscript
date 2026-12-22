@@ -159,37 +159,102 @@ export class UseGuards {
     return found;
   }
 
+  /** A variable, `this`, or a chain of fields: what the backend can hold */
+  static isTsChain(node: ts.Expression): boolean {
+    node = UseGuards.tsWithoutWrappers(node);
+    if (ts.isIdentifier(node) || node.kind === ts.SyntaxKind.ThisKeyword) return true;
+    return ts.isPropertyAccessExpression(node) && !node.questionDotToken &&
+      UseGuards.isTsChain(node.expression);
+  }
+
+  /** Does the code write to the reference, or to something that leads to it? */
+  private static tsAssigns(code: ts.Node | ts.Node[], key: string): boolean {
+    if (Array.isArray(code)) return code.some(node => UseGuards.tsAssigns(node, key));
+    let found = false;
+    const visit = (node: ts.Node) => {
+      if (found) return;
+      if (ts.isBinaryExpression(node) && UseGuards.isTsAssignment(node.operatorToken.kind) &&
+          UseGuards.isTsChain(node.left) &&
+          UseGuards.overlaps(UseGuards.tsKey(node.left), key)) {
+        found = true;
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(code);
+    return found;
+  }
+
+  private static isTsAssignment(kind: ts.SyntaxKind): boolean {
+    return kind === ts.SyntaxKind.EqualsToken ||
+      kind === ts.SyntaxKind.QuestionQuestionEqualsToken ||
+      kind === ts.SyntaxKind.BarBarEqualsToken ||
+      kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken;
+  }
+
+  /** Does the backend take a lock on `key` for this if? */
+  private static ifHolds(statement: ts.IfStatement, key: string): boolean {
+    const cond = UseGuards.fromTs(statement.expression);
+    if (UseGuards.holds(cond, key, true) && !UseGuards.tsAssigns(statement.thenStatement, key)) return true;
+    if (!UseGuards.holds(cond, key, false)) return false;
+    if (statement.elseStatement) return !UseGuards.tsAssigns(statement.elseStatement, key);
+    if (!UseGuards.tsExits(statement.thenStatement)) return false;
+    const block = statement.parent;
+    if (!ts.isBlock(block) && !ts.isSourceFile(block)) return false;
+    const rest = [...block.statements].slice(block.statements.indexOf(statement) + 1);
+    return !UseGuards.tsAssigns(rest, key);
+  }
+
   /**
-   * Is `node` only reached when `target` has been tested, with no `await` since?
-   * A test holds until the next await; after it the target needs testing again.
+   * Is `node` read where the backend holds `target`? That is in an `if` branch,
+   * or after an early exit, where the condition says the reference is there,
+   * with no `await` since, outside any closure, and without the code assigning
+   * to the reference. Anything else has to read through `?.`.
    */
   static isGuardedTs(node: ts.Node, target: ts.Expression): boolean {
+    if (!UseGuards.isTsChain(target)) return false;
     const key = UseGuards.tsKey(target);
     const within = (outer: ts.Node | undefined) =>
       !!outer && node.getStart() >= outer.getStart() && node.getEnd() <= outer.getEnd();
     // The test counts from the end of its condition, and holds the reference
-    const tested = (condition: ts.Expression, when: boolean) =>
+    const tested = (condition: ts.Expression, when: boolean, region: ts.Node | ts.Node[]) =>
       UseGuards.holds(UseGuards.fromTs(condition), key, when) &&
-      !UseGuards.awaitBetween(condition.getEnd(), node);
+      !UseGuards.awaitBetween(condition.getEnd(), node) &&
+      !UseGuards.tsAssigns(region, key);
+
+    // The right side of && or || in an if's condition, where the left side holds
+    // the reference and the if holds it for a branch
+    const inCondition = (at: ts.Node): boolean => {
+      if (!ts.isBinaryExpression(at) || !within(at.right)) return false;
+      const op = at.operatorToken.kind;
+      const isAnd = op === ts.SyntaxKind.AmpersandAmpersandToken;
+      if (!isAnd && op !== ts.SyntaxKind.BarBarToken) return false;
+      if (!UseGuards.holds(UseGuards.fromTs(at.left), key, isAnd) ||
+          UseGuards.awaitBetween(at.left.getEnd(), node)) return false;
+      // Up through the && and || around it to the if
+      let top: ts.Node = at;
+      while (ts.isBinaryExpression(top.parent) || ts.isParenthesizedExpression(top.parent)) top = top.parent;
+      const statement = top.parent;
+      return ts.isIfStatement(statement) && statement.expression === top &&
+        UseGuards.ifHolds(statement, key);
+    };
 
     for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
       if (ts.isFunctionLike(at)) return false;
+      if (inCondition(at)) return true;
       if (ts.isIfStatement(at)) {
-        if (within(at.thenStatement) && tested(at.expression, true)) return true;
-        if (within(at.elseStatement) && tested(at.expression, false)) return true;
-      } else if (ts.isConditionalExpression(at)) {
-        if (within(at.whenTrue) && tested(at.condition, true)) return true;
-        if (within(at.whenFalse) && tested(at.condition, false)) return true;
-      } else if (ts.isBinaryExpression(at) && within(at.right)) {
-        const op = at.operatorToken.kind;
-        if (op === ts.SyntaxKind.AmpersandAmpersandToken && tested(at.left, true)) return true;
-        if (op === ts.SyntaxKind.BarBarToken && tested(at.left, false)) return true;
-      } else if (ts.isBlock(at) || ts.isSourceFile(at) || ts.isCaseClause(at) || ts.isDefaultClause(at)) {
-        // `if (!x) return;` before the access
-        for (const statement of at.statements) {
+        if (within(at.thenStatement) && tested(at.expression, true, at.thenStatement)) return true;
+        if (at.elseStatement && within(at.elseStatement) &&
+            tested(at.expression, false, at.elseStatement)) return true;
+      } else if (ts.isBlock(at) || ts.isSourceFile(at)) {
+        // `if (!x) return;` before the access holds x for the rest of the block
+        const statements = at.statements;
+        for (let i = 0; i < statements.length; i++) {
+          const statement = statements[i];
           if (statement.getStart() >= node.getStart()) break;
           if (ts.isIfStatement(statement) && !statement.elseStatement &&
-              UseGuards.tsExits(statement.thenStatement) && tested(statement.expression, false)) {
+              UseGuards.tsExits(statement.thenStatement) &&
+              tested(statement.expression, false, [...statements].slice(i + 1))) {
             return true;
           }
         }

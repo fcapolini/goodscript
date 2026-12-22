@@ -126,7 +126,7 @@ class RuleChecker {
       code: 'GS307',
       message: `${sourceFile.fileName}:${line + 1}:${character + 1}: ` +
         `'${name}' is a use<T> reference and its target may be gone. ` +
-        `Read it conditionally: ${name}?.field, or inside if (${name}) { ... }`,
+        `Read it with ${name}?.field, or inside an if that tests it: if (${name}) { ... }`,
       file: sourceFile.fileName,
       line: line + 1,
       column: character + 1,

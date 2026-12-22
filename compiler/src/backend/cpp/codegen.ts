@@ -1431,6 +1431,8 @@ export class CppCodegen {
   /** use<T> targets that a test holds, under the name of the strong reference */
   private locks: Array<{ key: string; name: string; dead: boolean }> = [];
   private lockCount = 0;
+  /** The locks an if has taken, while its condition is generated */
+  private conditionLocks: Map<string, { key: string; name: string; dead: boolean }> | null = null;
 
   private newLock(key: string): { key: string; name: string; dead: boolean } {
     return { key, name: `gs_lock${this.lockCount++}`, dead: false };
@@ -1507,7 +1509,11 @@ export class CppCodegen {
     taken.forEach(line => this.emit(line));
 
     const locksBefore = this.locks.length;
-    this.emit(`if (${this.generateExpression(stmt.condition)}) {`);
+    const outerConditionLocks = this.conditionLocks;
+    this.conditionLocks = locks;
+    const condition = this.generateExpression(stmt.condition);
+    this.conditionLocks = outerConditionLocks;
+    this.emit(`if (${condition}) {`);
     this.indent++;
     whenTrue.forEach(ref => this.locks.push(locks.get(ref.key)!));
     this.generateStatements(stmt.thenBranch);
@@ -1578,6 +1584,20 @@ export class CppCodegen {
           const array = this.generateExpression(expr.left.object);
           const index = this.generateExpression(expr.left.index);
           return `${array}.set(static_cast<int>(${index}), ${this.generateExpression(expr.right)})`;
+        }
+
+        // In an if's condition, the right side of && or || reads what the left side
+        // says is there through the locks the if has taken
+        if ((expr.operator === BinaryOp.And || expr.operator === BinaryOp.Or) && this.conditionLocks) {
+          const left = this.generateExpression(expr.left);
+          const held = this.heldReferences(expr.left, expr.operator === BinaryOp.And)
+            .map(ref => this.conditionLocks?.get(ref.key))
+            .filter(lock => lock !== undefined && !this.isLocked(lock.key));
+          const before = this.locks.length;
+          this.locks.push(...held as Array<{ key: string; name: string; dead: boolean }>);
+          const right = this.generateExpression(expr.right);
+          this.locks.length = before;
+          return `(${left} ${expr.operator} ${right})`;
         }
 
         // a ?? b: the value of a, or b when a is empty
@@ -2424,11 +2444,14 @@ export class CppCodegen {
   ): string {
     // The closure may outlive the block that holds a lock
     const outerLocks = this.locks;
+    const outerConditionLocks = this.conditionLocks;
     this.locks = [];
+    this.conditionLocks = null;
     try {
       return this.generateLambdaCode(lambda);
     } finally {
       this.locks = outerLocks;
+      this.conditionLocks = outerConditionLocks;
     }
   }
 

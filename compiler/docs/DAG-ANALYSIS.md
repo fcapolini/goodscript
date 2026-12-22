@@ -26,13 +26,21 @@ At runtime `own<T>` and `share<T>` are both counted references, so these rules a
 
 ### Reading through a `use<T>` (GS307)
 
-A `use<T>` does not keep its target alive, so the target may be gone. Reading a field or calling a method through one must be conditional: `x?.field`, or inside a branch that tested it (`if (x)`, `x !== null`, `x && x.field`, `x ? x.field : 0`, or after `if (!x) return;`). An error in ownership mode, a warning in GC mode.
+A `use<T>` does not keep its target alive, so the target may be gone. In ownership mode a read or write through one is accepted in exactly two ways, and nothing else (a warning in GC mode):
 
-A test holds until the next `await`. After it the target may have been destroyed, so it has to be tested again. A test also does not reach into a closure made inside it. `own<T>`, `share<T>` and unannotated borrows are not checked: they keep the target alive, or live inside the caller's call.
+1. **Optional access**: `x?.field`, `x?.method()`, with `?? default` where a value is needed. The check and the read are one step, so the target cannot go in between.
+2. **An `if` that tests it, which holds the target for the branch**: the compiler takes a strong reference when the condition says the target is there, so nothing the branch calls can destroy it, and the object is freed when the block ends. The forms are:
+   - `if (x) { ... }`, `if (x !== null) { ... }`, `if (x !== undefined) { ... }`
+   - `if (x && y) { ... }`, which holds both
+   - the `else` of `if (!x) { ... } else { ... }`
+   - the rest of the block after `if (!x) return;`, `if (x === null) { return; }` or `if (!x || !y) return;` (`return`, `throw`, `break` or `continue`)
+   - the right side of `&&` or `||` in such a condition: `if (x && x.id > 0)`
 
-Writing through a `use<T>` is a read of the reference, so it needs the same test: `if (x) { x.field = 1; }`.
+Other tests, such as `x && x.field` or `x ? x.field : 0` as a value, check the reference at each read and so are reported: write `x?.field` or `x?.field ?? 0`. The hold ends, and the reference has to be tested again, at an `await`, inside a closure (a closure that outlives the block gets its own `use<T>` and tests it), and where the code assigns to the reference. It applies to a variable, `this`, or a chain of fields; an element of an array (`xs[0]`) cannot be held, so read it with `?.`.
 
-In ownership mode a test also holds the target: `if (x) { ... }` and `if (x !== null)` keep a strong reference to it for the block, and so does the rest of a block after `if (!x) return;`. A call in the block that destroys the owner does not make the next read fail; the object is freed when the block ends. The hold ends at an `await`, inside a closure, and when the block assigns to the reference. Other tests, such as `x && x.field`, check the reference at each read instead.
+Writing through a `use<T>` is a read of the reference, so it needs the same test: `if (x) { x.field = 1; }`, because TypeScript does not allow assignment through `?.`.
+
+The rules for both live in `src/analysis/use-guards.ts`. The check works on TypeScript syntax and the backend on the IR; `test/use-guards.test.ts` checks that what the check accepts is what the backend holds.
 
 An unannotated class type is `own<T>` on a field or a function result, and a borrow on a parameter or a local. An unannotated local that is given a `share<T>` or `use<T>` value keeps that qualifier.
 

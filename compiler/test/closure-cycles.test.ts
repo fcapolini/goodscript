@@ -62,8 +62,8 @@ describe('Closures that keep their holder alive', () => {
 
   it.each([
     ['a value read beforehand', inFunction('const id = h.id; h.callback = () => id;')],
-    ['a use<T> reference', inFunction('const weak: use<H> = h; h.callback = () => weak ? weak.id : 0;')],
-    ['a use<T> parameter', 'function run(h: use<H>): void { if (h) { h.callback = () => h ? h.id : 0; } }'],
+    ['a use<T> reference', inFunction('const weak: use<H> = h; h.callback = () => weak?.id;')],
+    ['a use<T> parameter', 'function run(h: use<H>): void { if (h) { h.callback = () => h?.id; } }'],
     ['another object', inFunction('const other = new H(); h.callback = () => other.id;')],
     ['a closure that is only called', inFunction('const f = () => h.id; f();')],
     ['the result of a closure', inFunction('const read = () => h.id; h.id = read();')],

@@ -74,14 +74,34 @@ describe('Guards for a use<T>', () => {
     });
   });
 
-  describe('a test the backend does not hold yet', () => {
-    // Accepted by the check; the backend checks each read instead of holding
+  describe('a test that is not an if', () => {
+    // Only a lock or ?. is accepted: a plain read in these is reported
     it.each([
       ['&&', fn('console.log(r && r.id);')],
       ['a conditional expression', fn('console.log(r ? r.id : 0);')],
-    ])('should be accepted: %s', (_, body) => {
-      expect(reported(body)).toBe(false);
+    ])('should be reported and not held: %s', (_, body) => {
+      expect(reported(body)).toBe(true);
       expect(held(body)).toBe(false);
+    });
+  });
+
+  describe('a read in an if condition', () => {
+    it.each([
+      ['the right side of an &&', fn('if (r && r.id > 0) { console.log("big"); }')],
+      ['the right side of an || before an exit', fn('if (!r || r.id < 0) return; console.log(r.id);')],
+    ])('should be accepted and held: %s', (_, body) => {
+      expect(reported(body)).toBe(false);
+      expect(held(body)).toBe(true);
+    });
+  });
+
+  describe('a block that assigns the reference', () => {
+    it('should be reported and not held', () => {
+      const body = `function run(r: use<N> | null, s: use<N> | null): void { if (r) { r = s; console.log(r ? 1 : 0); } }`;
+      expect(held(body)).toBe(false);
+      const read = `function run(r: use<N> | null, s: use<N> | null): void { if (r) { r = s; console.log(r.id); } }`;
+      expect(reported(read)).toBe(true);
+      expect(held(read)).toBe(false);
     });
   });
 });
