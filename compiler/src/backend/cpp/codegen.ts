@@ -114,6 +114,8 @@ export class CppCodegen {
    */
   private isClassType(type: IRType): boolean {
     const unwrapped = this.unwrapType(type);
+    // T extends Named is called with a pointer to one
+    if (unwrapped.kind === 'typeParam') return !!unwrapped.constraint && this.isClassType(unwrapped.constraint);
     return unwrapped.kind === 'class';
   }
 
@@ -359,6 +361,11 @@ export class CppCodegen {
   }
 
   private generateHeaderFunction(func: IRFunctionDecl): void {
+    // A template is defined where it is declared, for every file that calls it
+    if (func.typeParams?.length) {
+      this.generateSourceFunction(func, true);
+      return;
+    }
     const returnType = this.generateCppType(func.returnType);
     const params = this.generateDeclaredParams(func.params);
     this.emit(`${returnType} ${this.sanitizeIdentifier(func.name)}(${params});`);
@@ -565,7 +572,11 @@ export class CppCodegen {
     }
   }
 
-  private generateSourceFunction(func: IRFunctionDecl): void {
+  private generateSourceFunction(func: IRFunctionDecl, inHeader = false): void {
+    if (func.typeParams?.length && !inHeader) {
+      // Defined in the header
+      return;
+    }
     const returnType = this.generateCppType(func.returnType);
     const params = func.params.map(p => this.generateCppParam(p)).join(', ');
     
@@ -576,6 +587,9 @@ export class CppCodegen {
     const previousReturnType = this.currentFunctionReturnType;
     this.currentFunctionReturnType = func.returnType;
     
+    if (func.typeParams?.length) {
+      this.emit(`template <${func.typeParams.map(p => `typename ${p.name}`).join(', ')}>`);
+    }
     this.emit(`${returnType} ${this.sanitizeIdentifier(func.name)}(${params}) {`);
     this.indent++;
     this.emitCellParams(func.params);
@@ -1606,7 +1620,10 @@ export class CppCodegen {
       
       case 'identifier':
         // The C++ 'this' keyword, not a variable that needs renaming
-        if (expr.name !== 'this') return this.sanitizeIdentifier(expr.name);
+        if (expr.name !== 'this') {
+          const typeArgs = expr.typeArgs?.map(t => this.generateCppType(t)).join(', ');
+          return this.sanitizeIdentifier(expr.name) + (typeArgs ? `<${typeArgs}>` : '');
+        }
         // 'this' used as a value (member access handles its own case): in
         // ownership mode it has to be a counted reference
         return this.mode === 'ownership' ? this.generateSharedThis() : 'this';
@@ -2347,7 +2364,7 @@ export class CppCodegen {
         
         // For class types in GC mode, use -> since they're pointers
         // In ownership mode with smart pointers, also use ->
-        const accessor = (objType.kind === 'class') ? '->' : '.';
+        const accessor = this.isClassType(objType) ? '->' : '.';
         return `${obj}${accessor}${expr.member}`;
       }
       case 'index': {
@@ -2575,6 +2592,8 @@ export class CppCodegen {
       case 'class':
       case 'interface':
         return this.generatePointerType(type.name, type.ownership);
+      case 'typeParam':
+        return type.name;
       case 'struct':
         return this.getOrCreateStructType(type.fields);
       case 'array':

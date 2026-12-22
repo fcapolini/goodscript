@@ -461,7 +461,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1192 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1208 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -478,7 +478,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1192 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1208 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -592,7 +592,8 @@ pnpm dev
 - [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
 - [ ] Language features the validator accepts but the compiler rejects with "not supported yet": destructuring, spread, getters/setters, labeled statements, generators, `do … while`, `enum`, `namespace`, `static` properties, the `**`, bitwise, `instanceof` and `in` operators, `??=`, BigInt literals, regular expressions and tagged templates
 - [ ] Borrow locks do not yet cover early exits inside `switch` cases or the StringBuilder-optimised `for` loop; reads there fail at runtime if the target is gone
-- [ ] Gaps found while testing rest parameters: generic functions (`function f<T>(...)`) do not compile, `String.concat` and `Array.splice` (GC mode; the ownership one takes no items to insert) are missing, and a member read straight off a `new` expression (`new A().n`) gives invalid C++ in GC mode
+- [ ] Generic classes, interfaces and methods (generic functions compile, as C++ templates)
+- [ ] Gaps found while testing rest parameters: `String.concat` and `Array.splice` (GC mode; the ownership one takes no items to insert) are missing, and a member read straight off a `new` expression (`new A().n`) gives invalid C++ in GC mode
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [ ] Module system integration beyond the current per-file namespaces and imports
 - [ ] VS Code extension (not started)

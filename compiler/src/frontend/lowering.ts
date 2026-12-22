@@ -467,6 +467,7 @@ export class IRLowering {
     const body = node.body ? this.lowerFunctionBody(node.body, sourceFile) : this.builder.functionBody([]);
     this.currentFunctionIsAsync = previousAsync;
 
+    const typeParams = node.typeParameters?.map(p => ({ name: p.name.text }));
     return {
       kind: 'function',
       name,
@@ -474,6 +475,7 @@ export class IRLowering {
       returnType,
       body,
       async,
+      ...(typeParams && typeParams.length > 0 ? { typeParams } : {}),
     };
   }
 
@@ -923,6 +925,7 @@ export class IRLowering {
         return {
           kind: 'identifier',
           name: ssaExpr.name,
+          ...(ssaExpr.typeArgs ? { typeArgs: ssaExpr.typeArgs } : {}),
           type: ssaExpr.type,
         };
       
@@ -1650,8 +1653,18 @@ export class IRLowering {
     }
 
     const fixed = params!.length - 1;
-    const restType = this.typeChecker.getTypeAtLocation(rest);
-    const arrayType = this.convertTsTypeToIRType(restType);
+    // The resolved signature has the types a generic function was called with
+    const restSymbol = signature!.parameters[signature!.parameters.length - 1];
+    const restType = restSymbol
+      ? this.typeChecker.getTypeOfSymbolAtLocation(restSymbol, node)
+      : this.typeChecker.getTypeAtLocation(rest);
+    // `pick(1, 2)` gives (1 | 2)[]: the array holds numbers
+    const element = this.typeChecker.isArrayType(restType)
+      ? this.typeChecker.getTypeArguments(restType as ts.TypeReference)[0]
+      : undefined;
+    const arrayType: IRType = element
+      ? types.array(this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element)), Ownership.Value)
+      : this.convertTsTypeToIRType(restType);
     const packed = nodeArgs.slice(fixed).map(arg => this.lowerExpr(
       arg, sourceFile, arrayType.kind === 'array' ? arrayType.element : undefined
     ));
@@ -1659,6 +1672,19 @@ export class IRLowering {
       ...nodeArgs.slice(0, fixed).map(lowerArg),
       { kind: 'array', elements: packed, type: arrayType } as IRExpr,
     ];
+  }
+
+  /** The types a call to a generic function declared in the program was given */
+  private genericCallTypeArguments(node: ts.CallExpression): IRType[] | undefined {
+    const signature = this.typeChecker.getResolvedSignature(node);
+    const declaration = signature?.getDeclaration();
+    if (!signature || !declaration || !ts.isFunctionDeclaration(declaration) ||
+        !declaration.typeParameters?.length || declaration.getSourceFile().isDeclarationFile) {
+      return undefined;
+    }
+    const given = (this.typeChecker as any).getTypeArgumentsForResolvedSignature?.(signature) as ts.Type[] | undefined;
+    if (!given || given.length !== declaration.typeParameters.length) return undefined;
+    return given.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)));
   }
 
   private hasRestParameter(node: ts.NewExpression): boolean {
@@ -1703,7 +1729,11 @@ export class IRLowering {
     }
     
     // Regular function call
-    const callee = this.lowerExpr(node.expression, sourceFile);
+    let callee = this.lowerExpr(node.expression, sourceFile);
+    // A generic function is called with its types spelled out, as C++ would
+    // otherwise deduce int where the program says number
+    const typeArgs = this.genericCallTypeArguments(node);
+    if (typeArgs && callee.kind === 'variable') callee = { ...callee, typeArgs };
     
     // Get signature to extract contextual types for callback arguments
     const args = this.lowerCallArguments(node, sourceFile);
@@ -1787,6 +1817,14 @@ export class IRLowering {
       if (name === 'string') return types.string();
       if (name === 'boolean') return types.boolean();
       if (name === 'void') return types.void();
+
+      // Type parameter of a generic function
+      const referred = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
+      if (referred && referred.flags & ts.SymbolFlags.TypeParameter && !this.aliasTypeArguments.has(name)) {
+        const declared = referred.declarations?.find(ts.isTypeParameterDeclaration);
+        const constraint = declared?.constraint ? this.lowerTypeNode(declared.constraint, sourceFile) : undefined;
+        return { kind: 'typeParam', name, ...(constraint ? { constraint } : {}) };
+      }
 
       // Type parameter of a generic alias being expanded
       const typeArgument = this.aliasTypeArguments.get(name);
@@ -2003,6 +2041,17 @@ export class IRLowering {
       return types.integer53();
     }
     
+    // (the type of `this` is a type parameter too, but not one anyone declared)
+    if (tsType.flags & ts.TypeFlags.TypeParameter &&
+        tsType.symbol?.declarations?.some(ts.isTypeParameterDeclaration)) {
+      const bound = tsType.getConstraint();
+      return {
+        kind: 'typeParam',
+        name: tsType.symbol.name,
+        ...(bound ? { constraint: this.convertTsTypeToIRType(bound, visited) } : {}),
+      };
+    }
+
     // Check primitive types AFTER custom types
     if (tsType.flags & ts.TypeFlags.Number) {
       return types.number();
