@@ -1,7 +1,7 @@
 # Async/Await Implementation Guide
 
 **Last Updated**: December 9, 2025  
-**Status**: Phase 7b.1 Steps 1-4 Complete (270 tests passing)
+**Status**: Phase 7b.1 complete (all 5 steps); object lifetimes across `await` are tested under AddressSanitizer in `compiler/test/async-ownership-cpp.test.ts`
 
 ## Overview
 

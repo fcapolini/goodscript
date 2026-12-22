@@ -437,5 +437,4 @@ describe('HTTP Integration', () => {
 
 ---
 
-**Status**: Ready to begin implementation  
-**Blockers**: None - all prerequisites complete (async/await, FileSystem pattern established)
+**Status**: ✅ Complete for the async API (see the status at the top); the sync methods (`syncFetch` and friends) are still stubs  

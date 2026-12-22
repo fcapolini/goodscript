@@ -194,4 +194,4 @@ See `notes/planning/function-hoisting-optimization.md` for complete 10-day imple
 
 **Implementation Date**: December 10, 2025  
 **GoodScript Version**: v0.13  
-**Status**: Step 1 complete, Steps 2-3 pending
+**Status**: Steps 1-3 complete (closure analysis: `planning/CLOSURE-CAPTURES-PLAN.md`; hoisting: `optimizer/function-hoister.ts`)

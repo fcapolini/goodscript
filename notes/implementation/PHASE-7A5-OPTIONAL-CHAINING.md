@@ -1,7 +1,7 @@
 # Phase 7a.5: Optional Chaining - COMPLETE ✅
 
 **Date**: December 9, 2025  
-**Status**: Fully implemented and tested  
+**Status**: Fully implemented and tested; since extended to numbers, strings and booleans, method calls (`x?.m()`) and call chains (`a?.f()?.g()`), with `??` and the GS307 rule for `use<T>` (see `compiler/docs/DAG-ANALYSIS.md`)  
 **Tests**: 5/5 passing (221 total tests passing)
 
 ## Overview

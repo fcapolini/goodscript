@@ -1,7 +1,7 @@
 # Phase 7c: Utilities & Polish - Implementation Plan
 
 **Date**: December 9, 2025  
-**Status**: In Progress  
+**Status**: ✅ Minimum criteria met (Math integrated, JSON via `@goodscript/json`); basic `T | null` unions are done and further union work is tracked in `PHASE-8-UNION-TYPES-PLAN.md`. The step checklists below are the original plan and are not kept up to date.  
 **Goal**: Complete stdlib utility support (Math, JSON, union types)
 
 ## Overview
