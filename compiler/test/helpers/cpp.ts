@@ -29,6 +29,7 @@ export class CppHarness {
   private dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-cpp-'));
   private count = 0;
   private collector: string | undefined;
+  private pcre: string | undefined;
 
   dispose(): void {
     fs.rmSync(this.dir, { recursive: true, force: true });
@@ -64,7 +65,7 @@ export class CppHarness {
       '-I', path.join(root, 'vendor/mps/src'),
       '-I', path.join(root, 'vendor/cppcoro/include'),
       '-I', path.join(root, 'vendor/cpp-httplib'),
-      path.join(out, 'main.cpp'), ...this.cppcoroSources(out), ...(mode === 'gc' ? [this.buildCollector()] : []), '-o', binary,
+      path.join(out, 'main.cpp'), ...this.cppcoroSources(out), ...(mode === 'gc' ? [this.buildCollector()] : []), ...this.pcre2(out), '-o', binary,
     ], { stdio: 'pipe' });
     return binary;
   }
@@ -90,6 +91,19 @@ export class CppHarness {
     if (!generated.some(code => code.includes('cppcoro/'))) return [];
     return ['lightweight_manual_reset_event.cpp', 'spin_wait.cpp', 'spin_mutex.cpp']
       .map(file => path.join(root, 'vendor/cppcoro/lib', file));
+  }
+
+  // Programs with regular expressions link the vendored PCRE2
+  private pcre2(out: string): string[] {
+    const generated = fs.readdirSync(out).filter(f => /\.[ch]pp$/.test(f))
+      .map(f => fs.readFileSync(path.join(out, f), 'utf8'));
+    if (!generated.some(code => code.includes('gs::RegExp'))) return [];
+    if (!this.pcre) {
+      this.pcre = path.join(this.dir, 'pcre2.o');
+      const source = path.join(root, 'vendor/pcre2/src');
+      execFileSync('cc', ['-O2', '-w', '-I', source, '-c', path.join(source, 'pcre2_all.c'), '-o', this.pcre]);
+    }
+    return [this.pcre];
   }
 
   // The GC runtime links against the vendored collector

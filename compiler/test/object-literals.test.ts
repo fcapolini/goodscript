@@ -105,7 +105,7 @@ describe('Object Literal Support', () => {
     `;
     
     const { source } = compileCode(code);
-    expect(source).toContain('.name = gs::String("Alice")');
+    expect(source).toContain('.name = gs::String(u"Alice", 5)');
     expect(source).toContain('.age = 30');
   });
 

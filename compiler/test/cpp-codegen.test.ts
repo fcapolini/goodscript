@@ -280,7 +280,7 @@ describe('C++ Codegen - GC Mode - Classes', () => {
     // Check source has initializer list for readonly fields
     expect(source).toContain('Config::Config()');
     // Readonly fields with initializers are set via member initializer list
-    expect(source).toContain(': version_(gs::String("1.0.0"))');
+    expect(source).toContain(': version_(gs::String(u"1.0.0", 5))');
     expect(source).toContain(', port_(8080)');
   });
 });
@@ -1031,7 +1031,7 @@ describe('C++ Codegen - Source Maps', () => {
 
     expect(source).toBeDefined();
     expect(source).toContain('void greet(gs::String name)');
-    expect(source).toContain('gs::console::log(gs::String("Hello, "), name)');
+    expect(source).toContain('gs::console::log(gs::String(u"Hello, ", 7), name)');
     expect(source).not.toContain('console.log'); // Should not generate plain console.log
   });
 

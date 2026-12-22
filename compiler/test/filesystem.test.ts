@@ -48,7 +48,7 @@ describe('FileSystem Built-in', () => {
       const code = Array.from(files.values()).join('\n');
 
       expect(code).toContain('gs::FileSystem::exists');
-      expect(code).toContain('gs::String("test.txt")');
+      expect(code).toContain('gs::String(u"test.txt", 8)');
     });
 
     it('should generate code for FileSystem.readText()', () => {
@@ -65,7 +65,7 @@ describe('FileSystem Built-in', () => {
       const code = Array.from(files.values()).join('\n');
 
       expect(code).toContain('gs::FileSystem::readText');
-      expect(code).toContain('gs::String("file.txt")');
+      expect(code).toContain('gs::String(u"file.txt", 8)');
     });
 
     it('should generate code for FileSystem.writeText()', () => {
@@ -84,8 +84,8 @@ describe('FileSystem Built-in', () => {
       const code = Array.from(files.values()).join('\n');
 
       expect(code).toContain('gs::FileSystem::writeText');
-      expect(code).toContain('gs::String("output.txt")');
-      expect(code).toContain('gs::String("Hello, World!")');
+      expect(code).toContain('gs::String(u"output.txt", 10)');
+      expect(code).toContain('gs::String(u"Hello, World!", 13)');
     });
 
     it('should generate code for FileSystem.mkdir()', () => {
@@ -104,7 +104,7 @@ describe('FileSystem Built-in', () => {
       const code = Array.from(files.values()).join('\n');
 
       expect(code).toContain('gs::FileSystem::mkdir');
-      expect(code).toContain('gs::String("new-directory")');
+      expect(code).toContain('gs::String(u"new-directory", 13)');
     });
 
     it('should generate code for FileSystem.readDir()', () => {
@@ -121,7 +121,7 @@ describe('FileSystem Built-in', () => {
       const code = Array.from(files.values()).join('\n');
 
       expect(code).toContain('gs::FileSystem::readDir');
-      expect(code).toContain('gs::String(".")');
+      expect(code).toContain('gs::String(u".", 1)');
     });
   });
 
@@ -143,7 +143,7 @@ describe('FileSystem Built-in', () => {
 
       expect(code).toContain('gs::FileSystemAsync::readText');
       expect(code).toContain('co_await');
-      expect(code).toContain('gs::String("config.json")');
+      expect(code).toContain('gs::String(u"config.json", 11)');
       expect(code).toContain('cppcoro::task');
     });
 

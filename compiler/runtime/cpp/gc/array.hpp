@@ -576,41 +576,6 @@ public:
     const T* end() const { return storage_->data + storage_->length; }
 };
 
-// String::split() implementation (must be after Array is defined)
-inline Array<String> String::split(const String& separator) const {
-    Array<String> result;
-    
-    if (length_ == 0) {
-        return result;
-    }
-    
-    if (separator.length_ == 0) {
-        // Split into individual characters
-        for (size_t i = 0; i < length_; ++i) {
-            result.push(charAt(i));
-        }
-        return result;
-    }
-    
-    size_t start = 0;
-    while (start < length_) {
-        // Find next occurrence of separator
-        int64_t pos = indexOf(separator, start);
-        
-        if (pos == -1) {
-            // No more separators, add rest of string
-            result.push(substring(start));
-            break;
-        }
-        
-        // Add substring before separator
-        result.push(substring(start, static_cast<size_t>(pos)));
-        start = static_cast<size_t>(pos) + separator.length_;
-    }
-    
-    return result;
-}
-
 // Stream output operators for Array types (must be after Array template definition)
 inline std::ostream& operator<<(std::ostream& os, const Array<double>& arr) {
     os << "[";
@@ -636,8 +601,7 @@ inline std::ostream& operator<<(std::ostream& os, const Array<String>& arr) {
     os << "[";
     for (size_t i = 0; i < arr.length(); ++i) {
         if (i > 0) os << ", ";
-        // Use c_str() directly to avoid potential operator<< issues
-        os << "\"" << arr[static_cast<int>(i)].c_str() << "\"";
+        os << "\"" << arr[static_cast<int>(i)].toUtf8() << "\"";
     }
     os << "]";
     return os;

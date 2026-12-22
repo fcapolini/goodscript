@@ -38,16 +38,10 @@
 // // String/Array defined by mode-specific runtime
 // #include "gs_error.hpp"
 
-// Helper macros for string access (different APIs in GC vs ownership mode)
-#ifdef GS_GC_MODE
-#define GS_STRING_CSTR(s) ((s).c_str())
-#define GS_STRING_WRITE(s) ((s).c_str())
-#define GS_STRING_TO_STD(s) ((s).to_std_string())
-#else
-#define GS_STRING_CSTR(s) ((s).str().c_str())
-#define GS_STRING_WRITE(s) ((s).str())
-#define GS_STRING_TO_STD(s) ((s).str())
-#endif
+// Helper macros for string access: the C library and the files are UTF-8
+#define GS_STRING_CSTR(s) ((s).toUtf8().c_str())
+#define GS_STRING_WRITE(s) ((s).toUtf8())
+#define GS_STRING_TO_STD(s) ((s).toUtf8())
 
 namespace gs {
 

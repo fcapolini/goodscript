@@ -6,9 +6,16 @@
 // - Storing promises as member variables
 // - Deferred completion patterns (Completer, Future)
 // - Promise combinators (all, race, etc. - to be added)
+//
+// Shared by both memory modes. Only defined when cppcoro's task.hpp has been
+// included: the GC runtime always includes it, and the generated code of an
+// ownership program includes it when async/await is used.
 ///////////////////////////////////////////////////////////////////////////////
 
 #pragma once
+
+// Only define if cppcoro is available (included by generated code for async functions)
+#ifdef CPPCORO_TASK_HPP_INCLUDED
 
 #include <cppcoro/task.hpp>
 #include <cppcoro/sync_wait.hpp>
@@ -275,3 +282,5 @@ public:
 };
 
 } // namespace gs
+
+#endif // CPPCORO_TASK_HPP_INCLUDED

@@ -1,13 +1,5 @@
 #pragma once
 
-/**
- * GoodScript Error Classes
- * 
- * TypeScript-compatible error types for exception handling.
- * Provides Error, TypeError, RangeError, SyntaxError, etc.
- */
-
-#include "gs_string.hpp"
 #include <exception>
 #include <string>
 #include <optional>
@@ -15,11 +7,8 @@
 namespace gs {
 
 /**
- * Base Error class matching JavaScript/TypeScript Error
- * 
- * Usage:
- *   throw Error("Something went wrong");
- *   throw Error(String("Custom error"));
+ * GC-allocated Error class
+ * JavaScript/TypeScript-compatible error types for exception handling
  */
 class Error : public std::exception {
 protected:
@@ -95,7 +84,7 @@ public:
 
 protected:
   void updateWhatCache() {
-    _what_cache = toString().str();
+    _what_cache = toString().toUtf8();
   }
 };
 
@@ -164,6 +153,11 @@ public:
   explicit EvalError(const char* msg) : Error(msg) { setName(String("EvalError")); }
   virtual ~EvalError() noexcept = default;
 };
+
+// Stream operator for Error (for console.log compatibility)
+inline std::ostream& operator<<(std::ostream& os, const Error& err) {
+  return os << err.toString();
+}
 
 // Implementation of String::from(Error) - must be after Error is fully defined
 inline String String::from(const Error& e) {

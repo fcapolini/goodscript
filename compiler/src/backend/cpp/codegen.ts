@@ -57,6 +57,41 @@ const CPP_STDLIB_NAMES = new Set([
 
 const CPP_RESERVED_KEYWORDS = new Set([...CPP_KEYWORDS, ...CPP_STDLIB_NAMES]);
 
+/**
+ * A string as the C++ that makes a gs::String of it. The text is UTF-16, so it is
+ * written as a char16_t literal with each code unit that is not plain ASCII
+ * escaped as a hex number, which also keeps a lone surrogate as the program wrote it.
+ */
+/** A number as a C++ literal: one too large for an int is written as a double */
+export function cppNumber(value: number): string {
+  if (Number.isInteger(value) && Math.abs(value) > 2147483647) return value.toExponential();
+  return String(value);
+}
+
+export function cppStringLiteral(value: string): string {
+  let out = '';
+  let afterEscape = false;
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    const c = value[i];
+    if (unit === 0x22) out += '\\"';
+    else if (unit === 0x5c) out += '\\\\';
+    else if (unit === 0x0a) out += '\\n';
+    else if (unit === 0x0d) out += '\\r';
+    else if (unit === 0x09) out += '\\t';
+    else if (unit >= 0x20 && unit < 0x7f) {
+      // a hex escape would swallow a hex digit after it
+      out += afterEscape && /[0-9a-fA-F]/.test(c) ? `" u"${c}` : c;
+    } else {
+      out += `\\x${unit.toString(16)}`;
+      afterEscape = true;
+      continue;
+    }
+    afterEscape = false;
+  }
+  return `gs::String(u"${out}", ${value.length})`;
+}
+
 export class CppCodegen {
   private mode: MemoryMode;
   private sourceMap = false;
@@ -1657,18 +1692,11 @@ export class CppCodegen {
         if (expr.value === null) {
           return this.isUnionWithNull(expr.type) ? 'std::nullopt' : 'nullptr';
         } else if (typeof expr.value === 'string') {
-          // Escape string literals properly for C++
-          const escaped = expr.value
-            .replace(/\\/g, '\\\\')
-            .replace(/"/g, '\\"')
-            .replace(/\n/g, '\\n')
-            .replace(/\r/g, '\\r')
-            .replace(/\t/g, '\\t');
-          return `gs::String("${escaped}")`;
+          return cppStringLiteral(expr.value);
         } else if (typeof expr.value === 'boolean') {
           return expr.value ? 'true' : 'false';
         } else {
-          return String(expr.value);
+          return cppNumber(expr.value);
         }
       
       case 'identifier':
@@ -2205,6 +2233,9 @@ export class CppCodegen {
           return `gs::Array<${elementType}>(${args})`;
         }
         
+        // A regular expression is a handle, held by value in both memory modes
+        if (className === 'RegExp') return `gs::RegExp(${args})`;
+
         // For Error and other built-in classes that are value types, use direct construction
         if (className === 'Error' || className === 'TypeError' || className === 'RangeError') {
           return `gs::${className}(${args})`;
@@ -2229,7 +2260,7 @@ export class CppCodegen {
         const cond = this.generateExpression(expr.condition);
         const thenExpr = this.generateExpression(expr.thenExpr);
         const elseExpr = this.generateExpression(expr.elseExpr);
-        return `(${cond} ? ${thenExpr} : ${elseExpr})`;
+        return this.conditional(cond, thenExpr, elseExpr, expr.type);
       }
       
       case 'lambda':
@@ -2408,7 +2439,7 @@ export class CppCodegen {
       case 'cast':
         return this.generateAssertion(this.generateExpr(expr.value), expr.value.type, expr.type);
       case 'conditional':
-        return `(${this.generateExpr(expr.condition)} ? ${this.generateExpr(expr.whenTrue)} : ${this.generateExpr(expr.whenFalse)})`;
+        return this.conditional(this.generateExpr(expr.condition), this.generateExpr(expr.whenTrue), this.generateExpr(expr.whenFalse), expr.type);
       case 'member': {
         const obj = this.generateExpr(expr.object);
         // Special case: console.log/error/warn -> gs::console::
@@ -2548,6 +2579,15 @@ export class CppCodegen {
     }
   }
 
+  /** `c ? a : b`; where one side may be empty, both are made the optional the whole is */
+  private conditional(condition: string, whenTrue: string, whenFalse: string, type: IRType): string {
+    const held = this.generateCppType(type);
+    if (held.startsWith('std::optional<')) {
+      return `(${condition} ? ${held}(${whenTrue}) : ${held}(${whenFalse}))`;
+    }
+    return `(${condition} ? ${whenTrue} : ${whenFalse})`;
+  }
+
   private generateSet(element: IRType, source: string): string {
     const type = `gs::Set<${this.generateCppType(element)}>`;
     // new Set(other) copies what is in other; the C++ copy constructor would share it
@@ -2567,6 +2607,9 @@ export class CppCodegen {
     if (className === 'Set' && type && type.kind === 'set') {
       return this.generateSet(type.element, argsList);
     }
+
+    // A regular expression is a handle, held by value in both memory modes
+    if (className === 'RegExp') return `gs::RegExp(${argsList})`;
     
     // Special handling for Array - use direct construction
     if (className === 'Array' && type && type.kind === 'array') {
@@ -2677,12 +2720,12 @@ export class CppCodegen {
     }
     if (typeof value === 'string') {
       // GoodScript string literal
-      return `gs::String(${JSON.stringify(value)})`;
+      return cppStringLiteral(value);
     }
     if (typeof value === 'boolean') {
       return value ? 'true' : 'false';
     }
-    return String(value);
+    return cppNumber(value);
   }
 
   private generateCppType(type: IRType): string {
@@ -2704,6 +2747,8 @@ export class CppCodegen {
         return `gs::Map<${this.generateCppType(type.key)}, ${this.generateCppType(type.value)}>`;
       case 'set':
         return `gs::Set<${this.generateCppType(type.element)}>`;
+      case 'regexp':
+        return 'gs::RegExp';
       case 'generator':
         return `cppcoro::generator<${this.generateCppType(type.element)}>`;
       case 'promise':

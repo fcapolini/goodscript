@@ -72,8 +72,12 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * Import paths must be string literals — no dynamic `import(expr)` (GS127)
 
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
-* `namespace`, BigInt literals and regular expressions
+* `namespace` and BigInt literals
 * `yield*`, async generators, `for await`, static accessors, and generic classes with a base class or default type parameters
+
+**Strings are UTF-16**, as in JavaScript: `'é'.length` is 1, `'😀'.length` is 2, and every index and position (`indexOf`, `slice`, `charCodeAt`, regular expression matches) counts 16-bit code units. Text is converted to UTF-8 only at the edges: the console, files, HTTP and JSON text. Case conversion covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic, one letter for one letter (`'ß'.toUpperCase()` stays `ß`, where JavaScript gives `SS`). Numbers are written as JavaScript writes them (`0.1 + 0.2` prints `0.30000000000000004`).
+
+**Regular expressions** compile to the vendored PCRE2 (linked only into programs that use them): literals, `new RegExp`, `test`, `exec`, `lastIndex`, the flags `g i m s u y`, named groups, lookbehind, and `match`, `matchAll`, `replace`, `replaceAll` (with a string or a function), `search` and `split`. Positions are UTF-16 code units, as in JavaScript; a group that did not take part in a match reads as `""` instead of `undefined`; the `index`, `groups` and `input` of a match are not available yet.
 
 Structural interfaces (no `extends`, no type arguments) are compiled as plain structs, so assigning one copies it, unlike JavaScript, which shares the reference. Use a class when you need shared identity.
 
@@ -463,7 +467,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1289 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1325 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -480,7 +484,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1289 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1325 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -595,8 +599,9 @@ pnpm dev
 - [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred
 - [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
 - [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
+- [x] Regular expressions on the vendored PCRE2, and `T[] | null` for arrays
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
-- [ ] Still rejected with "not supported yet": `namespace`, BigInt literals, regular expressions (need PCRE2 linked into the build), `yield*`, async generators, `for await`
+- [ ] Still rejected with "not supported yet": `namespace`, BigInt literals, `yield*`, async generators, `for await`
 - [ ] Borrow locks do not yet cover early exits inside `switch` cases or the StringBuilder-optimised `for` loop; reads there fail at runtime if the target is gone
 - [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, interface-typed object literals, and generic classes
 - [ ] Generic interfaces, generic methods, and generic classes with a base class

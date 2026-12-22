@@ -267,6 +267,7 @@ async function compileToBinary(
   // Detect which features are used in the generated code
   const cppCode = Array.from(sources.values()).join('\n');
   const usesHTTP = cppCode.includes('gs::http::HTTP') || cppCode.includes('gs::http::HTTPAsync');
+  const usesRegExp = cppCode.includes('gs::RegExp');
   const usesFileSystem = cppCode.includes('gs::filesystem::FileSystem') || cppCode.includes('gs::filesystem::FileSystemAsync');
   
   const compileOptions: ZigCompileOptions = {
@@ -281,6 +282,7 @@ async function compileToBinary(
     debug: options.gsDebug || options.sourceMap || false,
     sourceMap: options.sourceMap || options.gsDebug || false,
     enableHTTP: usesHTTP,
+    enableRegExp: usesRegExp,
     enableFileSystem: usesFileSystem,
   };
   

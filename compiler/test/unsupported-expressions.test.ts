@@ -11,7 +11,7 @@ describe('Expressions the compiler cannot translate', () => {
   const generate = (source: string) => () => cpp.generate(source, 'gc');
 
   it.each([
-    ['a regular expression', 'const r = /ab+/;', '/ab+/'],
+    ['the index of a match', "const m = /b/.exec('abc'); const i = m!.index;", 'm!.index'],
     ['a spread of something that is not an array', 'const s = new Set<number>(); const b = [...s];', '...s'],
     ['a function expression', 'const f = function () { return 1; };', 'function'],
     ['a spread property of a call', 'function f() { return { x: 1 }; } const b = { ...f() };', '...f()'],

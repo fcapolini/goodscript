@@ -88,7 +88,7 @@ public:
    * @throws gs::Error on network errors or timeouts
    */
   static HttpResponse syncFetch(const gs::String& url) {
-    std::string url_str = url.to_std_string();
+    std::string url_str = url.toUtf8();
     
     // Check for HTTPS without SSL support
     #ifndef GS_ENABLE_HTTPS
@@ -163,7 +163,7 @@ public:
    * @throws gs::Error on network errors or timeouts
    */
   static HttpResponse post(const gs::String& url, const gs::String& body, const gs::String& contentType) {
-    std::string url_str = url.to_std_string();
+    std::string url_str = url.toUtf8();
     std::string host, path;
     int port = 80;
     
@@ -196,7 +196,7 @@ public:
     client.set_follow_location(true);
     
     // Perform POST request
-    auto res = client.Post(path, body.to_std_string(), contentType.to_std_string());
+    auto res = client.Post(path, body.toUtf8(), contentType.toUtf8());
     
     if (!res) {
       throw gs::Error("HTTP POST failed: " + std::string(httplib::to_string(res.error())));

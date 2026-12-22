@@ -48,6 +48,8 @@ export interface CompileOptions {
   
   /** Enable HTTP API (cpp-httplib) */
   enableHTTP?: boolean;
+  /** The program uses regular expressions, which need the vendored PCRE2 */
+  enableRegExp?: boolean;
   
   /** Enable FileSystem API (std::filesystem) */
   enableFileSystem?: boolean;
@@ -114,8 +116,10 @@ export class ZigCompiler {
         await this.compileVendoredDep('bearssl', vendorDir, options, diagnostics);
       }
       
-      // TODO: Compile PCRE2 only if RegExp is used
-      // await this.compileVendoredDep('pcre2', options, diagnostics);
+      // PCRE2 is only needed by programs with regular expressions
+      if (options.enableRegExp) {
+        await this.compileVendoredDep('pcre2', vendorDir, options, diagnostics);
+      }
 
       // Compile GoodScript-generated C++ files
       const objectFiles = await this.compileGeneratedCode(options, hasHTTPS, useBearSSL, diagnostics);
@@ -227,7 +231,7 @@ export class ZigCompiler {
       }
       case 'pcre2':
         sourceFile = path.join(vendorDir, 'pcre2/src/pcre2_all.c');
-        flags.push('-DPCRE2_CODE_UNIT_WIDTH=8');
+        flags.push('-DPCRE2_CODE_UNIT_WIDTH=16', `-I${path.join(vendorDir, 'pcre2/src')}`, '-Wno-everything');
         break;
       case 'bearssl': {
         // BearSSL has many .c files - compile them all
@@ -407,6 +411,10 @@ export class ZigCompiler {
     } catch {
       // Fallback if .files doesn't exist
       objectFiles.push(path.join(this.cacheDir, 'vendor', 'cppcoro.o'));
+    }
+
+    if (options.enableRegExp) {
+      objectFiles.push(path.join(this.cacheDir, 'vendor', 'pcre2.o'));
     }
 
     // Link BearSSL if using it

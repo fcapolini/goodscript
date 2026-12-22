@@ -1,21 +1,21 @@
 /*
- * PCRE2 Amalgamation - Single compilation unit for PCRE2 8-bit library
+ * PCRE2 Amalgamation - Single compilation unit for PCRE2 16-bit library
  * 
  * This file includes all necessary PCRE2 source files for building the
- * 8-bit variant (PCRE2_CODE_UNIT_WIDTH=8) used by GoodScript.
+ * 16-bit variant (PCRE2_CODE_UNIT_WIDTH=16) used by GoodScript.
  * 
  * Based on PCRE2 10.47 (https://github.com/PCRE2Project/pcre2)
  * License: BSD 3-clause with PCRE2 exception (see ../LICENSE)
  * 
  * Compilation:
- *   cc -O2 -DPCRE2_CODE_UNIT_WIDTH=8 -DHAVE_CONFIG_H -DPCRE2_STATIC -c pcre2_all.c -o pcre2.o
+ *   cc -O2 -DPCRE2_CODE_UNIT_WIDTH=16 -DHAVE_CONFIG_H -DPCRE2_STATIC -c pcre2_all.c -o pcre2.o
  * 
  * Note: JIT support is disabled (requires sljit dependency).
  * The interpreter-based matcher is fast enough for GoodScript's use cases.
  */
 
 /* Required for PCRE2 source files */
-#define PCRE2_CODE_UNIT_WIDTH 8
+#define PCRE2_CODE_UNIT_WIDTH 16
 #define HAVE_CONFIG_H 1
 #define PCRE2_STATIC 1
 
@@ -24,6 +24,7 @@
 
 /* Include all PCRE2 8-bit source files */
 #include "pcre2_auto_possess.c"
+#include "pcre2_chartables.c"
 #include "pcre2_chkdint.c"
 #include "pcre2_compile.c"
 #include "pcre2_compile_cgroup.c"

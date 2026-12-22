@@ -4,7 +4,8 @@
 #include <iomanip>
 #include <sstream>
 #include <optional>
-// String/Array defined by mode-specific runtime
+// String and Array come from the runtime of the memory mode
+#include <type_traits>
 
 namespace gs {
 
@@ -24,7 +25,7 @@ public:
   }
   
   static void log(const String& message) {
-    std::cout << message.str() << std::endl;
+    std::cout << message.toUtf8() << std::endl;
   }
   
   static void log(const char* message) {
@@ -36,8 +37,8 @@ public:
   }
   
   static void log(double value) {
-    // Use maximum precision for JavaScript compatibility
-    std::cout << std::setprecision(17) << value << std::endl;
+    // as JavaScript writes a number: 0.1, not 0.10000000000000001
+    std::cout << String::from(value).toUtf8() << std::endl;
   }
   
   static void log(bool value) {
@@ -48,7 +49,7 @@ public:
   // (In ownership mode, array indexing returns T*, Map.get() returns V*, etc.)
   static void log(const String* message) {
     if (message) {
-      std::cout << message->str() << std::endl;
+      std::cout << message->toUtf8() << std::endl;
     } else {
       std::cout << "null" << std::endl;
     }
@@ -95,7 +96,7 @@ public:
   }
   
   static void error(const String& message) {
-    std::cerr << message.str() << std::endl;
+    std::cerr << message.toUtf8() << std::endl;
   }
   
   static void error(const char* message) {
@@ -131,7 +132,7 @@ public:
   }
   
   static void warn(const String& message) {
-    std::cout << "Warning: " << message.str() << std::endl;
+    std::cout << "Warning: " << message.toUtf8() << std::endl;
   }
   
   static void warn(const char* message) {
@@ -163,7 +164,7 @@ private:
   // Helper functions for printing without newlines
   
   static void log_impl(const String& value) {
-    std::cout << value.str();
+    std::cout << value.toUtf8();
   }
   
   static void log_impl(const char* value) {
@@ -179,7 +180,7 @@ private:
   }
   
   static void log_impl(double value) {
-    std::cout << std::setprecision(17) << value;
+    std::cout << String::from(value).toUtf8();
   }
   
   static void log_impl(bool value) {
@@ -207,6 +208,13 @@ private:
     }
   }
   
+  // Anything else that can be streamed
+  template<typename T>
+    requires (!std::is_pointer_v<T>)
+  static void log_impl(const T& value) {
+    std::cout << value;
+  }
+
   // Support for arrays - print in JavaScript format
   template<typename T>
   static void log_impl(const Array<T>& value) {
@@ -227,7 +235,7 @@ private:
   }
   
   static void error_impl(const String& value) {
-    std::cerr << value.str();
+    std::cerr << value.toUtf8();
   }
   
   static void error_impl(const char* value) {

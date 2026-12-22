@@ -25,21 +25,23 @@
 #include "map.hpp"
 #include "set.hpp"
 #include "../gs_recursive.hpp"
-#include "number.hpp"
-#include "date.hpp"
-#include "error.hpp"
-#include "promise.hpp"  // Promise wrapper for async operations
-#include "iterator.hpp"
-#include "timer.hpp"
-#include "process.hpp"
-#include "console.hpp"
-#include "math.hpp"
+#include "../shared/number.hpp"
+#include "../shared/date.hpp"
+#include "../shared/error.hpp"
+#include <cppcoro/task.hpp>
+#include <cppcoro/sync_wait.hpp>
+#include "../shared/promise.hpp"  // Promise wrapper for async operations
+#include "../shared/iterator.hpp"
+#include "../shared/timer.hpp"
+#include "../shared/process.hpp"
+#include "../shared/console.hpp"
+#include "../shared/math.hpp"
 #include "json.hpp"
 
 // FileSystem support (requires std::filesystem)
 // Not available on wasm32-wasi and some embedded platforms
 #ifdef GS_ENABLE_FILESYSTEM
-#include "filesystem.hpp"
+#include "../shared/filesystem.hpp"
 #endif
 
 // HTTP support (requires cpp-httplib, header-only)
@@ -47,20 +49,8 @@
 #include "http-httplib.hpp"
 #endif
 
-// RegExp support (requires PCRE2 library)
-#ifdef GS_ENABLE_REGEXP
-#include "regexp.hpp"
-#else
-// Stub RegExp class when PCRE2 not available
-namespace gs {
-  class RegExp {
-  public:
-    RegExp(const std::string& pattern, const std::string& flags = "") {
-      throw std::runtime_error("RegExp support not enabled. Compile with -DGS_ENABLE_REGEXP -lpcre2-8");
-    }
-  };
-}
-#endif
+// Regular expressions on the vendored PCRE2: link pcre2_all.c when gs::RegExp is used
+#include "../shared/regexp.hpp"
 
 #include <iostream>
 #include <sstream>
@@ -73,11 +63,11 @@ namespace gs {
 
 // Global functions
 inline int64_t parseInt(const String& str, int base = 10) {
-  return std::strtoll(str.c_str(), nullptr, base);
+  return std::strtoll(str.toUtf8().c_str(), nullptr, base);
 }
 
 inline double parseFloat(const String& str) {
-  return std::strtod(str.c_str(), nullptr);
+  return std::strtod(str.toUtf8().c_str(), nullptr);
 }
 
 inline bool isNaN(double value) {

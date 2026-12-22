@@ -22,7 +22,7 @@ namespace gs {
  */
 class StringBuilder {
 private:
-    char* buffer_;
+    char16_t* buffer_;
     size_t length_;
     size_t capacity_;
     
@@ -41,11 +41,11 @@ private:
         }
         
         // Allocate new buffer
-        char* new_buffer = gc::Allocator::alloc_array<char>(new_capacity);
+        char16_t* new_buffer = gc::Allocator::alloc_array<char16_t>(new_capacity);
         
         // Copy existing content
         if (buffer_ && length_ > 0) {
-            std::memcpy(new_buffer, buffer_, length_);
+            std::memcpy(new_buffer, buffer_, length_ * sizeof(char16_t));
         }
         
         buffer_ = new_buffer;
@@ -65,32 +65,30 @@ public:
     
     // Append a String
     StringBuilder& append(const String& str) {
-        size_t str_len = str.length();
+        size_t str_len = str.view().size();
         if (str_len == 0) return *this;
         
         ensureCapacity(length_ + str_len + 1); // +1 for null terminator
-        std::memcpy(buffer_ + length_, str.c_str(), str_len);
+        std::memcpy(buffer_ + length_, str.data16(), str_len * sizeof(char16_t));
         length_ += str_len;
         return *this;
     }
     
-    // Append a C string
+    // Append a C string (UTF-8)
     StringBuilder& append(const char* str) {
         if (!str) return *this;
-        size_t str_len = std::strlen(str);
-        if (str_len == 0) return *this;
-        
-        ensureCapacity(length_ + str_len + 1);
-        std::memcpy(buffer_ + length_, str, str_len);
-        length_ += str_len;
-        return *this;
+        return append(String(str));
     }
     
     // Append a character
-    StringBuilder& append(char c) {
-        ensureCapacity(length_ + 2); // +1 for char, +1 for null terminator
+    StringBuilder& append(char16_t c) {
+        ensureCapacity(length_ + 2); // +1 for the unit, +1 for null terminator
         buffer_[length_++] = c;
         return *this;
+    }
+
+    StringBuilder& append(char c) {
+        return append(static_cast<char16_t>(static_cast<unsigned char>(c)));
     }
     
     // Get current length
@@ -106,24 +104,7 @@ public:
     
     // Convert to String
     String toString() const {
-        if (length_ == 0) {
-            return String("");
-        }
-        
-        // Null-terminate
-        buffer_[length_] = '\0';
-        
-        // Create String from buffer
-        return String(buffer_);
-    }
-    
-    // Get raw C string (null-terminated)
-    const char* c_str() const {
-        if (!buffer_ || length_ == 0) {
-            return "";
-        }
-        buffer_[length_] = '\0';
-        return buffer_;
+        return String(std::u16string_view(buffer_, length_));
     }
 };
 

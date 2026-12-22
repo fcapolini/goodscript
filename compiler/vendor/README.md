@@ -179,7 +179,7 @@ npm test test/phase3/concrete-examples  # GC mode tests
 ### Files Included
 
 - `src/pcre2_all.c` - Amalgamation file (includes all necessary .c files)
-- `src/pcre2_*.c` - All PCRE2 8-bit source files (31 files)
+- `src/pcre2_*.c` - All PCRE2 source files, built as the 16-bit library (UTF-16) (31 files)
 - `src/*.h` - Required header files (config.h, pcre2.h, internal headers)
 - `src/pcre2_chartables.c` - Pre-generated character tables (default C locale)
 - `LICENSE` - BSD 3-clause license with PCRE2 exception
@@ -194,20 +194,11 @@ PCRE2 is vendored and compiled on-the-fly to:
 
 ### Build Process
 
-PCRE2 is compiled on-the-fly during compilation of programs using RegExp:
-
-```bash
-# Compile PCRE2 (8-bit variant, no JIT) using Zig's C compiler
-zig cc -O2 -DPCRE2_CODE_UNIT_WIDTH=8 -DHAVE_CONFIG_H -DPCRE2_STATIC \
-   -c pcre2_all.c -o pcre2_all.o
-zig cc -O2 -DPCRE2_CODE_UNIT_WIDTH=8 -DHAVE_CONFIG_H -DPCRE2_STATIC \
-   -c pcre2_chartables.c -o pcre2_chartables.o
-
-# Then link with program code
-zig c++ -std=c++20 -o program program.cpp pcre2_all.o pcre2_chartables.o
-```
-
-Compilation takes ~2-3 seconds and produces ~500KB total object files.
+PCRE2 is compiled on demand, only for programs that use `gs::RegExp`, from the single
+amalgamation file (`pcre2_all.c`, which includes the character tables) with
+`-DPCRE2_CODE_UNIT_WIDTH=16`. The runtime header `runtime/cpp/shared/regexp.hpp` includes
+`vendor/pcre2/src/pcre2.h` by relative path, so no include flag is needed. The object file is
+cached with the other vendored dependencies and takes about 3 seconds to build.
 
 **Note:** JIT support is disabled (requires sljit git submodule). The interpreter-based
 matcher is fast enough for GoodScript's use cases (simple pattern matching, string operations).

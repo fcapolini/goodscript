@@ -41,18 +41,18 @@
 #include "gs_array.hpp"
 #include "gs_map.hpp"
 #include "../gs_recursive.hpp"
-#include "gs_iterator.hpp"
+#include "../shared/iterator.hpp"
 #include "gs_property.hpp"
 #include "gs_json.hpp"
-#include "gs_console.hpp"
-#include "gs_math.hpp"
+#include "../shared/console.hpp"
+#include "../shared/math.hpp"
 #include "gs_object.hpp"
-#include "gs_number.hpp"
+#include "../shared/number.hpp"
 #include "gs_tuple.hpp"
-#include "gs_date.hpp"
-#include "gs_error.hpp"
-#include "gs_timer.hpp"
-#include "gs_process.hpp"
+#include "../shared/date.hpp"
+#include "../shared/error.hpp"
+#include "../shared/timer.hpp"
+#include "../shared/process.hpp"
 
 // Memory profiling (optional, enabled with -DGS_MEMORY_PROFILE)
 #ifdef GS_MEMORY_PROFILE
@@ -63,43 +63,25 @@
 // Not available on wasm32-wasi and some embedded platforms
 // Define GS_ENABLE_FILESYSTEM to include FileSystem support
 #ifdef GS_ENABLE_FILESYSTEM
-#include "gs_filesystem.hpp"
+#include "../shared/filesystem.hpp"
 #endif
 
 // HTTP support (requires libcurl)
 // Define GS_ENABLE_HTTP to include HTTP support
 #ifdef GS_ENABLE_HTTP
-#include "gs_http.hpp"
-#endif
-
-// RegExp support (requires PCRE2 library)
-// Define GS_ENABLE_REGEXP and link with: -lpcre2-8
-#ifdef GS_ENABLE_REGEXP
-#include "gs_regexp.hpp"
-#else
-// Stub RegExp class when PCRE2 not available
-// Provides minimal interface so String methods compile
-namespace gs {
-  class RegExp {
-  public:
-    RegExp(const std::string& pattern, const std::string& flags = "") {
-      throw std::runtime_error("RegExp support not enabled. Compile with -DGS_ENABLE_REGEXP -lpcre2-8");
-    }
-  };
-}
+#include "../shared/http.hpp"
 #endif
 
 // Promise support (requires cppcoro library)
 // Only included when cppcoro headers are available (async/await usage)
 #ifdef CPPCORO_TASK_HPP_INCLUDED
-#include "gs_promise.hpp"
+#include "../shared/promise.hpp"
 #endif
 
 #include "gs_array_impl.hpp"
 
-#ifdef GS_ENABLE_REGEXP
-#include "gs_regexp_impl.hpp"
-#endif
+// Regular expressions on the vendored PCRE2: link pcre2_all.c when gs::RegExp is used
+#include "../shared/regexp.hpp"
 
 // Memory management utilities
 #include <memory>

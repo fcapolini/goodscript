@@ -1,5 +1,6 @@
 #pragma once
 
+// String comes from the runtime of the memory mode
 #include <cmath>
 #include <limits>
 #include <sstream>
@@ -49,43 +50,29 @@ public:
   
   // Instance-like methods (for codegen)
   static gs::String toString(double value) {
-    // Handle special cases
-    if (std::isnan(value)) return gs::String("NaN");
-    if (std::isinf(value)) return value > 0 ? gs::String("Infinity") : gs::String("-Infinity");
-    
-    // For integers, don't include decimal point
-    if (std::floor(value) == value && std::abs(value) < 1e15) {
-      std::ostringstream out;
-      out << std::fixed << std::setprecision(0) << value;
-      return gs::String(out.str());
-    }
-    
-    // For floating point, use default formatting
-    std::ostringstream out;
-    out << value;
-    return gs::String(out.str());
+    return gs::String::from(value);
   }
   
   static gs::String toString(int value) {
     return gs::String(std::to_string(value));
   }
   
-  static std::string toFixed(double value, int digits = 0) {
+  static gs::String toFixed(double value, int digits = 0) {
     std::ostringstream out;
     out << std::fixed << std::setprecision(digits) << value;
-    return out.str();
+    return gs::String(out.str());
   }
   
-  static std::string toExponential(double value, int digits = 0) {
+  static gs::String toExponential(double value, int digits = 0) {
     std::ostringstream out;
     out << std::scientific << std::setprecision(digits) << value;
-    return out.str();
+    return gs::String(out.str());
   }
   
-  static std::string toPrecision(double value, int precision) {
+  static gs::String toPrecision(double value, int precision) {
     std::ostringstream out;
     out << std::setprecision(precision) << value;
-    return out.str();
+    return gs::String(out.str());
   }
 };
 

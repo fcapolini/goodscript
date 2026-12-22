@@ -24,7 +24,7 @@ namespace gs {
  */
 class StringBuilder {
 private:
-  std::string buffer_;
+  std::u16string buffer_;
 
 public:
   // Constructors
@@ -41,23 +41,26 @@ public:
   
   // Append operations
   StringBuilder& append(const String& str) {
-    buffer_ += str;
+    buffer_ += str.view();
     return *this;
   }
   
   StringBuilder& append(const char* str) {
-    buffer_ += str;
-    return *this;
+    return append(String(str));
   }
   
-  StringBuilder& append(char c) {
+  StringBuilder& append(char16_t c) {
     buffer_ += c;
     return *this;
   }
   
-  StringBuilder& append(const std::string& str) {
-    buffer_ += str;
+  StringBuilder& append(char c) {
+    buffer_ += static_cast<char16_t>(static_cast<unsigned char>(c));
     return *this;
+  }
+  
+  StringBuilder& append(const std::string& str) {
+    return append(String(str));
   }
   
   // Convert to String

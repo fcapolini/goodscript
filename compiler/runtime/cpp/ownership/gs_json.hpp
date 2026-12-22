@@ -60,32 +60,42 @@ public:
   
   // Stringify for strings (adds quotes and escapes)
   static String stringify(const String& value) {
-    std::ostringstream oss;
-    oss << '"';
-    
+    std::u16string out = u"\"";
+    auto escape = [&](unsigned unit) {
+      char buffer[8];
+      snprintf(buffer, sizeof(buffer), "\\u%04x", unit);
+      for (const char* p = buffer; *p; p++) out += static_cast<char16_t>(*p);
+    };
     for (int i = 0; i < value.length(); ++i) {
-      char c = value[i];
+      char16_t c = value[i];
       switch (c) {
-        case '"':  oss << "\\\""; break;
-        case '\\': oss << "\\\\"; break;
-        case '\b': oss << "\\b"; break;
-        case '\f': oss << "\\f"; break;
-        case '\n': oss << "\\n"; break;
-        case '\r': oss << "\\r"; break;
-        case '\t': oss << "\\t"; break;
+        case u'"':  out += u"\\\""; break;
+        case u'\\': out += u"\\\\"; break;
+        case u'\b': out += u"\\b"; break;
+        case u'\f': out += u"\\f"; break;
+        case u'\n': out += u"\\n"; break;
+        case u'\r': out += u"\\r"; break;
+        case u'\t': out += u"\\t"; break;
         default:
           if (c < 32) {
-            // Control character - use unicode escape
-            oss << "\\u" << std::hex << std::setw(4) << std::setfill('0') << static_cast<int>(c);
+            escape(c);
+          } else if (c >= 0xD800 && c < 0xE000) {
+            // half of a surrogate pair stays; one on its own is escaped, as JSON.stringify does
+            bool high = c < 0xDC00;
+            if (high && i + 1 < value.length() && value[i + 1] >= 0xDC00 && value[i + 1] < 0xE000) {
+              out += c;
+              out += value[++i];
+            } else {
+              escape(c);
+            }
           } else {
-            oss << c;
+            out += c;
           }
           break;
       }
     }
-    
-    oss << '"';
-    return String(oss.str());
+    out += u'"';
+    return String(std::move(out));
   }
   
   // Stringify for const char*
@@ -102,7 +112,7 @@ public:
       if (i > 0) oss << ',';
       auto ptr = arr[i];
       if (ptr) {
-        oss << stringify(*ptr).str();
+        oss << stringify(*ptr).toUtf8();
       } else {
         oss << "null";
       }
@@ -140,7 +150,7 @@ public:
       if (i > 0) oss << ',';
       auto ptr = arr[i];
       if (ptr) {
-        oss << stringify(*ptr).str();
+        oss << stringify(*ptr).toUtf8();
       } else {
         oss << "null";
       }
@@ -216,11 +226,11 @@ public:
       first = false;
       
       // Property name (quoted)
-      oss << '"' << it->first.str() << '"';
+      oss << '"' << it->first.toUtf8() << '"';
       oss << ':';
       
       // Property value
-      oss << stringify(it->second).str();
+      oss << stringify(it->second).toUtf8();
     }
     
     oss << '}';

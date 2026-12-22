@@ -21,6 +21,8 @@ function isAmbient(node: ts.Statement): boolean {
 
 /** The types a std::optional holds: references can be null by themselves */
 function isValueType(type: IRType): boolean {
+  // Arrays and regular expressions are handles with no null of their own
+  if (type.kind === 'array' || type.kind === 'regexp') return true;
   return type.kind === 'primitive' &&
     type.type !== PrimitiveType.Void && type.type !== PrimitiveType.Never;
 }
@@ -71,6 +73,8 @@ function isAsserted(node: ts.Expression): boolean {
   while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
   return ts.isNonNullExpression(parent);
 }
+
+const REGEXP_PROPERTIES = ['source', 'flags', 'global', 'ignoreCase', 'multiline', 'sticky', 'dotAll', 'unicode', 'lastIndex'];
 
 const ARITHMETIC = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
@@ -1482,6 +1486,16 @@ export class IRLowering {
       return expr.literal(node.text, types.string());
     }
 
+    // /ab+/gi: the pattern and the flags, compiled when the program first runs it
+    if (ts.isRegularExpressionLiteral(node)) {
+      const text = node.getText(sourceFile);
+      const end = text.lastIndexOf('/');
+      return expr.new('RegExp', [
+        expr.literal(text.slice(1, end), types.string()),
+        expr.literal(text.slice(end + 1), types.string()),
+      ], { kind: 'regexp' });
+    }
+
     if (ts.isTaggedTemplateExpression(node)) {
       return this.lowerTaggedTemplate(node, sourceFile);
     }
@@ -1607,6 +1621,10 @@ export class IRLowering {
       if (declared && declared.parent.name) {
         return expr.variable(staticName(declared.parent.name.text, node.name.text), 0, this.inferType(node));
       }
+      const owner = this.typeChecker.getTypeAtLocation(node.expression).symbol?.name;
+      if ((owner === 'RegExpExecArray' || owner === 'RegExpMatchArray') && ['index', 'groups', 'input'].includes(node.name.text)) {
+        this.unsupported(node, sourceFile, `${node.name.text} of a match is not supported yet: use the array of the match and its groups`);
+      }
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
       const optional = !!node.questionDotToken;  // true for optional chaining (obj?.field)
@@ -1636,13 +1654,15 @@ export class IRLowering {
       // 2. Fall back to contextual type (from return type, assignment, etc.)
       // 3. Fall back to type inference
       let fullType: IRType;
-      if (expectedType && (expectedType.kind === 'array' || expectedType.kind === 'tuple')) {
-        fullType = expectedType;
+      const wanted = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
+      if (wanted && (wanted.kind === 'array' || wanted.kind === 'tuple')) {
+        fullType = wanted;
       } else {
         const contextualType = this.typeChecker.getContextualType(node);
         fullType = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
       }
       
+      if (isOptionalType(fullType)) fullType = presentType(fullType);
       if (fullType.kind === 'tuple') return expr.array(elements, fullType);
       const elementType = fullType.kind === 'array' ? fullType.element : types.void();
       const arrayType = types.array(elementType);
@@ -1665,8 +1685,8 @@ export class IRLowering {
     // Conditional expression (ternary: a ? b : c)
     if (ts.isConditionalExpression(node)) {
       const condition = this.lowerExpr(node.condition, sourceFile);
-      const whenTrue = this.lowerExpr(node.whenTrue, sourceFile);
-      const whenFalse = this.lowerExpr(node.whenFalse, sourceFile);
+      const whenTrue = this.lowerExpr(node.whenTrue, sourceFile, expectedType);
+      const whenFalse = this.lowerExpr(node.whenFalse, sourceFile, expectedType);
       const type = this.inferType(node);
       return expr.conditional(condition, whenTrue, whenFalse, type);
     }
@@ -1690,6 +1710,9 @@ export class IRLowering {
     // New expression
     if (ts.isNewExpression(node)) {
       const className = node.expression.getText(sourceFile);
+      if (className === 'RegExp') {
+        return expr.new('RegExp', Array.from(node.arguments ?? []).map(a => this.lowerExpr(a, sourceFile)), { kind: 'regexp' });
+      }
       // For Map/Array/etc., use expectedType from variable declaration if available
       // This handles `const x: Map<K,V> = new Map()` correctly
       let type: IRType;
@@ -1995,6 +2018,13 @@ export class IRLowering {
 
   /** The property is declared with get or set, in the program */
   private accessorOf(node: ts.PropertyAccessExpression): boolean {
+    // The properties of a regular expression are the getters and setters of the runtime's
+    if (this.typeChecker.getTypeAtLocation(node.expression).symbol?.name === 'RegExp') {
+      if (!REGEXP_PROPERTIES.includes(node.name.text)) {
+        this.unsupported(node, node.getSourceFile(), 'this property of a regular expression is not supported yet');
+      }
+      return true;
+    }
     return !!this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.some(d =>
       (ts.isGetAccessor(d) || ts.isSetAccessor(d)) && !d.getSourceFile().isDeclarationFile);
   }
@@ -2306,6 +2336,8 @@ export class IRLowering {
       const args = this.lowerCallArguments(node, sourceFile);
       
       let type = this.inferType(node);
+      // the matches of matchAll are read one after another, which an array does as well
+      if (method === 'matchAll' && object.type.kind === 'primitive') type = types.array(types.array(types.string()));
       let name = method;
       if (isOptionalType(type) && this.isLibraryCall(node)) {
         // get(), pop() and shift() can say there was nothing. Under `!` they give
@@ -2313,8 +2345,13 @@ export class IRLowering {
         const canSayNothing =
           (object.type.kind === 'map' && method === 'get') ||
           (object.type.kind === 'array' && (method === 'pop' || method === 'shift'));
-        if (isAsserted(node)) type = presentType(type);
-        else if (canSayNothing) name = `try_${method}`;
+        // (exec and match give the optional itself: the `!` takes the value out of it)
+        if (isAsserted(node) && !['exec', 'match'].includes(method)) type = presentType(type);
+        // (a handle in a map or an array is read as before: the default when there is none)
+        else if (canSayNothing) {
+          if (presentType(type).kind === 'primitive') name = `try_${method}`;
+          else type = presentType(type);
+        }
       }
       
       // Convert to regular call with fieldAccess callee (preserves optional flag)
@@ -2470,6 +2507,8 @@ export class IRLowering {
       }
 
       if (name === 'TemplateStringsArray') return types.array(types.string(), Ownership.Value);
+      if (name === 'RegExp') return { kind: 'regexp' };
+      if (name === 'RegExpExecArray' || name === 'RegExpMatchArray') return types.array(types.string());
 
       // A generator: the sequence a function* gives
       if (['Generator', 'IterableIterator', 'Iterable', 'IterableIterator'].includes(name) && typeNode.typeArguments?.length) {
@@ -2763,6 +2802,11 @@ export class IRLowering {
         kind: 'generator',
         element: element ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element), visited) : types.void(),
       };
+    }
+
+    if (tsType.symbol?.name === 'RegExp') return { kind: 'regexp' };
+    if (tsType.symbol && ['RegExpExecArray', 'RegExpMatchArray'].includes(tsType.symbol.name)) {
+      return types.array(types.string());
     }
 
     if (tsType.symbol && tsType.symbol.name === 'Promise') {
