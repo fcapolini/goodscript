@@ -1,6 +1,6 @@
 # Function Hoisting Optimization Design
 
-**Status**: Planned  
+**Status**: ✅ Implemented (optimizer/function-hoister.ts, covered by compiler/test/function-hoisting.test.ts; the checklists below are the original plan and are not kept up to date)  
 **Priority**: Medium  
 **Estimated Complexity**: Medium  
 **Dependencies**: Nested function support in IR

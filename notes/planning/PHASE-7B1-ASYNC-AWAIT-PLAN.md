@@ -1,7 +1,7 @@
 # Phase 7b.1: Async/Await and Promise<T> - Implementation Plan
 
 **Date**: December 9, 2025  
-**Status**: Planning  
+**Status**: ✅ Complete (covered by compiler/test/async-*.test.ts; the checklists below are the original plan and are not kept up to date)  
 **Priority**: CRITICAL - Required for http and io modules
 
 ## Overview

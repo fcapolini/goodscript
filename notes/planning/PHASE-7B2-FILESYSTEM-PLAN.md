@@ -1,6 +1,6 @@
 # Phase 7b.2: File System API
 
-**Status**: Planning  
+**Status**: ✅ Complete (shipped as @goodscript/io; the checklists below are the original plan and are not kept up to date)  
 **Date**: December 9, 2025  
 **Prerequisites**: ✅ Phase 7b.1 (Async/await) complete
 
