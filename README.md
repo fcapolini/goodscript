@@ -116,7 +116,7 @@ pnpm dev
 - [x] tsconfig.json integration
 
 **Phase 7: Runtime & Tooling** 🚧
-- [ ] CLI tool (compile, build, run)
+- [x] CLI tool (`gsc`: compile, build native binaries, watch; no `run` subcommand)
 - [ ] Runtime library (GC integration, builtins)
 - [ ] Standard library (collections, I/O, etc.)
 - [ ] Module system integration
