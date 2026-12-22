@@ -1,6 +1,6 @@
 {
   "name": "@goodscript/json",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "GoodScript JSON parsing and serialization",
   "type": "module",
   "main": "./dist/index.js",

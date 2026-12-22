@@ -3,7 +3,7 @@
  */
 
 export const HELP_TEXT = `
-GoodScript Compiler v0.12.4
+GoodScript Compiler v0.14.0
 
 USAGE:
   gsc [options] [files...]
@@ -123,4 +123,4 @@ MORE INFO:
   Report issues: https://github.com/goodscript/goodscript/issues
 `;
 
-export const VERSION_TEXT = `GoodScript Compiler v0.12.4`;
+export const VERSION_TEXT = `GoodScript Compiler v0.14.0`;

@@ -1,6 +1,6 @@
 # GoodScript Compiler Architecture
 
-**Version:** 0.13.0
+**Version:** 0.14.0
 
 ## Overview
 
