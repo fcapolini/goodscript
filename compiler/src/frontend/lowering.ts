@@ -1660,6 +1660,10 @@ export class IRLowering {
       } else {
         const contextualType = this.typeChecker.getContextualType(node);
         fullType = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
+        // a context such as `any` says nothing about the elements: use the literal's own type
+        if (!isOptionalType(fullType) && fullType.kind !== 'array' && fullType.kind !== 'tuple') {
+          fullType = this.inferType(node);
+        }
       }
       
       if (isOptionalType(fullType)) fullType = presentType(fullType);
@@ -2255,6 +2259,7 @@ export class IRLowering {
     } else {
       const contextualType = this.typeChecker.getContextualType(node);
       fullType = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
+      if (fullType.kind !== 'array') fullType = this.inferType(node);
     }
     const arrayType = types.array(fullType.kind === 'array' ? fullType.element : types.void());
     return this.joinPieces(node.elements, arrayType, sourceFile);

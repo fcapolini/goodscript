@@ -40,6 +40,14 @@ console.log(xs.join('-'));
 `, mode)).toEqual(['2', '-1', '5-6-7']);
     });
 
+    it('should stringify array literals passed straight to JSON.stringify', () => {
+      expect(cpp.run(`
+console.log(JSON.stringify([1.5, 2]));
+console.log(JSON.stringify(['a', 'b']));
+console.log(JSON.stringify([true, false]));
+`, mode)).toEqual(['[1.5,2]', '["a","b"]', '[true,false]']);
+    });
+
     it('should write numbers in JSON the way JavaScript does', () => {
       expect(cpp.run(`
 console.log(JSON.stringify(0.1 + 0.2));
