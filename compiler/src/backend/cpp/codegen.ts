@@ -201,6 +201,7 @@ export class CppCodegen {
     // cppcoro for async/await support (if module contains async functions)
     if (this.moduleUsesAsync(module)) {
       this.emit('#include <cppcoro/task.hpp>');
+      this.emit('#include <cppcoro/sync_wait.hpp>');
     }
     
     this.emit('');
