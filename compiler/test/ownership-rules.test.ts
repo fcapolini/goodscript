@@ -126,3 +126,48 @@ describe('Ownership derivation rules', () => {
     expect(result.warnings[0].message).toMatch(/-gs\.ts:\d+:\d+: cannot put a borrowed value into own<T>/);
   });
 });
+
+describe('Reads through a use<T> (GS307)', () => {
+  const flagged = (body: string) => analyze(body).errors.filter(e => e.code === 'GS307');
+
+  it.each([
+    ['a field read', 'function f(r: use<N>): number { return r.id; }'],
+    ['a field of a field', 'function f(): number { return h.borrowed.id; }'],
+    ['a read after a different test', 'function f(r: use<N>, o: use<N>): number { if (o) { return r.id; } return 0; }'],
+    ['a read after the test has ended', 'function f(r: use<N>): number { if (r) { r.id; } return r.id; }'],
+    ['a read in a closure made inside the test', 'function f(r: use<N>): () => number { if (r) { return () => r.id; } return () => 0; }'],
+    ['a read after an await that follows the test', 'async function f(r: use<N>): Promise<number> { if (r) { await Promise.resolve(); return r.id; } return 0; }'],
+    ['a read after an await that follows an early return', 'async function f(r: use<N>): Promise<number> { if (!r) return 0; await Promise.resolve(); return r.id; }'],
+    ['a non-null assertion', 'function f(r: use<N>): number { return r!.id; }'],
+  ])('should report %s', (_, source) => {
+    expect(flagged(source).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['optional chaining', 'function f(r: use<N>): number | undefined { return r?.id; }'],
+    ['an if', 'function f(r: use<N>): number { if (r) { return r.id; } return 0; }'],
+    ['a comparison with null', 'function f(r: use<N> | null): number { if (r !== null) { return r.id; } return 0; }'],
+    ['a comparison with undefined', 'function f(r: use<N>): number { if (r != undefined) { return r.id; } return 0; }'],
+    ['an else after a negative test', 'function f(r: use<N>): number { if (!r) { return 0; } else { return r.id; } }'],
+    ['an early return', 'function f(r: use<N>): number { if (!r) return 0; return r.id; }'],
+    ['an early return in a block', 'function f(r: use<N>): number { if (r === null) { return 0; } return r.id; }'],
+    ['a conditional expression', 'function f(r: use<N>): number { return r ? r.id : 0; }'],
+    ['&&', 'function f(r: use<N>): number { return r && r.id; }'],
+    ['||', 'function f(r: use<N>): number { return !r || r.id; }'],
+    ['a field with ?.', 'function f(): number | undefined { return h.borrowed?.id; }'],
+    ['a read after an await, tested again', 'async function f(r: use<N>): Promise<number> { await Promise.resolve(); if (r) { return r.id; } return 0; }'],
+    ['a read before an await', 'async function f(r: use<N>): Promise<number> { if (r) { const id = r.id; await Promise.resolve(); return id; } return 0; }'],
+    ['an owned reference', 'function f(r: own<N>): number { return r.id; }'],
+    ['a shared reference', 'function f(r: share<N>): number { return r.id; }'],
+    ['an unannotated borrow', 'function f(r: N): number { return r.id; }'],
+  ])('should accept %s', (_, source) => {
+    expect(flagged(source)).toEqual([]);
+  });
+
+  it('should be a warning in GC mode, not an error', () => {
+    const source = 'function f(r: use<N>): number { return r.id; }';
+    const result = analyze(source, 'gc');
+    expect(result.errors.filter(e => e.code === 'GS307')).toEqual([]);
+    expect(result.warnings.filter(e => e.code === 'GS307').length).toBe(1);
+  });
+});

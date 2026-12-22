@@ -24,6 +24,14 @@ At runtime `own<T>` and `share<T>` are both counted references, so these rules a
 | `share<T>` | `share<T>`, `use<T>` or a borrow |
 | `use<T>` or a borrow | `use<T>` or a borrow |
 
+### Reading through a `use<T>` (GS307)
+
+A `use<T>` does not keep its target alive, so the target may be gone. Reading a field or calling a method through one must be conditional: `x?.field`, or inside a branch that tested it (`if (x)`, `x !== null`, `x && x.field`, `x ? x.field : 0`, or after `if (!x) return;`). An error in ownership mode, a warning in GC mode.
+
+A test holds until the next `await`. After it the target may have been destroyed, so it has to be tested again. A test also does not reach into a closure made inside it. `own<T>`, `share<T>` and unannotated borrows are not checked: they keep the target alive, or live inside the caller's call.
+
+Writing through a `use<T>` is a read of the reference, so it needs the same test: `if (x) { x.field = 1; }`.
+
 An unannotated class type is `own<T>` on a field or a function result, and a borrow on a parameter or a local. An unannotated local that is given a `share<T>` or `use<T>` value keeps that qualifier.
 
 Ownership does not move between variables. Two transfers are allowed, because one owner remains afterwards:
