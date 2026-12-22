@@ -97,6 +97,38 @@ h.fire();
 `, mode)).toEqual(['fired', 'called', 'fired']);
     });
 
+    it('should declare several variables in a for head', () => {
+      expect(cpp.run(`
+let out = '';
+for (let i = 0, j = 10; i < j; i += 3) { out += i + ':' + j + ' '; j -= 3; }
+console.log(out);
+for (let a = 0, s = 'x'; a < 2; a++) { console.log(s + a); }
+`, mode)).toEqual(['0:10 3:7 ', 'x0', 'x1']);
+    });
+
+    it('should update an element with ++ and with an index that is a call', () => {
+      expect(cpp.run(`
+let calls = 0;
+function pick(): number { calls++; return 1; }
+const a: number[] = [10, 20, 30];
+a[0]++;
+--a[2];
+a[pick()] += 5;
+a[pick()] *= 2;
+console.log(a.join(',')); console.log(calls);
+`, mode)).toEqual(['11,50,29', '2']);
+    });
+
+    it('should spread a map into an array of pairs', () => {
+      expect(cpp.run(`
+const m = new Map<string, number>();
+m.set('a', 1); m.set('b', 2);
+const pairs = [...m];
+console.log(pairs.length);
+for (const [k, v] of pairs) { console.log(k + '=' + v); }
+`, mode)).toEqual(['2', 'a=1', 'b=2']);
+    });
+
     it('should read and write a static accessor', () => {
       expect(cpp.run(`
 class Counter {

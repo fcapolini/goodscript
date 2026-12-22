@@ -12,7 +12,7 @@ describe('Expressions the compiler cannot translate', () => {
 
   it.each([
     ['the index of a match', "const m = /b/.exec('abc'); const i = m!.index;", 'm!.index'],
-    ['a spread of a map', 'const s = new Map<string, number>(); const b = [...s];', '...s'],
+    ['a spread of a number', 'const n = 5; const b = [...(n as any)];', '...'],
     ['a spread property of a call', 'function f() { return { x: 1 }; } const b = { ...f() };', '...f()'],
     ['a method of an object literal that uses this', 'const o = { n: 1, f() { return this.n; } };', 'f()'],
     ['yield* inside an expression', 'function* g(): Generator<number> { const r = yield* h(); } function* h(): Generator<number> { yield 1; }', 'yield* h()'],

@@ -637,7 +637,7 @@ template<typename T, typename C>
   requires (!std::is_same_v<std::remove_cvref_t<C>, String>)
 Array<T> toArray(C&& source) {
   Array<T> out;
-  for (auto&& item : iterate(std::forward<C>(source))) out.push(item);
+  for (auto&& item : iterate(std::forward<C>(source))) out.push(T(item));
   return out;
 }
 

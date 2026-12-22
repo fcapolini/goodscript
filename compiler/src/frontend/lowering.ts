@@ -936,7 +936,21 @@ export class IRLowering {
     if (ts.isForStatement(node)) {
       // Get initializer (variable declaration or expression)
       let init: IRStatement | null = null;
-      if (node.initializer) {
+      // for (let i = 0, j = 1; …): the variables are declared in a block around the loop
+      let more: IRStatement[] = [];
+      if (node.initializer && ts.isVariableDeclarationList(node.initializer) &&
+          node.initializer.declarations.length > 1 &&
+          node.initializer.declarations.every(d => ts.isIdentifier(d.name))) {
+        const mutable = (node.initializer.flags & ts.NodeFlags.Const) === 0;
+        const declared = node.initializer.declarations.map(decl => {
+          const name = decl.name.getText(sourceFile);
+          const type = this.lowerType(decl, sourceFile);
+          const initializer = decl.initializer ? this.lowerExpression(decl.initializer, sourceFile, type) : undefined;
+          this.declaredVariables.set(name, type);
+          return stmts.variableDeclaration(name, type, initializer, mutable);
+        });
+        more = declared;
+      } else if (node.initializer) {
         if (ts.isVariableDeclarationList(node.initializer)) {
           const decl = this.singleDeclaration(node.initializer, sourceFile);
           {
@@ -966,7 +980,8 @@ export class IRLowering {
         ? this.lowerStatements(node.statement.statements)
         : this.lowerStatements([node.statement]);
       
-      return stmts.for(init, condition, increment, body);
+      const loop = stmts.for(init, condition, increment, body);
+      return more.length > 0 ? stmts.block([...more, loop]) : loop;
     }
     
     // For-of statement
@@ -1009,6 +1024,13 @@ export class IRLowering {
         ? node.expression.expression.expression
         : undefined;
       const iterable = this.lowerExpression(entriesOf ?? node.expression, sourceFile);
+      // (a pattern says nothing of what is taken apart: that is the element of what is iterated)
+      if (loopPattern && !(varDecl as ts.VariableDeclarationList).declarations[0].type &&
+          ts.isArrayBindingPattern(loopPattern) && (iterable.type.kind === 'array' || iterable.type.kind === 'set') &&
+          iterable.type.element.kind === 'tuple') {
+        varType = iterable.type.element;
+        this.declaredVariables.set(varName, varType);
+      }
       
       // Get the body
       const body = ts.isBlock(node.statement)
@@ -1152,6 +1174,10 @@ export class IRLowering {
       return this.destructuringAssignment(e.left as ts.ArrayLiteralExpression | ts.ObjectLiteralExpression, e.right, sourceFile);
     }
     if (ts.isLabeledStatement(node)) return this.lowerLabeled(node, sourceFile);
+    if (ts.isExpressionStatement(node)) {
+      const element = this.lowerElementUpdate(node.expression, sourceFile);
+      if (element) return element;
+    }
     if (ts.isVariableStatement(node)) {
       return this.lowerEach(node, () => {
         const lowered = this.lowerStatementAST(node, sourceFile);
@@ -1953,6 +1979,46 @@ export class IRLowering {
     );
   }
 
+  /**
+   * `a[i]++` and `a[f()] += x` as statements: the index is evaluated once, into a name of its own,
+   * and the element is then read and written through it
+   */
+  private lowerElementUpdate(node: ts.Expression, sourceFile: ts.SourceFile): IRStatement[] | undefined {
+    let target: ts.Expression;
+    let op: BinaryOp | null = null;
+    let value: IRExpr | undefined;
+    if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
+      target = node.operand;
+      op = node.operator === ts.SyntaxKind.PlusPlusToken ? BinaryOp.Add : BinaryOp.Sub;
+      value = expr.literal(1, types.number());
+    } else if (ts.isBinaryExpression(node)) {
+      op = this.getCompoundAssignmentOp(node.operatorToken.kind);
+      if (!op) return undefined;
+      target = node.left;
+    } else {
+      return undefined;
+    }
+    while (ts.isParenthesizedExpression(target)) target = target.expression;
+    if (!ts.isElementAccessExpression(target) || !isRepeatable(target.expression)) return undefined;
+    if (isRepeatable(target) && !(ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))) {
+      return undefined; // the usual way handles it
+    }
+    const object = this.lowerExpr(target.expression, sourceFile);
+    const indexValue = this.lowerExpr(target.argumentExpression, sourceFile);
+    const name = this.freshName();
+    this.declaredVariables.set(name, indexValue.type);
+    const index = expr.variable(name, 0, indexValue.type);
+    const elementType = this.inferType(target);
+    const element = expr.index(object, index, elementType);
+    const right = value ?? this.lowerExpr((node as ts.BinaryExpression).right, sourceFile);
+    const updated = expr.binary(op!, element, right, elementType);
+    return [
+      stmts.variableDeclaration(name, indexValue.type, this.convertExprToExpression(indexValue), false),
+      stmts.expressionStatement(this.convertExprToExpression(expr.binary(BinaryOp.Assign, element, updated, elementType))),
+    ];
+  }
+
   private lowerIncrement(
     node: ts.PrefixUnaryExpression | ts.PostfixUnaryExpression,
     sourceFile: ts.SourceFile
@@ -2430,14 +2496,16 @@ export class IRLowering {
         flush();
         if (this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(element.expression))) {
           parts.push(spread);
-        } else if (spread.type.kind === 'set' || spread.type.kind === 'generator' ||
+        } else if (spread.type.kind === 'set' || spread.type.kind === 'generator' || spread.type.kind === 'map' ||
                    (spread.type.kind === 'primitive' && spread.type.type === PrimitiveType.String)) {
-          // a set, a generator or a string is read to the end into an array
-          const item = spread.type.kind === 'primitive' ? types.string() : spread.type.element;
+          // a set, a map, a generator or a string is read to the end into an array
+          const item: IRType = spread.type.kind === 'primitive' ? types.string()
+            : spread.type.kind === 'map' ? { kind: 'tuple', elements: [spread.type.key, spread.type.value] }
+            : spread.type.element;
           const callee = { ...expr.variable('gs_toArray', 0, types.function([spread.type], types.array(item))), typeArgs: [item] };
           parts.push(expr.call(callee as IRExpr, [spread], types.array(item)));
         } else {
-          this.unsupported(element, sourceFile, 'only an array, a set, a string or a generator can be spread');
+          this.unsupported(element, sourceFile, 'only an array, a set, a map, a string or a generator can be spread');
         }
       } else {
         run.push(this.lowerExpr(element, sourceFile));
