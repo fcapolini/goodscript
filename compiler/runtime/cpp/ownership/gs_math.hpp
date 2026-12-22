@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <limits>
 
 namespace gs {
 
@@ -123,13 +124,39 @@ public:
     return std::atanh(x);
   }
 
-  // Min/max
+  // Min/max take any number of arguments, as in JavaScript
+  static double min() {
+    return std::numeric_limits<double>::infinity();
+  }
+
+  static double min(double a) {
+    return a;
+  }
+
   static double min(double a, double b) {
     return std::min(a, b);
   }
 
+  template <typename... Rest>
+  static double min(double a, double b, double c, Rest... rest) {
+    return min(std::min(a, b), c, static_cast<double>(rest)...);
+  }
+
+  static double max() {
+    return -std::numeric_limits<double>::infinity();
+  }
+
+  static double max(double a) {
+    return a;
+  }
+
   static double max(double a, double b) {
     return std::max(a, b);
+  }
+
+  template <typename... Rest>
+  static double max(double a, double b, double c, Rest... rest) {
+    return max(std::max(a, b), c, static_cast<double>(rest)...);
   }
 
   // Random (simplified - returns value in [0, 1))

@@ -171,6 +171,20 @@ public:
         return static_cast<int>(storage_->length);
     }
 
+      // push(a, b, ...) appends in order and returns the new length
+      template <typename... Rest>
+      int push(const T& first, const T& second, const Rest&... rest) const {
+        push(first);
+        return push(second, rest...);
+      }
+
+      // unshift(a, b, ...) puts them at the front in the order given
+      template <typename... Rest>
+      int unshift(const T& first, const T& second, const Rest&... rest) const {
+        unshift(second, rest...);
+        return unshift(first);
+      }
+
     void push_back(const T& value) const {
         push(value);
     }

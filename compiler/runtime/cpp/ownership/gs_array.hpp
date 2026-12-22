@@ -90,6 +90,20 @@ public:
     return static_cast<int>(impl_->size());
   }
   
+  // push(a, b, ...) appends in order and returns the new length
+  template <typename... Rest>
+  int push(const T& first, const T& second, const Rest&... rest) const {
+    push(first);
+    return push(second, rest...);
+  }
+
+  // unshift(a, b, ...) puts them at the front in the order given
+  template <typename... Rest>
+  int unshift(const T& first, const T& second, const Rest&... rest) const {
+    unshift(second, rest...);
+    return unshift(first);
+  }
+
   // STL compatibility aliases for std::back_inserter and algorithms
   void push_back(const T& element) const {
     impl_->push_back(element);
@@ -689,6 +703,18 @@ public:
     return static_cast<int>(impl_->size());
   }
   
+  template <typename... Rest>
+  int push(bool first, bool second, Rest... rest) const {
+    push(first);
+    return push(second, static_cast<bool>(rest)...);
+  }
+
+  template <typename... Rest>
+  int unshift(bool first, bool second, Rest... rest) const {
+    unshift(second, static_cast<bool>(rest)...);
+    return unshift(first);
+  }
+
   bool pop() const {
     if (impl_->empty()) return false;
     bool value = impl_->back() != 0;

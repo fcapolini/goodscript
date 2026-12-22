@@ -59,5 +59,29 @@ console.log(Math.max(3, 9));
 console.log(xs.length);
 `, mode)).toEqual(['9', '1']);
     });
+
+    it('should take several arguments in the library functions that allow them', () => {
+      expect(cpp.run(`
+const xs: number[] = [];
+console.log(xs.push(1, 2, 3));
+console.log(xs.unshift(7, 8));
+console.log(xs.join(','));
+console.log(Math.max(3, 9, 4));
+console.log(Math.min(3, 9, 4, 1, 8));
+console.log(Math.max(2));
+console.log(Math.max(1, 5));
+`, mode)).toEqual(['3', '5', '7,8,1,2,3', '9', '1', '2', '5']);
+    });
+
+    it('should push several values onto arrays of other types', () => {
+      expect(cpp.run(`
+const names: string[] = [];
+names.push('a', 'b');
+const flags: boolean[] = [];
+flags.push(true, false, true);
+console.log(names.join('+'));
+console.log(flags.length);
+`, mode)).toEqual(['a+b', '3']);
+    });
   });
 });
