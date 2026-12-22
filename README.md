@@ -589,6 +589,9 @@ pnpm dev
 - [x] Published to npm (`publish.sh` releases every package)
 
 **Phase 8: Language Coverage & Tooling** 🚧
+- [x] Rest parameters (functions, methods, constructors, `super(...)`), and several arguments in `push`, `unshift`, `concat`, `splice`, `Math.max`/`min`, `String.concat` and `fromCharCode`
+- [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred
+- [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
 - [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
 - [ ] Language features the validator accepts but the compiler rejects with "not supported yet": getters/setters, labeled statements, generators, `do … while`, `enum`, `namespace`, `static` properties, the `**`, bitwise, `instanceof` and `in` operators, `??=`, BigInt literals, regular expressions and tagged templates
 - [ ] Borrow locks do not yet cover early exits inside `switch` cases or the StringBuilder-optimised `for` loop; reads there fail at runtime if the target is gone
