@@ -2,7 +2,7 @@
 
 Clean TypeScript, compiled to native code.
 
-## 🎉 Status: Core Pipeline Complete (594/594 Tests Passing)
+## 🎉 Status: Core Pipeline Complete (1006 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -18,7 +18,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 410 compiler tests (validator, lowering, ownership, null checker, optimizer, codegen, async, etc.)
+- 1006 compiler tests passing, 19 skipped (validator, lowering, ownership, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -34,7 +34,7 @@ See the original [GoodScript repository](https://github.com/fcapolini/goodscript
 
 ## Why the Rewrite?
 
-The v0.11 compiler (built in 3 weeks!) proved the concept but had architectural limitations:
+The v0.11 compiler (built in 3 weeks) proved the concept but had architectural limitations:
 
 1. **No IR layer** - Direct TS AST → C++ AST made optimizations difficult
 2. **Type tracking scattered** - Multiple systems tracking the same information
@@ -115,12 +115,23 @@ pnpm dev
 - [x] Build caching
 - [x] tsconfig.json integration
 
-**Phase 7: Runtime & Tooling** 🚧
-- [x] CLI tool (`gsc`: compile, build native binaries, `gsc run`; watch mode not implemented yet)
-- [ ] Runtime library (GC integration, builtins)
-- [ ] Standard library (collections, I/O, etc.)
-- [ ] Module system integration
-- [ ] VS Code extension
+**Phase 7: Runtime & Standard Library** ✅
+- [x] CLI tool (`gsc`: compile, build native binaries, `gsc run`)
+- [x] Runtime library (GC and ownership runtimes, builtins, `Math`, `Date`, exceptions)
+- [x] Async/await (C++20 coroutines via cppcoro)
+- [x] Shared arrays, maps and sets (reference semantics in both memory modes)
+- [x] Closures (capture by reference, escaping closures, self-recursion, cycle detection GS303)
+- [x] Function hoisting optimization
+- [x] Standard library: `@goodscript/core`, `@goodscript/json`, `@goodscript/io` (sync and async), `@goodscript/http` (HTTP/HTTPS with BearSSL)
+- [x] Published to npm (`publish.sh` releases every package)
+
+**Phase 8: Language Coverage & Tooling** 🚧
+- [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
+- [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
+- [ ] Module system integration beyond the current per-file namespaces and imports
+- [ ] VS Code extension (not started)
+- [ ] Additional backends (TypeScript, WASM, LLVM; planned in the architecture, not implemented)
+- [ ] Performance work: native binaries are currently within roughly 0.5-1.3x of Node.js on the benchmarks (`pnpm bench`)
 
 ## License
 
