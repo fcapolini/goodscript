@@ -142,6 +142,23 @@ public:
     return min(std::min(a, b), c, static_cast<double>(rest)...);
   }
 
+
+  // Math.min(...xs) takes the array in one piece
+  template <typename Items>
+  static auto min(const Items& xs) -> decltype(xs.get_or_default(0), double()) {
+    double result = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < static_cast<int>(xs.length()); i++) result = std::min(result, static_cast<double>(xs.get_or_default(i)));
+    return result;
+  }
+
+  // Math.max(...xs) takes the array in one piece
+  template <typename Items>
+  static auto max(const Items& xs) -> decltype(xs.get_or_default(0), double()) {
+    double result = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i < static_cast<int>(xs.length()); i++) result = std::max(result, static_cast<double>(xs.get_or_default(i)));
+    return result;
+  }
+
   static double max() {
     return -std::numeric_limits<double>::infinity();
   }

@@ -171,6 +171,13 @@ public:
         return static_cast<int>(storage_->length);
     }
 
+      // xs.push(...ys) appends every element of ys, and returns the new length
+      int pushAll(const Array<T>& other) const {
+        const size_t n = other.storage_->length;
+        for (size_t i = 0; i < n; i++) push(other.storage_->data[i]);
+        return static_cast<int>(storage_->length);
+      }
+
       // push(a, b, ...) appends in order and returns the new length
       template <typename... Rest>
       int push(const T& first, const T& second, const Rest&... rest) const {

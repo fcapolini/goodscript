@@ -12,9 +12,9 @@ describe('Expressions the compiler cannot translate', () => {
 
   it.each([
     ['a regular expression', 'const r = /ab+/;', '/ab+/'],
-    ['a spread element', 'const a: number[] = [1]; const b = [...a];', '...a'],
+    ['a spread of something that is not an array', 'const s = new Set<number>(); const b = [...s];', '...s'],
     ['a function expression', 'const f = function () { return 1; };', 'function'],
-    ['a spread property', 'const a = { x: 1 }; const b = { ...a };', '...a'],
+    ['a spread property of a call', 'function f() { return { x: 1 }; } const b = { ...f() };', '...f()'],
     ['a method in an object literal', 'const o = { f() { return 1; } };', 'f()'],
     ['bitwise not', 'const a: number = 1; const b = ~a;', '~a'],
     ['an unsupported operator', 'let a: number = 1; const b = a ** 2;', 'a ** 2'],

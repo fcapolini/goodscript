@@ -7,7 +7,7 @@
 import ts from 'typescript';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
-import { IRBuilder, types, expr, stmts } from '../ir/builder.js';
+import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
 import {
   findCells, isModuleVariable, loopOf, selfReference, staysLocal, usesThis, type Closure,
 } from './closures.js';
@@ -109,6 +109,7 @@ export class IRLowering {
   private builder = new IRBuilder();
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
+  private temporaries = 0; // numbers the variables destructuring makes up
   private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
   private moduleVariables = new Map<string, ts.Declaration>(); // of the file being lowered
   private cells = new Set<ts.Declaration>();
@@ -222,6 +223,12 @@ export class IRLowering {
     this.checkCells(sourceFile);
     
     ts.forEachChild(sourceFile, (node) => {
+      // Taking a value apart runs in main(), as the rest of the module's statements do
+      if (this.isDestructuring(node)) {
+        if (ts.isVariableStatement(node)) this.checkNotUsedByFunctions(node, sourceFile);
+        initStatements.push(...this.lowerStatementsOf(node as ts.Statement, sourceFile));
+        return;
+      }
       // Special handling for variable statements at top level
       if (ts.isVariableStatement(node)) {
         if (!isAmbient(node)) {
@@ -305,9 +312,11 @@ export class IRLowering {
   private lowerParams(
     node: ts.SignatureDeclaration, sourceFile: ts.SourceFile
   ): IRParam[] {
-    return node.parameters.map(p => ({
-      name: p.name.getText(sourceFile),
-      type: this.lowerDeclared(p, sourceFile),
+    return node.parameters.map((p, i) => ({
+      name: ts.isIdentifier(p.name) ? p.name.text : this.patternParameter(node, p, i, sourceFile),
+      type: ts.isIdentifier(p.name) || p.type
+        ? this.lowerDeclared(p, sourceFile)
+        : this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(p)),
       ...(this.cells.has(p) && { cell: true }),
     }));
   }
@@ -603,12 +612,18 @@ export class IRLowering {
   private lowerFunctionBody(node: ts.Block, sourceFile: ts.SourceFile): IRFunctionBody {
     const statements: IRStatement[] = [];
     
-    for (const stmt of node.statements) {
-      const irStmt = this.lowerStatementAST(stmt, sourceFile);
-      if (irStmt) {
-        statements.push(irStmt);
-      }
+    // A parameter written as a pattern is taken apart first
+    const owner = node.parent;
+    if (owner && ts.isFunctionLike(owner)) {
+      owner.parameters.forEach((p, i) => {
+        if (ts.isIdentifier(p.name)) return;
+        this.rejectTuple(p, this.typeChecker.getTypeAtLocation(p), this.sourceFileOf(p));
+        const type = this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(p));
+        statements.push(...this.destructure(p.name, exprs.identifier(`_param${i}`, type), false, sourceFile));
+      });
     }
+
+    statements.push(...this.lowerStatements(node.statements));
 
     return this.builder.functionBody(statements);
   }
@@ -681,13 +696,13 @@ export class IRLowering {
 
     // Try statement
     if (ts.isTryStatement(node)) {
-      const tryBlock = node.tryBlock.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null);
+      const tryBlock = this.lowerStatements(node.tryBlock.statements);
       
       let catchClause: { variable: string; variableType: IRType; body: IRStatement[] } | undefined;
       if (node.catchClause) {
         const catchVar = node.catchClause.variableDeclaration?.name.getText(sourceFile) || 'error';
         const catchVarType = types.class('Error', Ownership.Own); // TODO: Get actual type
-        const catchBody = node.catchClause.block.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null);
+        const catchBody = this.lowerStatements(node.catchClause.block.statements);
         catchClause = {
           variable: catchVar,
           variableType: catchVarType,
@@ -696,7 +711,7 @@ export class IRLowering {
       }
 
       const finallyBlock = node.finallyBlock 
-        ? node.finallyBlock.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null)
+        ? this.lowerStatements(node.finallyBlock.statements)
         : undefined;
 
       return stmts.try(tryBlock, catchClause, finallyBlock);
@@ -728,9 +743,9 @@ export class IRLowering {
     // If statement
     if (ts.isIfStatement(node)) {
       const condition = this.lowerExpression(node.expression, sourceFile);
-      const thenBranch = [this.lowerStatementAST(node.thenStatement, sourceFile)].filter((s): s is IRStatement => s !== null);
+      const thenBranch = this.lowerStatements([node.thenStatement]);
       const elseBranch = node.elseStatement 
-        ? [this.lowerStatementAST(node.elseStatement, sourceFile)].filter((s): s is IRStatement => s !== null)
+        ? this.lowerStatements([node.elseStatement])
         : undefined;
       return stmts.if(condition, thenBranch, elseBranch);
     }
@@ -739,8 +754,8 @@ export class IRLowering {
     if (ts.isWhileStatement(node)) {
       const condition = this.lowerExpression(node.expression, sourceFile);
       const body = ts.isBlock(node.statement)
-        ? node.statement.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null)
-        : [this.lowerStatementAST(node.statement, sourceFile)].filter((s): s is IRStatement => s !== null);
+        ? this.lowerStatements(node.statement.statements)
+        : this.lowerStatements([node.statement]);
       return stmts.while(condition, body);
     }
 
@@ -750,12 +765,12 @@ export class IRLowering {
       const cases = node.caseBlock.clauses.map(clause => {
         if (ts.isDefaultClause(clause)) {
           // Default case
-          const body = clause.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null);
+          const body = this.lowerStatements(clause.statements);
           return { values: 'default' as const, body };
         } else {
           // Case clause
           const values = [this.lowerExpression(clause.expression, sourceFile)];
-          const body = clause.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null);
+          const body = this.lowerStatements(clause.statements);
           return { values, body };
         }
       });
@@ -764,7 +779,7 @@ export class IRLowering {
 
     // Block statement
     if (ts.isBlock(node)) {
-      const blockStmts = node.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null);
+      const blockStmts = this.lowerStatements(node.statements);
       return stmts.block(blockStmts);
     }
 
@@ -799,8 +814,8 @@ export class IRLowering {
       
       // Get body
       const body = ts.isBlock(node.statement)
-        ? node.statement.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null)
-        : [this.lowerStatementAST(node.statement, sourceFile)].filter((s): s is IRStatement => s !== null);
+        ? this.lowerStatements(node.statement.statements)
+        : this.lowerStatements([node.statement]);
       
       return stmts.for(init, condition, increment, body);
     }
@@ -813,7 +828,21 @@ export class IRLowering {
       let varName: string;
       let varType: IRType;
       
-      if (ts.isVariableDeclarationList(varDecl)) {
+      let loopPattern: ts.BindingPattern | undefined;
+      if (ts.isVariableDeclarationList(varDecl) && !ts.isIdentifier(varDecl.declarations[0].name)) {
+        // for (const [k, v] of xs): each round names the element, then takes it apart
+        const decl = varDecl.declarations[0];
+        loopPattern = decl.name as ts.BindingPattern;
+        varName = this.freshName();
+        const elementType = this.typeChecker.getTypeAtLocation(decl);
+        if (!this.typeChecker.getTypeAtLocation(node.expression).symbol?.name.startsWith('Map')) {
+          this.rejectTuple(decl, elementType, sourceFile);
+        }
+        varType = decl.type
+          ? this.lowerTypeNode(decl.type, sourceFile)
+          : this.convertTsTypeToIRType(elementType);
+        this.declaredVariables.set(varName, varType);
+      } else if (ts.isVariableDeclarationList(varDecl)) {
         const decl = varDecl.declarations[0];
         varName = decl.name.getText(sourceFile);
         // Without an annotation, the type is that of what is iterated
@@ -832,9 +861,16 @@ export class IRLowering {
       
       // Get the body
       const body = ts.isBlock(node.statement)
-        ? node.statement.statements.map(s => this.lowerStatementAST(s, sourceFile)).filter((s): s is IRStatement => s !== null)
-        : [this.lowerStatementAST(node.statement, sourceFile)].filter((s): s is IRStatement => s !== null);
+        ? this.lowerStatements(node.statement.statements)
+        : this.lowerStatements([node.statement]);
       
+      if (loopPattern) {
+        const mutable = (varDecl as ts.VariableDeclarationList).flags & ts.NodeFlags.Const ? false : true;
+        const pair = iterable.type.kind === 'map' && ts.isArrayBindingPattern(loopPattern)
+          ? { key: iterable.type.key, value: iterable.type.value }
+          : undefined;
+        body.unshift(...this.destructure(loopPattern, exprs.identifier(varName, varType), mutable, sourceFile, pair));
+      }
       const loop = stmts.forOf(varName, varType, iterable, body);
       const shared = ts.isVariableDeclarationList(varDecl) && this.cells.has(varDecl.declarations[0]);
       return shared ? { ...loop, cell: true } as IRStatement : loop;
@@ -883,6 +919,228 @@ export class IRLowering {
 
     // Anything left would otherwise disappear from the program
     return this.unsupported(node, sourceFile);
+  }
+
+  // ==========================================================================
+  // Destructuring
+  // ==========================================================================
+
+  /** A statement that takes a value apart: `const [a, b] = x`, `[a, b] = [b, a]` */
+  private isDestructuring(node: ts.Node): boolean {
+    if (ts.isVariableStatement(node)) {
+      return node.declarationList.declarations.length === 1 &&
+        !ts.isIdentifier(node.declarationList.declarations[0].name);
+    }
+    if (ts.isExpressionStatement(node)) {
+      const e = ts.isParenthesizedExpression(node.expression) ? node.expression.expression : node.expression;
+      return ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        (ts.isArrayLiteralExpression(e.left) || ts.isObjectLiteralExpression(e.left));
+    }
+    return false;
+  }
+
+  /** The names a module-level pattern declares are not available to functions */
+  private checkNotUsedByFunctions(node: ts.VariableStatement, sourceFile: ts.SourceFile): void {
+    const elements = new Set<ts.Declaration>();
+    const collect = (name: ts.BindingName) => {
+      if (ts.isIdentifier(name)) return;
+      for (const element of name.elements) {
+        if (ts.isOmittedExpression(element)) continue;
+        elements.add(element);
+        collect(element.name);
+      }
+    };
+    collect(node.declarationList.declarations[0].name);
+    const visit = (n: ts.Node, inside: boolean) => {
+      if (inside && ts.isIdentifier(n) &&
+          this.symbolOf(n)?.declarations?.some(d => elements.has(d))) {
+        this.unsupported(n, sourceFile, 'a module variable made by destructuring cannot be used by a function yet');
+      }
+      const enters = ts.isFunctionLike(n) || ts.isClassLike(n);
+      ts.forEachChild(n, child => visit(child, inside || enters));
+    };
+    visit(sourceFile, false);
+  }
+
+  /** Several statements for one: patterns, and what a function parameter written as one needs */
+  private lowerStatements(nodes: readonly ts.Statement[]): IRStatement[] {
+    return nodes.flatMap(n => this.lowerStatementsOf(n, this.sourceFileOf(n)));
+  }
+
+  private sourceFileOf(node: ts.Node): ts.SourceFile {
+    return node.getSourceFile();
+  }
+
+  private lowerStatementsOf(node: ts.Statement, sourceFile: ts.SourceFile): IRStatement[] {
+    if (ts.isVariableStatement(node) && this.isDestructuring(node)) {
+      const decl = node.declarationList.declarations[0];
+      if (!decl.initializer) this.unsupported(decl, sourceFile, 'a pattern needs a value to take apart');
+      const mutable = (node.declarationList.flags & ts.NodeFlags.Const) === 0;
+      this.rejectTuple(decl, this.typeChecker.getTypeAtLocation(decl.initializer), sourceFile);
+      const type = decl.type
+        ? this.lowerTypeNode(decl.type, sourceFile)
+        : this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(decl.initializer));
+      const value = this.lowerExpression(decl.initializer, sourceFile, type);
+      return this.destructureValue(decl.name, value, type, mutable, sourceFile);
+    }
+    if (ts.isExpressionStatement(node) && this.isDestructuring(node)) {
+      const e = (ts.isParenthesizedExpression(node.expression) ? node.expression.expression : node.expression) as ts.BinaryExpression;
+      return this.destructuringAssignment(e.left as ts.ArrayLiteralExpression | ts.ObjectLiteralExpression, e.right, sourceFile);
+    }
+    const lowered = this.lowerStatementAST(node, sourceFile);
+    return lowered ? [lowered] : [];
+  }
+
+  /** A tuple has no C++ type yet, so taking one apart cannot work */
+  private rejectTuple(node: ts.Node, type: ts.Type, sourceFile: ts.SourceFile): void {
+    if (this.typeChecker.isTupleType(type)) {
+      this.unsupported(node, sourceFile, 'tuples are not supported yet: use an array or a class');
+    }
+  }
+
+  private freshName(): string {
+    return `_d${this.temporaries++}`;
+  }
+
+  /** `const [a, b] = value`: value is named, unless it already is a name, and read piece by piece */
+  private destructureValue(
+    pattern: ts.BindingName, value: IRExpression, type: IRType, mutable: boolean, sourceFile: ts.SourceFile
+  ): IRStatement[] {
+    if (value.kind === 'identifier') {
+      return this.destructure(pattern, value, mutable, sourceFile);
+    }
+    const name = this.freshName();
+    this.declaredVariables.set(name, type);
+    return [
+      stmts.variableDeclaration(name, type, value, false),
+      ...this.destructure(pattern, exprs.identifier(name, type), mutable, sourceFile),
+    ];
+  }
+
+  private destructure(
+    pattern: ts.BindingName, source: IRExpression, mutable: boolean, sourceFile: ts.SourceFile,
+    pair?: { key: IRType; value: IRType } // each round of a loop over a Map gives a std::pair
+  ): IRStatement[] {
+    if (ts.isIdentifier(pattern)) return [];
+    const out: IRStatement[] = [];
+    const take = (element: ts.BindingElement, value: IRExpression, type: IRType) => {
+      if (ts.isIdentifier(element.name)) {
+        const name = element.name.text;
+        this.declaredVariables.set(name, type);
+        out.push(stmts.variableDeclaration(name, type, value, mutable));
+      } else {
+        const name = this.freshName();
+        this.declaredVariables.set(name, type);
+        out.push(stmts.variableDeclaration(name, type, value, false));
+        out.push(...this.destructure(element.name, exprs.identifier(name, type), mutable, sourceFile));
+      }
+    };
+    const typeOf = (element: ts.BindingElement) =>
+      this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(element.name));
+
+    if (ts.isArrayBindingPattern(pattern)) {
+      pattern.elements.forEach((element, i) => {
+        if (ts.isOmittedExpression(element)) return;
+        if (element.initializer) {
+          this.unsupported(element, sourceFile, 'default values in a pattern are not supported yet');
+        }
+        const index = exprs.literal(i, types.number());
+        if (element.dotDotDotToken) {
+          const type = typeOf(element);
+          take(element, exprs.call(exprs.memberAccess(source, 'slice', types.function([types.number()], type)),
+            [index], type), type);
+          return;
+        }
+        const type = typeOf(element);
+        if (pair) {
+          if (i > 1) this.unsupported(element, sourceFile, 'a Map entry has a key and a value only');
+          take(element, exprs.memberAccess(source, i === 0 ? 'first' : 'second', i === 0 ? pair.key : pair.value),
+            i === 0 ? pair.key : pair.value);
+        } else {
+          take(element, exprs.indexAccess(source, index, type), type);
+        }
+      });
+    } else {
+      for (const element of pattern.elements) {
+        if (element.initializer) {
+          this.unsupported(element, sourceFile, 'default values in a pattern are not supported yet');
+        }
+        if (element.dotDotDotToken) {
+          this.unsupported(element, sourceFile, 'a rest element in an object pattern is not supported yet');
+        }
+        const key = element.propertyName ?? element.name;
+        if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) {
+          this.unsupported(element, sourceFile, 'a computed property in a pattern is not supported yet');
+        }
+        const type = typeOf(element);
+        take(element, exprs.memberAccess(source, key.text, type), type);
+      }
+    }
+    return out;
+  }
+
+  /** `[a, b] = [b, a]` and `({ a, b } = value)`: the value is read first, then the targets are written */
+  private destructuringAssignment(
+    target: ts.ArrayLiteralExpression | ts.ObjectLiteralExpression,
+    valueNode: ts.Expression,
+    sourceFile: ts.SourceFile
+  ): IRStatement[] {
+    // `[b, a]` has a tuple type; the values are read from an array of what the targets hold
+    const type = ts.isArrayLiteralExpression(valueNode) && valueNode.elements.length > 0
+      ? types.array(this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(
+          this.typeChecker.getTypeAtLocation(valueNode.elements[0]))), Ownership.Value)
+      : this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(valueNode));
+    const value = this.lowerExpression(valueNode, sourceFile, type);
+    const name = this.freshName();
+    this.declaredVariables.set(name, type);
+    const source = exprs.identifier(name, type);
+    const out: IRStatement[] = [stmts.variableDeclaration(name, type, value, false)];
+    const assign = (to: ts.Expression, from: IRExpression) => {
+      const left = this.lowerExpression(to, sourceFile);
+      out.push(left.kind === 'identifier'
+        ? { kind: 'assignment', target: left.name, value: from }
+        : stmts.expressionStatement(exprs.binary(BinaryOp.Assign, left, from, from.type)));
+    };
+    const typeOfTarget = (to: ts.Expression) => this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(to));
+
+    if (ts.isArrayLiteralExpression(target)) {
+      target.elements.forEach((to, i) => {
+        if (ts.isOmittedExpression(to)) return;
+        if (ts.isSpreadElement(to) || ts.isBinaryExpression(to)) {
+          this.unsupported(to, sourceFile, 'only plain targets are supported in a destructuring assignment');
+        }
+        assign(to, exprs.indexAccess(source, exprs.literal(i, types.number()), typeOfTarget(to)));
+      });
+    } else {
+      for (const property of target.properties) {
+        if (ts.isShorthandPropertyAssignment(property) && !property.objectAssignmentInitializer) {
+          assign(property.name, exprs.memberAccess(source, property.name.text, typeOfTarget(property.name)));
+        } else if (ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) &&
+                   !ts.isObjectLiteralExpression(property.initializer) &&
+                   !ts.isArrayLiteralExpression(property.initializer) &&
+                   !ts.isBinaryExpression(property.initializer)) {
+          assign(property.initializer,
+            exprs.memberAccess(source, property.name.text, typeOfTarget(property.initializer)));
+        } else {
+          this.unsupported(property, sourceFile, 'only plain targets are supported in a destructuring assignment');
+        }
+      }
+    }
+    return out;
+  }
+
+  /** A parameter written as a pattern arrives under a made-up name, and is taken apart in the body */
+  private patternParameter(
+    owner: ts.SignatureDeclaration, p: ts.ParameterDeclaration, index: number, sourceFile: ts.SourceFile
+  ): string {
+    const body = (owner as ts.FunctionLikeDeclaration).body;
+    if (!body || !ts.isBlock(body)) {
+      this.unsupported(p, sourceFile, 'a pattern as a parameter needs a function body in braces');
+    }
+    if (p.initializer || p.dotDotDotToken) {
+      this.unsupported(p, sourceFile, 'a pattern with a default value or as a rest parameter is not supported yet');
+    }
+    return `_param${index}`;
   }
 
   /** The declaration of `const a = 1`; lists and patterns are not translated */
@@ -1226,6 +1484,9 @@ export class IRLowering {
 
     // Array literal
     if (ts.isArrayLiteralExpression(node)) {
+      if (node.elements.some(ts.isSpreadElement)) {
+        return this.lowerSpreadArray(node, sourceFile, expectedType);
+      }
       const elements = node.elements.map(el => this.lowerExpr(el, sourceFile));
       
       // Determine element type:
@@ -1327,14 +1588,34 @@ export class IRLowering {
     // Object literal
     if (ts.isObjectLiteralExpression(node)) {
       const properties: Array<{ key: string; value: IRExpr }> = [];
+      const put = (key: string, value: IRExpr) => {
+        // A later property of the same name replaces the earlier one
+        const at = properties.findIndex(p => p.key === key);
+        if (at >= 0) properties[at] = { key, value };
+        else properties.push({ key, value });
+      };
       for (const prop of node.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          // { ...o, x: 1 } copies o's fields, which have to be read from something named
+          if (!isRepeatable(prop.expression)) {
+            this.unsupported(prop, sourceFile, 'spread a variable or a field: name the value first');
+          }
+          const from = this.lowerExpr(prop.expression, sourceFile);
+          const spreadType = this.typeChecker.getTypeAtLocation(prop.expression);
+          for (const field of this.typeChecker.getPropertiesOfType(spreadType)) {
+            const fieldType = this.typeChecker.getTypeOfSymbolAtLocation(field, prop.expression);
+            if (fieldType.getCallSignatures().length > 0) continue; // methods stay where they are
+            put(field.name, expr.fieldAccess(from, field.name, this.convertTsTypeToIRType(fieldType), false));
+          }
+          continue;
+        }
         if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) {
           this.unsupported(prop, sourceFile, 'write each property as "name: value"');
         }
         const key = prop.name.getText(sourceFile);
         const initializer = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
         const value = this.lowerExpr(initializer, sourceFile);
-        properties.push({ key, value });
+        put(key, value);
       }
       const type = this.inferType(node);
       return expr.object(properties, type);
@@ -1499,8 +1780,22 @@ export class IRLowering {
         }
       }
       
+      if (!ts.isIdentifier(p.name)) {
+        if (!ts.isBlock(node.body)) {
+          this.unsupported(p, sourceFile, 'a pattern as a parameter needs a function body in braces');
+        }
+        if (p.initializer || p.dotDotDotToken) {
+          this.unsupported(p, sourceFile, 'a pattern with a default value or as a rest parameter is not supported yet');
+        }
+        const patternType = this.typeChecker.getTypeAtLocation(p);
+        this.rejectTuple(p, patternType, sourceFile);
+        if (!p.type && paramType.kind === 'primitive' && paramType.type === PrimitiveType.Void) {
+          paramType = this.convertTsTypeToIRType(patternType);
+        }
+      }
+
       return {
-        name: p.name.getText(sourceFile),
+        name: ts.isIdentifier(p.name) ? p.name.text : `_param${paramIndex}`,
         type: paramType,
         ...(this.cells.has(p) && { cell: true }),
       };
@@ -1648,8 +1943,17 @@ export class IRLowering {
     const declaration = signature?.getDeclaration();
     const params = declaration?.parameters;
     const rest = params && params.length > 0 ? params[params.length - 1] : undefined;
+    const spreads = nodeArgs.some(ts.isSpreadElement);
     if (!rest || !rest.dotDotDotToken || declaration!.getSourceFile().isDeclarationFile) {
+      if (spreads) {
+        this.unsupported(nodeArgs.find(ts.isSpreadElement)!, sourceFile,
+          'only the arguments of a rest parameter can be spread');
+      }
       return nodeArgs.map(lowerArg);
+    }
+    if (spreads && nodeArgs.slice(0, params!.length - 1).some(ts.isSpreadElement)) {
+      this.unsupported(nodeArgs.find(ts.isSpreadElement)!, sourceFile,
+        'only the arguments of a rest parameter can be spread');
     }
 
     const fixed = params!.length - 1;
@@ -1665,6 +1969,12 @@ export class IRLowering {
     const arrayType: IRType = element
       ? types.array(this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element)), Ownership.Value)
       : this.convertTsTypeToIRType(restType);
+    if (spreads) {
+      return [
+        ...nodeArgs.slice(0, fixed).map(lowerArg),
+        this.joinPieces(nodeArgs.slice(fixed), arrayType, sourceFile),
+      ];
+    }
     const packed = nodeArgs.slice(fixed).map(arg => this.lowerExpr(
       arg, sourceFile, arrayType.kind === 'array' ? arrayType.element : undefined
     ));
@@ -1687,6 +1997,73 @@ export class IRLowering {
     return given.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)));
   }
 
+  /** `[...a, 1, ...b]`: the pieces are joined with concat, and a lone `[...a]` is a copy */
+  private lowerSpreadArray(
+    node: ts.ArrayLiteralExpression, sourceFile: ts.SourceFile, expectedType?: IRType
+  ): IRExpr {
+    let fullType: IRType;
+    if (expectedType && expectedType.kind === 'array') {
+      fullType = expectedType;
+    } else {
+      const contextualType = this.typeChecker.getContextualType(node);
+      fullType = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
+    }
+    const arrayType = types.array(fullType.kind === 'array' ? fullType.element : types.void());
+    return this.joinPieces(node.elements, arrayType, sourceFile);
+  }
+
+  /** Spread arrays and runs of plain values, as one array of the given type */
+  private joinPieces(
+    elements: readonly ts.Expression[], arrayType: IRType, sourceFile: ts.SourceFile
+  ): IRExpr {
+    const parts: IRExpr[] = [];
+    let run: IRExpr[] = [];
+    const flush = () => {
+      if (run.length > 0) parts.push(expr.array(run, arrayType));
+      run = [];
+    };
+    for (const element of elements) {
+      if (ts.isSpreadElement(element)) {
+        if (!this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(element.expression))) {
+          this.unsupported(element, sourceFile, 'only an array can be spread');
+        }
+        flush();
+        parts.push(this.lowerExpr(element.expression, sourceFile));
+      } else {
+        run.push(this.lowerExpr(element, sourceFile));
+      }
+    }
+    flush();
+    const method = (name: string) => expr.fieldAccess(parts[0], name, types.function([], arrayType), false);
+    return parts.length === 1
+      ? expr.call(method('slice'), [], arrayType)
+      : expr.call(method('concat'), parts.slice(1), arrayType);
+  }
+
+  /** `xs.push(...ys)` and `Math.max(...xs)` take the array in one piece */
+  private lowerSpreadLibraryCall(
+    node: ts.CallExpression, object: IRExpr, method: string, sourceFile: ts.SourceFile
+  ): IRExpr | undefined {
+    const [only] = node.arguments;
+    if (node.arguments.length !== 1 || !ts.isSpreadElement(only) ||
+        !this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(only.expression))) {
+      return undefined;
+    }
+    const array = this.lowerExpr(only.expression, sourceFile);
+    const callee = node.expression;
+    const isMath = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
+      callee.expression.text === 'Math';
+    if (isMath && (method === 'max' || method === 'min')) {
+      return expr.call(expr.fieldAccess(object, method, types.function([array.type], types.number()), false),
+        [array], types.number());
+    }
+    if (method === 'push' && object.type.kind === 'array') {
+      return expr.call(expr.fieldAccess(object, 'pushAll', types.function([array.type], types.number()), false),
+        [array], types.number());
+    }
+    return undefined;
+  }
+
   private hasRestParameter(node: ts.NewExpression): boolean {
     const declaration = this.typeChecker.getResolvedSignature(node)?.getDeclaration();
     const last = declaration?.parameters[declaration.parameters.length - 1];
@@ -1702,6 +2079,10 @@ export class IRLowering {
       const object = this.lowerExpr(node.expression.expression, sourceFile);
       const method = node.expression.name.text;
       const optional = !!node.expression.questionDotToken;  // preserve optional chaining
+      if (node.arguments.some(ts.isSpreadElement)) {
+        const call = this.lowerSpreadLibraryCall(node, object, method, sourceFile);
+        if (call) return call;
+      }
       
       // Get signature to extract contextual types for callback arguments
       const args = this.lowerCallArguments(node, sourceFile);

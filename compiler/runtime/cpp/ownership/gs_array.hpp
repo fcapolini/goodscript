@@ -90,6 +90,13 @@ public:
     return static_cast<int>(impl_->size());
   }
   
+  // xs.push(...ys) appends every element of ys, and returns the new length
+  int pushAll(const Array<T>& other) const {
+    const std::vector<T> copy(other.impl_->begin(), other.impl_->end());
+    impl_->insert(impl_->end(), copy.begin(), copy.end());
+    return static_cast<int>(impl_->size());
+  }
+
   // push(a, b, ...) appends in order and returns the new length
   template <typename... Rest>
   int push(const T& first, const T& second, const Rest&... rest) const {
