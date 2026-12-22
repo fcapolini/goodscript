@@ -51,6 +51,7 @@ function nonHoistedFactorial(n: integer53): integer53 {
 }
 
 function runBenchmark(): void {
+  let sink: integer53 = 0; // consume results so the C++ optimizer cannot delete the loops
   const fibIterations: integer53 = 2000;
   const factIterations: integer53 = 200000;
   
@@ -59,36 +60,37 @@ function runBenchmark(): void {
   // Test hoisted fibonacci
   const hoistedFibStart: number = Date.now();
   for (let i: integer53 = 0; i < fibIterations; i = i + 1) {
-    const result: integer53 = hoistedFibonacci(20);
+    sink = (sink + hoistedFibonacci(15 + (i % 2))) % 1000003;
   }
   const hoistedFibTime: number = Date.now() - hoistedFibStart;
-  console.log(`Hoisted Fibonacci (2000x fib(20)): ${hoistedFibTime}ms`);
+  console.log(`Hoisted Fibonacci (2000x fib(15)): ${hoistedFibTime}ms`);
   
   // Test non-hoisted fibonacci
   const nonHoistedFibStart: number = Date.now();
   for (let i: integer53 = 0; i < fibIterations; i = i + 1) {
-    const result: integer53 = nonHoistedFibonacci(20);
+    sink = (sink + nonHoistedFibonacci(15 + (i % 2))) % 1000003;
   }
   const nonHoistedFibTime: number = Date.now() - nonHoistedFibStart;
-  console.log(`Non-hoisted Fibonacci (2000x fib(20)): ${nonHoistedFibTime}ms`);
+  console.log(`Non-hoisted Fibonacci (2000x fib(15)): ${nonHoistedFibTime}ms`);
   console.log(`Speedup: ${(nonHoistedFibTime / hoistedFibTime).toFixed(2)}x\n`);
   
   // Test hoisted factorial
   const hoistedFactStart: number = Date.now();
   for (let i: integer53 = 0; i < factIterations; i = i + 1) {
-    const result: integer53 = hoistedFactorial(20);
+    sink = (sink + hoistedFactorial(15 + (i % 2))) % 1000003;
   }
   const hoistedFactTime: number = Date.now() - hoistedFactStart;
-  console.log(`Hoisted Factorial (200000x fact(20)): ${hoistedFactTime}ms`);
+  console.log(`Hoisted Factorial (200000x fact(15)): ${hoistedFactTime}ms`);
   
   // Test non-hoisted factorial
   const nonHoistedFactStart: number = Date.now();
   for (let i: integer53 = 0; i < factIterations; i = i + 1) {
-    const result: integer53 = nonHoistedFactorial(20);
+    sink = (sink + nonHoistedFactorial(15 + (i % 2))) % 1000003;
   }
   const nonHoistedFactTime: number = Date.now() - nonHoistedFactStart;
-  console.log(`Non-hoisted Factorial (200000x fact(20)): ${nonHoistedFactTime}ms`);
+  console.log(`Non-hoisted Factorial (200000x fact(15)): ${nonHoistedFactTime}ms`);
   console.log(`Speedup: ${(nonHoistedFactTime / hoistedFactTime).toFixed(2)}x`);
+  console.log(`Checksum: ${sink}`);
 }
 
 runBenchmark();

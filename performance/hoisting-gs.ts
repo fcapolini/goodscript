@@ -35,6 +35,7 @@ function nestedGCD(a: integer53, b: integer53): integer53 {
 }
 
 function runBenchmark(): void {
+  let sink: integer53 = 0; // consume results so the C++ optimizer cannot delete the loops
   const fibIterations: integer53 = 100;
   const factIterations: integer53 = 10000;
   const gcdIterations: integer53 = 100000;
@@ -44,7 +45,7 @@ function runBenchmark(): void {
   // Fibonacci benchmark - more expensive computation
   const fibStart: number = Date.now();
   for (let i: integer53 = 0; i < fibIterations; i = i + 1) {
-    const result: integer53 = nestedFibonacci(25);
+    sink = (sink + nestedFibonacci(25 + (i % 2))) % 1000003;
   }
   const fibTime: number = Date.now() - fibStart;
   console.log(`Fibonacci (100 iterations of fib(25)): ${fibTime}ms`);
@@ -52,21 +53,22 @@ function runBenchmark(): void {
   // Factorial benchmark
   const factStart: number = Date.now();
   for (let i: integer53 = 0; i < factIterations; i = i + 1) {
-    const result: integer53 = nestedFactorial(20);
+    sink = (sink + nestedFactorial(15 + (i % 2))) % 1000003;
   }
   const factTime: number = Date.now() - factStart;
-  console.log(`Factorial (10000 iterations of fact(20)): ${factTime}ms`);
+  console.log(`Factorial (10000 iterations of fact(15)): ${factTime}ms`);
   
   // GCD benchmark
   const gcdStart: number = Date.now();
   for (let i: integer53 = 0; i < gcdIterations; i = i + 1) {
-    const result: integer53 = nestedGCD(48, 18);
+    sink = (sink + nestedGCD(48 + (i % 2), 18)) % 1000003;
   }
   const gcdTime: number = Date.now() - gcdStart;
   console.log(`GCD (100000 iterations): ${gcdTime}ms`);
   
   const totalTime: number = Date.now() - startTotal;
   console.log(`Total time: ${totalTime}ms`);
+  console.log(`Checksum: ${sink}`);
 }
 
 runBenchmark();

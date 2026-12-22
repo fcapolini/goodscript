@@ -95,6 +95,8 @@ function formatResults(name: string, results: BenchmarkResult[]): void {
     // Remove all timing values like "(8ms)" and "Total time: 40ms" for comparison
     const normalizeOutput = (s: string) => s
       .replace(/\(\d+ms\)/g, '(Xms)')  // Replace (8ms) with (Xms)
+      .replace(/: \d+ms/g, ': Xms')  // Replace "label: 12ms"
+      .replace(/Speedup: \S+x/g, 'Speedup: Yx')  // Ratios of timings
       .replace(/Total time: \d+ms/g, 'Total time: Xms')  // Replace total time
       .replace(/Build time: \d+ms/g, 'Build time: Xms'); // Replace build time
     
