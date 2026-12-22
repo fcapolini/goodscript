@@ -7,7 +7,7 @@
 #include <unordered_set>
 #include <optional>
 #include <vector>
-#include "gs_array.hpp"
+// (Array comes from the runtime of the memory mode, and is included first)
 
 namespace gs {
 

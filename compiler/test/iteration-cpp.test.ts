@@ -103,8 +103,8 @@ describe.skipIf(!hasCompiler())('Iteration while a collection changes', () => {
 
   // GoodScript has no set type yet, so this drives the runtimes directly
   it.each([
-    ['gc', 'runtime/cpp/gc/set.hpp'],
-    ['ownership', 'runtime/cpp/ownership/gs_runtime.hpp'],
+    ['gc', '#include "runtime/cpp/gc/array.hpp"\n#include "runtime/cpp/shared/map.hpp"'],
+    ['ownership', '#include "runtime/cpp/ownership/gs_runtime.hpp"'],
   ])('should keep set positions steady in the %s runtime', (_, header) => {
     const root = path.resolve(__dirname, '..');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-set-'));
@@ -113,7 +113,7 @@ describe.skipIf(!hasCompiler())('Iteration while a collection changes', () => {
 #include <cstdio>
 #include <unordered_map>
 #include <vector>
-#include "${header}"
+${header}
 
 int main() {
   gs::Set<int> set;

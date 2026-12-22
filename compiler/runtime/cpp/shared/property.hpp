@@ -7,7 +7,7 @@
 
 #pragma once
 
-#include "gs_string.hpp"
+// (String comes from the runtime of the memory mode)
 #include <memory>
 #include <stdexcept>
 #include <type_traits>

@@ -39,16 +39,16 @@
 #include "gs_string.hpp"
 #include "gs_string_builder.hpp"
 #include "gs_array.hpp"
-#include "gs_map.hpp"
+#include "../shared/map.hpp"
 #include "../gs_recursive.hpp"
 #include "../shared/iterator.hpp"
-#include "gs_property.hpp"
-#include "gs_json.hpp"
+#include "../shared/property.hpp"
+#include "../shared/json.hpp"
 #include "../shared/console.hpp"
 #include "../shared/math.hpp"
-#include "gs_object.hpp"
+#include "../shared/object.hpp"
 #include "../shared/number.hpp"
-#include "gs_tuple.hpp"
+#include "../shared/tuple.hpp"
 #include "../shared/date.hpp"
 #include "../shared/error.hpp"
 #include "../shared/timer.hpp"
@@ -78,7 +78,6 @@
 #include "../shared/promise.hpp"
 #endif
 
-#include "gs_array_impl.hpp"
 
 // Regular expressions on the vendored PCRE2: link pcre2_all.c when gs::RegExp is used
 #include "../shared/regexp.hpp"

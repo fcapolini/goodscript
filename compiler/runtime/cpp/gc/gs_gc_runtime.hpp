@@ -22,8 +22,7 @@
 #include "string.hpp"
 #include "string-builder.hpp"
 #include "array.hpp"
-#include "map.hpp"
-#include "set.hpp"
+#include "../shared/map.hpp"
 #include "../gs_recursive.hpp"
 #include "../shared/number.hpp"
 #include "../shared/date.hpp"
@@ -36,7 +35,10 @@
 #include "../shared/process.hpp"
 #include "../shared/console.hpp"
 #include "../shared/math.hpp"
-#include "json.hpp"
+#include "../shared/property.hpp"
+#include "../shared/json.hpp"
+#include "../shared/object.hpp"
+#include "../shared/tuple.hpp"
 
 // FileSystem support (requires std::filesystem)
 // Not available on wasm32-wasi and some embedded platforms

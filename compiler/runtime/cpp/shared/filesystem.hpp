@@ -181,11 +181,7 @@ public:
    * Check if a path exists
    */
   static bool exists(const gs::String& path) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::error_code ec;
     return std::filesystem::exists(p, ec);
   }
@@ -194,11 +190,7 @@ public:
    * Read entire file as text
    */
   static gs::String readText(const gs::String& path, const std::optional<gs::String>& encoding = std::nullopt) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::ifstream file(p, std::ios::binary);
     
     if (!file.is_open()) {
@@ -222,11 +214,7 @@ public:
   static void writeText(const gs::String& path, const gs::String& content, 
                        const std::optional<gs::String>& encoding = std::nullopt,
                        const std::optional<int>& mode = std::nullopt) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::ofstream file(p, std::ios::binary | std::ios::trunc);
     
     if (!file.is_open()) {
@@ -256,11 +244,7 @@ public:
   static void appendText(const gs::String& path, const gs::String& content,
                         const std::optional<gs::String>& encoding = std::nullopt,
                         const std::optional<int>& mode = std::nullopt) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::ofstream file(p, std::ios::binary | std::ios::app);
     
     if (!file.is_open()) {
@@ -279,11 +263,7 @@ public:
    * Read entire file as bytes
    */
   static gs::Array<uint8_t> readBytes(const gs::String& path) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::ifstream file(p, std::ios::binary);
     
     if (!file.is_open()) {
@@ -313,11 +293,7 @@ public:
    */
   static void writeBytes(const gs::String& path, const gs::Array<uint8_t>& data,
                          const std::optional<int>& mode = std::nullopt) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::ofstream file(p, std::ios::binary | std::ios::trunc);
     
     if (!file.is_open()) {
@@ -326,11 +302,7 @@ public:
     
     // Write array data
     for (int i = 0; i < data.length(); i++) {
-      #ifdef GS_GC_MODE
-      uint8_t byte = data[i];  // GC mode: operator[] returns T&
-      #else
       uint8_t byte = *data[i]; // Ownership mode: operator[] returns T*
-      #endif
       file.write(reinterpret_cast<const char*>(&byte), 1);
     }
     
@@ -348,11 +320,7 @@ public:
    * Delete a file or empty directory
    */
   static void remove(const gs::String& path) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::error_code ec;
     
     if (!std::filesystem::remove(p, ec)) {
@@ -366,11 +334,7 @@ public:
    * Delete a file or directory recursively
    */
   static void removeRecursive(const gs::String& path) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::error_code ec;
     
     std::filesystem::remove_all(p, ec);
@@ -384,11 +348,7 @@ public:
    * Create a directory
    */
   static void mkdir(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::error_code ec;
     
     if (!std::filesystem::create_directory(p, ec)) {
@@ -411,11 +371,7 @@ public:
    * Create a directory and all parent directories
    */
   static void mkdirRecursive(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::error_code ec;
     
     std::filesystem::create_directories(p, ec);
@@ -438,11 +394,7 @@ public:
    * List directory entries
    */
   static gs::Array<gs::String> readDir(const gs::String& path, bool recursive = false) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     gs::Array<gs::String> result;
     std::error_code ec;
     
@@ -470,11 +422,7 @@ public:
    * Get file information
    */
   static FileInfo stat(const gs::String& path) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::error_code ec;
     
     if (!std::filesystem::exists(p, ec)) {
@@ -551,16 +499,8 @@ public:
    * Copy a file
    */
   static void copy(const gs::String& source, const gs::String& destination) {
-    #ifdef GS_GC_MODE
     std::filesystem::path src(GS_STRING_CSTR(source));
-    #else
-    std::filesystem::path src(GS_STRING_CSTR(source));
-    #endif
-    #ifdef GS_GC_MODE
     std::filesystem::path dst(GS_STRING_CSTR(destination));
-    #else
-    std::filesystem::path dst(GS_STRING_CSTR(destination));
-    #endif
     std::error_code ec;
     
     std::filesystem::copy_file(src, dst, 
@@ -576,16 +516,8 @@ public:
    * Move/rename a file or directory
    */
   static void move(const gs::String& source, const gs::String& destination) {
-    #ifdef GS_GC_MODE
     std::filesystem::path src(GS_STRING_CSTR(source));
-    #else
-    std::filesystem::path src(GS_STRING_CSTR(source));
-    #endif
-    #ifdef GS_GC_MODE
     std::filesystem::path dst(GS_STRING_CSTR(destination));
-    #else
-    std::filesystem::path dst(GS_STRING_CSTR(destination));
-    #endif
     std::error_code ec;
     
     std::filesystem::rename(src, dst, ec);
@@ -614,11 +546,7 @@ public:
    * Get absolute path
    */
   static gs::String absolute(const gs::String& path) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::error_code ec;
     auto abs = std::filesystem::absolute(p, ec);
     
@@ -637,19 +565,11 @@ public:
       return gs::String("");
     }
     
-    #ifdef GS_GC_MODE
-    std::filesystem::path result(GS_STRING_CSTR(segments[0]));
-    
-    for (int i = 1; i < segments.length(); i++) {
-      result /= GS_STRING_CSTR(segments[i]);
-    }
-    #else
     std::filesystem::path result(GS_STRING_CSTR((*segments[0])));
     
     for (int i = 1; i < segments.length(); i++) {
       result /= GS_STRING_CSTR((*segments[i]));
     }
-    #endif
     
     return gs::String(result.string());
   }
@@ -658,11 +578,7 @@ public:
    * Get directory name from path
    */
   static gs::String dirname(const gs::String& path) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     return gs::String(p.parent_path().string());
   }
 
@@ -670,11 +586,7 @@ public:
    * Get base name from path
    */
   static gs::String basename(const gs::String& path, const std::optional<gs::String>& suffix = std::nullopt) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     std::string name = p.filename().string();
     
     if (suffix.has_value() && name.size() >= suffix->length()) {
@@ -691,11 +603,7 @@ public:
    * Get file extension from path
    */
   static gs::String extname(const gs::String& path) {
-    #ifdef GS_GC_MODE
     std::filesystem::path p(GS_STRING_CSTR(path));
-    #else
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    #endif
     return gs::String(p.extension().string());
   }
 };

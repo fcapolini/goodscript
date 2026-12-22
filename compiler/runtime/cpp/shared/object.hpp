@@ -6,9 +6,8 @@
 
 #pragma once
 
-#include "gs_map.hpp"
-#include "gs_array.hpp"
-#include "gs_property.hpp"
+#include "map.hpp"
+#include "property.hpp"
 #include <cmath>
 #include <limits>
 

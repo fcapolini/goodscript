@@ -5,9 +5,9 @@
 #include <string>
 #include <vector>
 #include <memory>
-// String/Array defined by mode-specific runtime
-// String/Array defined by mode-specific runtime
-#include "gs_property.hpp"
+// String and Array come from the runtime of the memory mode
+// String and Array come from the runtime of the memory mode
+#include "property.hpp"
 
 namespace gs {
 
@@ -31,21 +31,9 @@ public:
   
   // Stringify for numbers
   static String stringify(double value) {
-    std::ostringstream oss;
-    // Check if it's an integer
-    if (value == static_cast<int>(value)) {
-      oss << static_cast<int>(value);
-    } else {
-      oss << std::fixed << std::setprecision(6) << value;
-      // Remove trailing zeros
-      std::string str = oss.str();
-      str.erase(str.find_last_not_of('0') + 1, std::string::npos);
-      if (str.back() == '.') {
-        str.push_back('0');
-      }
-      return String(str);
-    }
-    return String(oss.str());
+    // JSON has no NaN or Infinity
+    if (!std::isfinite(value)) return String("null");
+    return String::from(value);
   }
   
   // Stringify for integers
@@ -175,6 +163,25 @@ public:
     return String(oss.str());
   }
   
+  // Stringify for null
+  static String stringify(std::nullptr_t) {
+    return String("null");
+  }
+
+  // Stringify for arrays of anything else
+  template<typename T>
+  static String stringify(const Array<T>& arr) {
+    std::ostringstream oss;
+    oss << '[';
+    for (int i = 0; i < arr.length(); ++i) {
+      if (i > 0) oss << ',';
+      const T* element = arr[i];
+      oss << (element ? stringify(*element).toUtf8() : std::string("null"));
+    }
+    oss << ']';
+    return String(oss.str());
+  }
+
   // Stringify for std::vector (for interop)
   static String stringify(const std::vector<double>& vec) {
     return stringify(Array<double>(vec));
