@@ -18,15 +18,47 @@ pnpm add -g goodscript
 # Transpile to JavaScript (default, tsc-compatible)
 gsc src/main-gs.ts
 
-# Generate C++ code
-gsc --gsTarget cpp src/main-gs.ts
+# Generate C++ code only
+gsc --gsTarget cpp --gsCodegen src/main-gs.ts
 
-# Compile to native binary
-gsc --gsTarget cpp --gsCompile -o myapp src/main-gs.ts
+# Compile to native binary (the default for the C++ target)
+gsc --gsTarget cpp -o myapp src/main-gs.ts
+
+# Compile and run
+gsc run src/main-gs.ts
 
 # Use tsconfig.json
 gsc --project tsconfig.json
 ```
+
+## Commands
+
+```
+gsc [options] [files...]
+gsc run [options] [files...] [-- program args...]
+```
+
+`gsc` compiles. `gsc run` compiles and then runs the result.
+
+### `gsc run`
+
+```bash
+# Compile to JavaScript (the default target) and run it with node
+gsc run src/main-gs.ts
+
+# Compile to a native binary and run it
+gsc run --gsTarget cpp src/main-gs.ts
+
+# Pass arguments to the program after --
+gsc run --gsTarget cpp src/main-gs.ts -- --name world
+```
+
+- `run` must be the first argument. It takes the same options as a normal compile.
+- With `--gsTarget cpp` it runs the binary that was built. With `--gsTarget js` it runs the emitted `.js` file for the first input file (or the only file emitted).
+- `gsc run` exits with the program's own exit code. If compilation fails it exits 1 and the program is not run.
+- The compiler's progress messages go to **stderr**, so the program's stdout is its own and can be piped.
+- It cannot be combined with `--watch`, `--gsCodegen`, `--gsValidateOnly` or `--gsTriple`, and it only supports `--gsTarget cpp` and `js`.
+- Note that a `goodscript.outFile` in `tsconfig.json` is only valid for the C++ target, so pass `--gsTarget cpp` (or remove `outFile`) when running a project that sets it.
 
 ## Command-Line Options
 
@@ -39,28 +71,28 @@ These work exactly like `tsc`:
 | `--help` | `-h` | Show help message |
 | `--version` | `-v` | Show version |
 | `--project FILE` | `-p` | Path to tsconfig.json |
-| `--watch` | `-w` | Watch mode (recompile on changes) |
+| `--watch` | `-w` | Watch mode (not implemented yet) |
 | `--outDir DIR` | | Output directory |
 | `--outFile FILE` | | Single output file |
-| `--noEmit` | | Type-check only |
+| `--noEmit` | | Accepted, but not yet honored: files are still emitted |
 | `--sourceMap` | | Generate source maps |
 
 ### GoodScript-Specific Options (`--gs*`)
 
-All GoodScript options use the `--gs` prefix (camelCase):
+All GoodScript options use the `--gs` prefix (camelCase). With `--gsTarget cpp` a native binary is built unless you pass `--gsCodegen`:
 
 | Option | Values | Default | Description |
 |--------|--------|---------|-------------|
 | `--gsTarget` | cpp, js, ts, haxe | js | Compilation target |
 | `--gsMemory` | gc, ownership | gc | Memory mode (C++ only) |
-| `--gsCompile` | - | false | Compile to binary |
+| `--gsCodegen` | - | false | Generate C++ only, don't build a binary (C++ only) |
 | `--gsOptimize` | 0-3, s, z | 3 | Optimization level |
 | `--gsTriple` | string | host | Target triple (e.g., x86_64-linux-gnu) |
 | `--gsDebug` | - | false | Debug symbols |
 | `--gsShowIR` | - | false | Print IR |
 | `--gsValidateOnly` | - | false | Validate only |
 | `--gsSkipValidation` | - | false | Skip validation |
-| `-o FILE` | - | - | Binary output path |
+| `-o FILE` | - | - | Binary output path (C++ only; relative paths are inside `--outDir`) |
 
 ## Common Workflows
 
@@ -68,10 +100,10 @@ All GoodScript options use the `--gs` prefix (camelCase):
 
 ```bash
 # Fast iteration with debug symbols
-gsc --sourceMap --gsTarget cpp --gsDebug src/
+gsc --sourceMap --gsTarget cpp --gsDebug src/main-gs.ts
 
-# Type-check only (fast)
-gsc --noEmit src/**/*-gs.ts
+# Compile and run in one step
+gsc run src/main-gs.ts
 
 # Validate GoodScript restrictions
 gsc --gsValidateOnly src/main-gs.ts
@@ -81,10 +113,10 @@ gsc --gsValidateOnly src/main-gs.ts
 
 ```bash
 # Optimized native binary (GC mode)
-gsc --gsTarget cpp --gsCompile --gsOptimize 3 -o myapp src/main-gs.ts
+gsc --gsTarget cpp --gsOptimize 3 -o myapp src/main-gs.ts
 
 # Optimized binary with ownership mode (zero-cost abstractions)
-gsc --gsTarget cpp --gsMemory ownership --gsCompile --gsOptimize 3 -o myapp src/main-gs.ts
+gsc --gsTarget cpp --gsMemory ownership --gsOptimize 3 -o myapp src/main-gs.ts
 ```
 
 ### Cross-Compilation
@@ -93,22 +125,22 @@ Zig enables zero-configuration cross-compilation to any supported platform:
 
 ```bash
 # Linux x86_64 (from macOS/Windows)
-gsc --gsTarget cpp --gsCompile --gsTriple x86_64-linux-gnu -o myapp-linux src/main-gs.ts
+gsc --gsTarget cpp --gsTriple x86_64-linux-gnu -o myapp-linux src/main-gs.ts
 
 # macOS ARM64 (Apple Silicon) (from Linux/Windows)
-gsc --gsTarget cpp --gsCompile --gsTriple aarch64-apple-darwin -o myapp-macos src/main-gs.ts
+gsc --gsTarget cpp --gsTriple aarch64-apple-darwin -o myapp-macos src/main-gs.ts
 
 # macOS x86_64 (Intel) (from Linux/Windows)
-gsc --gsTarget cpp --gsCompile --gsTriple x86_64-apple-darwin -o myapp-macos-intel src/main-gs.ts
+gsc --gsTarget cpp --gsTriple x86_64-apple-darwin -o myapp-macos-intel src/main-gs.ts
 
 # Windows x86_64 (from macOS/Linux)
-gsc --gsTarget cpp --gsCompile --gsTriple x86_64-windows-gnu -o myapp.exe src/main-gs.ts
+gsc --gsTarget cpp --gsTriple x86_64-windows-gnu -o myapp.exe src/main-gs.ts
 
 # Linux ARM64 (from any platform)
-gsc --gsTarget cpp --gsCompile --gsTriple aarch64-linux-gnu -o myapp-arm64 src/main-gs.ts
+gsc --gsTarget cpp --gsTriple aarch64-linux-gnu -o myapp-arm64 src/main-gs.ts
 
 # WebAssembly
-gsc --gsTarget cpp --gsCompile --gsTriple wasm32-wasi -o app.wasm src/main-gs.ts
+gsc --gsTarget cpp --gsTriple wasm32-wasi -o app.wasm src/main-gs.ts
 ```
 
 **Common Target Triples**:
@@ -136,14 +168,14 @@ GoodScript reads standard `tsconfig.json` with an optional `goodscript` section:
   "goodscript": {
     "target": "cpp",
     "memory": "gc",
-    "compile": true,
+    "codegen": false,
     "optimize": 3,
     "outFile": "./bin/myapp"
   }
 }
 ```
 
-CLI flags override `tsconfig.json` settings:
+Under `goodscript`, `target`, `memory`, `codegen`, `optimize`, `triple` and `outFile` map to `--gsTarget`, `--gsMemory`, `--gsCodegen`, `--gsOptimize`, `--gsTriple` and `-o`. CLI flags override `tsconfig.json` settings:
 
 ```bash
 # Override memory mode from config
@@ -196,11 +228,14 @@ export function main(): void {
   console.log("Hello, GoodScript!");
 }
 
-# Compile
-gsc --gsTarget cpp --gsCompile -o hello src/main-gs.ts
+# Compile (the binary is written to dist/hello)
+gsc --gsTarget cpp -o hello src/main-gs.ts
 
 # Run
-./hello
+./dist/hello
+
+# Or do both at once
+gsc run --gsTarget cpp -o hello src/main-gs.ts
 ```
 
 ### Multi-File Project
@@ -213,17 +248,17 @@ gsc --gsTarget cpp --gsCompile -o hello src/main-gs.ts
 #   utils-gs.ts
 
 # Compile all files
-gsc --gsTarget cpp --gsCompile -o myapp src/main-gs.ts src/math-gs.ts src/utils-gs.ts
+gsc --gsTarget cpp -o myapp src/main-gs.ts src/math-gs.ts src/utils-gs.ts
 
-# Or use glob (future)
-gsc --gsTarget cpp --gsCompile -o myapp src/**/*-gs.ts
+# Or let your shell expand a glob
+gsc --gsTarget cpp -o myapp src/*-gs.ts
 ```
 
 ### Debug Build
 
 ```bash
 # With source maps and debug symbols
-gsc --sourceMap --gsTarget cpp --gsCompile -o myapp-debug src/main-gs.ts
+gsc --sourceMap --gsTarget cpp -o myapp-debug src/main-gs.ts
 
 # Stack traces show original TypeScript line numbers!
 ```
@@ -232,21 +267,25 @@ gsc --sourceMap --gsTarget cpp --gsCompile -o myapp-debug src/main-gs.ts
 
 ### Error: "No input files specified"
 
-Provide at least one `.ts` or `-gs.ts` file:
+The full message is "No input files specified and no tsconfig.json found". Provide at least one `.ts` or `-gs.ts` file, or run from a directory with a `tsconfig.json`:
 
 ```bash
 gsc src/main-gs.ts
 ```
 
-### Error: "--gsCompile requires --gsTarget cpp"
+### Error: "-o requires --gsTarget cpp"
 
-Binary compilation only works for C++ target:
+Binary output only applies to the C++ target (this includes `goodscript.outFile` in `tsconfig.json`):
 
 ```bash
-gsc --gsTarget cpp --gsCompile -o myapp src/main-gs.ts
+gsc --gsTarget cpp -o myapp src/main-gs.ts
 ```
 
-### Error: "Zig compiler not found"
+`--gsCodegen`, `--gsMemory` and `--gsTriple` likewise only apply to the C++ target.
+
+### Error: "Failed to spawn zig: spawn zig ENOENT"
+
+Building a binary needs `zig` on your `PATH` (and in the environment of whatever launches `gsc`, such as an IDE task or CI job).
 
 Install Zig for binary compilation and cross-compilation:
 
@@ -289,10 +328,10 @@ Bypasses GoodScript restriction checks. Only use if you know what you're doing.
 ### Custom Build Directory
 
 ```bash
-gsc --gsTarget cpp --gsCompile --outDir build -o myapp src/main-gs.ts
+gsc --gsTarget cpp --outDir build -o myapp src/main-gs.ts
 ```
 
-Generated C++ files go to `build/`, binary at `myapp`.
+Generated C++ files go to `build/build/`, and the binary is at `build/myapp`.
 
 ## Next Steps
 
@@ -302,4 +341,4 @@ Generated C++ files go to `build/`, binary at `myapp`.
 
 ---
 
-**Last Updated**: December 9, 2025
+**Last Updated**: December 22, 2026

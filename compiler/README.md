@@ -14,7 +14,7 @@ pnpm add -g goodscript
 
 **Requirements**:
 - **Node.js** v18+ (for all features)
-- **Zig** (optional, only needed for `--gsCompile` to create native binaries)
+- **Zig** (optional, only needed to build native binaries; `--gsCodegen` stops at C++ without it)
 
 ### Why Zig is Optional
 
@@ -31,12 +31,13 @@ This design offers several advantages:
 **Without Zig installed**:
 ```bash
 gsc --gsValidateOnly src/main-gs.ts  # ✅ Works - validates GoodScript restrictions
-gsc --gsTarget cpp src/main-gs.ts    # ✅ Works - generates C++ code
+gsc --gsTarget cpp --gsCodegen src/main-gs.ts  # ✅ Works - generates C++ code
 ```
 
 **With Zig installed**:
 ```bash
-gsc --gsTarget cpp --gsCompile -o myapp src/main-gs.ts  # ✅ Compiles to native binary
+gsc --gsTarget cpp -o myapp src/main-gs.ts  # ✅ Compiles to native binary (dist/myapp)
+gsc run --gsTarget cpp src/main-gs.ts       # ✅ Compiles, then runs it
 ```
 
 **Installing Zig** (when you need binary compilation):
@@ -207,8 +208,8 @@ export class Buffer {
 
 Then compile to native binary:
 ```bash
-gsc --target cpp -o myapp src/math-gs.ts
-./myapp
+gsc --gsTarget cpp -o myapp src/math-gs.ts
+./dist/myapp
 ```
 
 ### Type Definitions
@@ -279,8 +280,8 @@ The compiler reads `tsconfig.json` to auto-configure C++ compilation:
 
 Override with CLI flags:
 ```bash
-gsc --debug src/main-gs.ts       # Force debug mode with source maps
-gsc --optimize 3 src/main-gs.ts  # Force optimization level
+gsc --gsDebug --gsTarget cpp src/main-gs.ts       # Force debug mode with source maps
+gsc --gsOptimize 3 --gsTarget cpp src/main-gs.ts  # Force optimization level
 ```
 
 **How Source Maps Work:**
