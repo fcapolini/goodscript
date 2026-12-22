@@ -51,6 +51,9 @@ describe('Guards for a use<T>', () => {
       ['if (r !== undefined)', fn('if (r !== undefined) { console.log(r.id); }')],
       ['an early return', fn('if (!r) return; console.log(r.id);')],
       ['an early return on null', fn('if (r === null) { return; } console.log(r.id);')],
+      ['an &&', `function run(r: use<N> | null, s: use<N> | null): void { if (r && s) { console.log(r.id + s.id); } }`],
+      ['the else of a negative test', fn('if (!r) { console.log(0); } else { console.log(r.id); }')],
+      ['an early return on ||', `function run(r: use<N> | null, s: use<N> | null): void { if (!r || !s) return; console.log(r.id + s.id); }`],
     ])('should be accepted and held: %s', (_, body) => {
       expect(reported(body)).toBe(false);
       expect(held(body)).toBe(true);

@@ -1060,32 +1060,9 @@ export class CppCodegen {
         break;
       }
       
-      case 'if': {
-        // A use<T> that is tested is held for the block: nothing the block calls
-        // can destroy it
-        const test = this.lockableTest(stmt.condition);
-        const lock = test && test.positive && !this.isLocked(test.key) &&
-          !this.assignsTo(stmt.thenBranch, test.key) ? this.newLock(test.key) : null;
-        const locksBefore = this.locks.length;
-        if (lock && test) {
-          this.emit(`if (auto ${lock.name} = ${this.generateExpression(test.target)}.lock()) {`);
-          this.locks.push(lock);
-        } else {
-          this.emit(`if (${this.generateExpression(stmt.condition)}) {`);
-        }
-        this.indent++;
-        this.generateStatements(stmt.thenBranch);
-        this.locks.length = locksBefore;
-        this.indent--;
-        if (stmt.elseBranch) {
-          this.emit('} else {');
-          this.indent++;
-          this.generateStatements(stmt.elseBranch);
-          this.indent--;
-        }
-        this.emit('}');
+      case 'if':
+        this.generateIf(stmt, null);
         break;
-      }
       
       case 'while':
         this.emit(`while (${this.generateExpression(stmt.condition)}) {`);
@@ -1481,18 +1458,15 @@ export class CppCodegen {
     return (type.kind === 'class' || type.kind === 'interface') && type.ownership === Ownership.Use;
   }
 
-  /**
-   * A condition that tests whether a use<T> is still there: `x`, `x !== null`,
-   * `x != undefined`, or one of them negated
-   */
-  private lockableTest(
-    cond: IRExpression
-  ): { target: IRExpression; key: string; positive: boolean } | null {
-    if (this.mode !== 'ownership') return null;
-    const test = UseGuards.simpleTest(UseGuards.fromIr(cond));
-    const target = test?.node as IRExpression | undefined;
-    if (!test || !target || !this.isUseReference(target.type)) return null;
-    return { target, key: test.key, positive: test.positive };
+  /** The use<T> references that a condition says are there when it is `when` */
+  private heldReferences(
+    cond: IRExpression,
+    when: boolean
+  ): Array<{ key: string; target: IRExpression }> {
+    if (this.mode !== 'ownership') return [];
+    return UseGuards.heldRefs(UseGuards.fromIr(cond), when)
+      .map(ref => ({ key: ref.key, target: ref.node as IRExpression }))
+      .filter(ref => ref.target && this.isUseReference(ref.target.type));
   }
 
   private assignsTo(code: unknown, key: string): boolean {
@@ -1504,24 +1478,60 @@ export class CppCodegen {
   }
 
   /**
-   * A list of statements. After `if (!x) return;` the rest of the list holds
-   * x, a use<T>, for as long as the list does
+   * An if. A use<T> that its condition says is there is held in the branch
+   * where it is: `if (x)` and `if (x && y)` in the then branch, `if (!x) ... else`
+   * in the else branch. Nothing the branch calls can destroy it. `rest` is what
+   * follows in the same list: after `if (!x) return;` it holds x too, and the
+   * locks it returns are for the caller to keep for that long.
    */
+  private generateIf(stmt: Extract<IRStatement, { kind: 'if' }>, rest: IRStatement[] | null) {
+    const exits = !stmt.elseBranch && rest !== null && this.exitsBlock(stmt.thenBranch);
+    const usable = (refs: Array<{ key: string; target: IRExpression }>, code: unknown) =>
+      refs.filter(ref => !this.isLocked(ref.key) && !this.assignsTo(code, ref.key));
+    const whenTrue = usable(this.heldReferences(stmt.condition, true), stmt.thenBranch);
+    const falseRefs = this.heldReferences(stmt.condition, false);
+    const whenFalse = stmt.elseBranch ? usable(falseRefs, stmt.elseBranch) : [];
+    const afterwards = exits && rest ? usable(falseRefs, rest) : [];
+
+    // One lock for each reference, taken before the condition is tested
+    const locks = new Map<string, { key: string; name: string; dead: boolean }>();
+    const taken: string[] = [];
+    for (const ref of [...whenTrue, ...whenFalse, ...afterwards]) {
+      if (locks.has(ref.key)) continue;
+      const lock = this.newLock(ref.key);
+      locks.set(ref.key, lock);
+      taken.push(`auto ${lock.name} = ${this.generateExpression(ref.target)}.lock();`);
+    }
+    const scoped = locks.size > 0 && afterwards.length === 0;
+    if (scoped) { this.emit('{'); this.indent++; }
+    taken.forEach(line => this.emit(line));
+
+    const locksBefore = this.locks.length;
+    this.emit(`if (${this.generateExpression(stmt.condition)}) {`);
+    this.indent++;
+    whenTrue.forEach(ref => this.locks.push(locks.get(ref.key)!));
+    this.generateStatements(stmt.thenBranch);
+    this.locks.length = locksBefore;
+    this.indent--;
+    if (stmt.elseBranch) {
+      this.emit('} else {');
+      this.indent++;
+      whenFalse.forEach(ref => this.locks.push(locks.get(ref.key)!));
+      this.generateStatements(stmt.elseBranch);
+      this.locks.length = locksBefore;
+      this.indent--;
+    }
+    this.emit('}');
+    if (scoped) { this.indent--; this.emit('}'); }
+    return afterwards.map(ref => locks.get(ref.key)!);
+  }
+
+  /** A list of statements, which can hold a use<T> for the rest of the list */
   private generateStatements(statements: IRStatement[]): void {
     const locksBefore = this.locks.length;
     statements.forEach((stmt, i) => {
-      const test = stmt.kind === 'if' && !stmt.elseBranch && this.exitsBlock(stmt.thenBranch)
-        ? this.lockableTest(stmt.condition) : null;
-      if (stmt.kind === 'if' && test && !test.positive && !this.isLocked(test.key) &&
-          !this.assignsTo(statements.slice(i + 1), test.key)) {
-        const lock = this.newLock(test.key);
-        this.emit(`auto ${lock.name} = ${this.generateExpression(test.target)}.lock();`);
-        this.emit(`if (!${lock.name}) {`);
-        this.indent++;
-        this.generateStatements(stmt.thenBranch);
-        this.indent--;
-        this.emit('}');
-        this.locks.push(lock);
+      if (stmt.kind === 'if') {
+        this.locks.push(...this.generateIf(stmt, statements.slice(i + 1)));
       } else {
         this.generateStatement(stmt);
       }

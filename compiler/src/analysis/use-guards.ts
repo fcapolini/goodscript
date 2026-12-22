@@ -6,7 +6,7 @@
  * backend (which holds a tested use<T> for a block) works on the IR. Both ask
  * the same questions, so both ask them here:
  *
- *   - what a condition says about a reference (`Cond`, `holds`, `simpleTest`)
+ *   - what a condition says about a reference (`Cond`, `heldRefs`, `holds`)
  *   - what ends a test: an await, a closure, an assignment to the reference
  *   - which statements leave a block, for `if (!x) return;`
  *
@@ -38,42 +38,31 @@ export class UseGuards {
   // What a condition says
   // ---------------------------------------------------------------------------
 
-  /** Does the condition, when it is `when`, mean the reference `key` is there? */
-  static holds(cond: Cond, key: string, when: boolean): boolean {
+  /**
+   * The references the condition says are there when it is `when`: `x && y`
+   * holds both when true, `!x || !y` holds both when false
+   */
+  static heldRefs(cond: Cond, when: boolean): Array<{ key: string; node: unknown }> {
     switch (cond.kind) {
       case 'ref':
-        return when && cond.key === key;
+        return when ? [{ key: cond.key, node: cond.node }] : [];
       case 'null-test':
         // `x !== null` is true when x is there; `x === null` is false then
-        return cond.key === key && cond.present === when;
+        return cond.present === when ? [{ key: cond.key, node: cond.node }] : [];
       case 'not':
-        return UseGuards.holds(cond.operand, key, !when);
+        return UseGuards.heldRefs(cond.operand, !when);
       case 'and':
-        return when && cond.parts.some(part => UseGuards.holds(part, key, true));
+        return when ? cond.parts.flatMap(part => UseGuards.heldRefs(part, true)) : [];
       case 'or':
-        return !when && cond.parts.some(part => UseGuards.holds(part, key, false));
+        return when ? [] : cond.parts.flatMap(part => UseGuards.heldRefs(part, false));
       default:
-        return false;
+        return [];
     }
   }
 
-  /**
-   * A condition that is one test of one reference, `x`, `x !== null`, or either
-   * negated: `positive` says whether it is true when the reference is there
-   */
-  static simpleTest(cond: Cond): { key: string; node: unknown; positive: boolean } | null {
-    switch (cond.kind) {
-      case 'ref':
-        return { key: cond.key, node: cond.node, positive: true };
-      case 'null-test':
-        return { key: cond.key, node: cond.node, positive: cond.present };
-      case 'not': {
-        const inner = UseGuards.simpleTest(cond.operand);
-        return inner && { ...inner, positive: !inner.positive };
-      }
-      default:
-        return null;
-    }
+  /** Does the condition, when it is `when`, mean the reference `key` is there? */
+  static holds(cond: Cond, key: string, when: boolean): boolean {
+    return UseGuards.heldRefs(cond, when).some(ref => ref.key === key);
   }
 
   /** Does writing `written` change what `key` refers to? */

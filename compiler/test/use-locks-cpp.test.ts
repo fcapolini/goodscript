@@ -71,6 +71,63 @@ if (w.r) {
 }
 console.log("after");`, ['cleared', '1', 'destroyed N', 'after']],
 
+
+  ['hold both references of an &&', `${classes}
+class Owner2 { child: own<N> | null = new N(); clear(): void { this.child = null; } }
+const o2 = new Owner2();
+function run(x: use<N> | null, y: use<N> | null): void {
+  if (x && y) {
+    f();
+    o2.clear();
+    console.log(x.id + y.id);
+  }
+  console.log("after");
+}
+run(o.child, o2.child);`, ['cleared', '2', 'destroyed N', 'destroyed N', 'after']],
+
+  ['hold a reference in the else of a negative test', `${classes}
+function run(x: use<N> | null): void {
+  if (!x) {
+    console.log("none");
+  } else {
+    f();
+    console.log(x.id);
+  }
+  console.log("after");
+}
+run(o.child);`, ['cleared', '1', 'destroyed N', 'after']],
+
+  ['hold both references after an early return on ||', `${classes}
+class Owner2 { child: own<N> | null = new N(); clear(): void { this.child = null; } }
+const o2 = new Owner2();
+function run(x: use<N> | null, y: use<N> | null): void {
+  if (!x || !y) return;
+  f();
+  o2.clear();
+  console.log(x.id + y.id);
+  console.log("end");
+}
+run(o.child, o2.child);
+console.log("after");`, ['cleared', '2', 'end', 'destroyed N', 'destroyed N', 'after']],
+
+  ['hold a reference tested in a condition that also reads it', `${classes}
+function run(x: use<N> | null): void {
+  if (x && x.id > 0) {
+    f();
+    console.log(x.id);
+  }
+  console.log("after");
+}
+run(o.child);`, ['cleared', '1', 'destroyed N', 'after']],
+
+  ['not hold anything for an || in an if', `${classes}
+function run(x: use<N> | null, flag: boolean): void {
+  if (x || flag) {
+    console.log("in");
+  }
+  console.log("after");
+}
+run(o.child, false);`, ['in', 'after', 'destroyed N']],
 ];
 
 describe.skipIf(!hasCompiler())('Locks on use<T>', () => {
@@ -143,6 +200,13 @@ function run(x: use<N> | null, y: use<N> | null): void {
   }
 }
 run(o.child, o.child);`);
+      expect(out).not.toContain('.lock()');
+    });
+
+    it('should not lock for an || in an if', () => {
+      const out = code(`${classes}
+function run(x: use<N> | null, flag: boolean): void { if (x || flag) { console.log("in"); } }
+run(o.child, false);`);
       expect(out).not.toContain('.lock()');
     });
 
