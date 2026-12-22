@@ -396,6 +396,11 @@ public:
    * Concatenates arrays and returns a new array
    * Equivalent to TypeScript: arr.concat(other)
    */
+  template <typename... Rest>
+  Array<T> concat(const Array<T>& first, const Array<T>& second, const Rest&... rest) const {
+    return concat(first).concat(second, rest...);
+  }
+
   Array<T> concat(const Array<T>& other) const {
     Array<T> result;
     result.impl_->reserve(impl_->size() + other.impl_->size());
@@ -761,6 +766,11 @@ public:
     return result;
   }
   
+  template <typename... Rest>
+  Array<bool> concat(const Array<bool>& first, const Array<bool>& second, const Rest&... rest) const {
+    return concat(first).concat(second, rest...);
+  }
+
   Array<bool> concat(const Array<bool>& other) const {
     Array<bool> result;
     result.impl_->reserve(impl_->size() + other.impl_->size());

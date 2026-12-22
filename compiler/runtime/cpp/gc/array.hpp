@@ -274,6 +274,12 @@ public:
     }
 
     // Concatenate arrays (returns new array)
+    // concat(a, b, ...) joins them all, in order
+    template <typename... Rest>
+    Array<T> concat(const Array<T>& first, const Array<T>& second, const Rest&... rest) const {
+        return concat(first).concat(second, rest...);
+    }
+
     Array<T> concat(const Array<T>& other) const {
         Array<T> result(storage_->length + other.storage_->length);
         // Copy elements from this array

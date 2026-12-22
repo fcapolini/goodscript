@@ -83,5 +83,56 @@ console.log(names.join('+'));
 console.log(flags.length);
 `, mode)).toEqual(['a+b', '3']);
     });
+
+    it('should pack the arguments of a super call', () => {
+      expect(cpp.run(`
+class A {
+  n: number;
+  constructor(...xs: number[]) { this.n = xs.length; }
+}
+class B extends A {
+  constructor(a: number, b: number) { super(a, b, 3); }
+}
+class C extends A {
+  constructor() { super(); }
+}
+const b = new B(1, 2);
+const c = new C();
+console.log(b.n);
+console.log(c.n);
+`, mode)).toEqual(['3', '0']);
+    });
+
+    it('should work for arrow functions, callbacks and async functions', () => {
+      expect(cpp.run(`
+const count = (...xs: number[]): number => xs.length;
+function apply(cb: (...xs: number[]) => number): number { return cb(1, 2, 3); }
+async function later(...xs: number[]): Promise<number> { return xs.length; }
+async function main(): Promise<void> { console.log(await later(1, 2, 3, 4)); }
+console.log(count(1, 2));
+console.log(apply((...xs: number[]) => xs.length));
+main();
+`, mode)).toEqual(['2', '3', '4']);
+    });
+
+    it('should collect objects and strings', () => {
+      expect(cpp.run(`
+class Item { n: number = 1; }
+function items(...xs: Item[]): number { return xs.length; }
+function label(prefix: string, ...names: string[]): string { return prefix + names.join('/'); }
+console.log(items(new Item(), new Item()));
+console.log(label('n:', 'a', 'b'));
+`, mode)).toEqual(['2', 'n:a/b']);
+    });
+
+    it('should join several arrays and build a string from several codes', () => {
+      expect(cpp.run(`
+const a: number[] = [1];
+const b: number[] = [2];
+const c: number[] = [3];
+console.log(a.concat(b, c).join(','));
+console.log(String.fromCharCode(72, 105));
+`, mode)).toEqual(['1,2,3', 'Hi']);
+    });
   });
 });

@@ -493,6 +493,11 @@ public:
    * Creates a string from a character code
    * Equivalent to TypeScript: String.fromCharCode(code)
    */
+  template <typename... Rest>
+  static String fromCharCode(int first, int second, Rest... rest) {
+    return fromCharCode(first) + fromCharCode(second, static_cast<int>(rest)...);
+  }
+
   static String fromCharCode(int code) {
     return String(std::string(1, static_cast<char>(code)));
   }

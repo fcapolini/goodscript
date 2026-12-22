@@ -667,6 +667,11 @@ public:
     // Forward declaration required - Error defined in error.hpp
     static String from(const Error& e);
 
+    template <typename... Rest>
+    static String fromCharCode(int first, int second, Rest... rest) {
+        return fromCharCode(first) + fromCharCode(second, static_cast<int>(rest)...);
+    }
+
     static String fromCharCode(int code) {
         char buf[2] = {static_cast<char>(code), '\0'};
         return String(buf);

@@ -506,7 +506,8 @@ export class IRLowering {
         const first = member.body?.statements[0];
         if (first && ts.isExpressionStatement(first) && ts.isCallExpression(first.expression) &&
             first.expression.expression.kind === ts.SyntaxKind.SuperKeyword) {
-          superArgs = first.expression.arguments.map(a => this.lowerExpression(a, sourceFile));
+          superArgs = this.lowerCallArguments(first.expression, sourceFile)
+            .map(arg => this.convertExprToExpression(arg));
           body.statements.shift();
         }
         constructor = { params, body, superArgs };
