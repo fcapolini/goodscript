@@ -632,6 +632,7 @@ describe('gsc run', () => {
 
   it.each([
     [['--watch'], 'run cannot be used with --watch'],
+    [['--noEmit'], '--noEmit'],
     [['--gsTarget', 'cpp', '--gsCodegen'], '--gsCodegen'],
     [['--gsValidateOnly'], '--gsValidateOnly'],
     [['--gsTarget', 'ts'], 'run needs --gsTarget cpp or js'],
@@ -692,5 +693,48 @@ describe('gsc run', () => {
 
       expect(code).toBe(1);
     });
+  });
+});
+
+describe('--noEmit', () => {
+  let dir: string;
+  const cwd = process.cwd();
+
+  beforeEach(() => {
+    dir = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gsc-noemit-'));
+    process.chdir(dir);
+  });
+
+  afterEach(() => {
+    process.chdir(cwd);
+    nodeFs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function check(source: string, flags: string[]) {
+    nodeFs.writeFileSync('main-gs.ts', source);
+    const { options } = parseArguments(['--noEmit', ...flags, 'main-gs.ts']);
+    return compileCommand(applyDefaults(options));
+  }
+
+  it.each([
+    ['js', []],
+    ['cpp', ['--gsTarget', 'cpp']],
+  ])('should write nothing for the %s target', async (_, flags) => {
+    const result = await check('const x: number = 1;\nconsole.log(x);', flags);
+
+    expect(result.errors).toEqual([]);
+    expect(result.success).toBe(true);
+    expect(nodeFs.existsSync('dist')).toBe(false);
+  });
+
+  it.each([
+    ['js', []],
+    ['cpp', ['--gsTarget', 'cpp']],
+  ])('should still report type errors for the %s target', async (_, flags) => {
+    const result = await check('const x: number = "text";', flags);
+
+    expect(result.success).toBe(false);
+    expect(result.errors.join('\n')).toContain('TS2322');
+    expect(nodeFs.existsSync('dist')).toBe(false);
   });
 });

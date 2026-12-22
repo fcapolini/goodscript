@@ -162,7 +162,7 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     }
     
     // Write generated C++ files to dist/build/ (or dist/ if only generating code)
-    if (generatedFiles.size > 0 && options.outDir) {
+    if (generatedFiles.size > 0 && options.outDir && !options.noEmit) {
       const cppOutDir = options.gsCodegen || options.gsTarget !== 'cpp'
         ? options.outDir
         : path.join(options.outDir, 'build');
@@ -179,7 +179,7 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     
     // Phase 6: Compile to binary (default for C++ target unless --gsCodegen)
     let binaryPath: string | undefined;
-    if (options.gsTarget === 'cpp' && !options.gsCodegen) {
+    if (options.gsTarget === 'cpp' && !options.gsCodegen && !options.noEmit) {
       binaryPath = await compileToBinary(generatedFiles, files, options, errors, warnings);
     }
     
@@ -205,9 +205,11 @@ async function compileWithTypeScript(
   _warnings: string[],
   jsFiles: string[]
 ): Promise<void> {
-  const outDir = options.outDir || 'dist';
-  await fs.mkdir(outDir, { recursive: true });
+  if (!options.noEmit) {
+    await fs.mkdir(options.outDir || 'dist', { recursive: true });
+  }
   
+  // With noEmit the program writes nothing, but still reports its diagnostics
   const emitResult = program.emit(
     undefined, // emit all files
     (fileName, data) => {
@@ -388,6 +390,7 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
     module: ts.ModuleKind.ES2022,
     outDir: options.outDir || 'dist',
     sourceMap: options.sourceMap,
+    noEmit: options.noEmit,
     skipLibCheck: true, // Skip type checking of declaration files
     // The C++ backend reads from the types where a value can be absent
     ...(options.gsTarget === 'cpp' ? { strictNullChecks: true } : {}),

@@ -339,6 +339,7 @@ export function validateOptions(options: CliOptions): string[] {
   
   if (options.run) {
     if (options.watch) errors.push('run cannot be used with --watch');
+    if (options.noEmit) errors.push('run cannot be used with --noEmit: there is nothing to run');
     if (options.gsCodegen) errors.push('run cannot be used with --gsCodegen: there is no binary to run');
     if (options.gsValidateOnly) errors.push('run cannot be used with --gsValidateOnly');
     if (options.gsTarget !== 'cpp' && options.gsTarget !== 'js') {

@@ -57,7 +57,7 @@ gsc run --gsTarget cpp src/main-gs.ts -- --name world
 - With `--gsTarget cpp` it runs the binary that was built. With `--gsTarget js` it runs the emitted `.js` file for the first input file (or the only file emitted).
 - `gsc run` exits with the program's own exit code. If compilation fails it exits 1 and the program is not run.
 - The compiler's progress messages go to **stderr**, so the program's stdout is its own and can be piped.
-- It cannot be combined with `--watch`, `--gsCodegen`, `--gsValidateOnly` or `--gsTriple`, and it only supports `--gsTarget cpp` and `js`.
+- It cannot be combined with `--watch`, `--noEmit`, `--gsCodegen`, `--gsValidateOnly` or `--gsTriple`, and it only supports `--gsTarget cpp` and `js`.
 - Note that a `goodscript.outFile` in `tsconfig.json` is only valid for the C++ target, so pass `--gsTarget cpp` (or remove `outFile`) when running a project that sets it.
 
 ## Command-Line Options
@@ -74,7 +74,7 @@ These work exactly like `tsc`:
 | `--watch` | `-w` | Watch mode (not implemented yet) |
 | `--outDir DIR` | | Output directory |
 | `--outFile FILE` | | Single output file |
-| `--noEmit` | | Accepted, but not yet honored: files are still emitted |
+| `--noEmit` | | Type-check only: report errors, write no files |
 | `--sourceMap` | | Generate source maps |
 
 ### GoodScript-Specific Options (`--gs*`)
@@ -101,6 +101,9 @@ All GoodScript options use the `--gs` prefix (camelCase). With `--gsTarget cpp` 
 ```bash
 # Fast iteration with debug symbols
 gsc --sourceMap --gsTarget cpp --gsDebug src/main-gs.ts
+
+# Type-check only (nothing is written)
+gsc --noEmit src/main-gs.ts
 
 # Compile and run in one step
 gsc run src/main-gs.ts
