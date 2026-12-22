@@ -292,8 +292,6 @@ export class IRLowering {
           for (const d of statement.declarationList.declarations) {
             if (ts.isIdentifier(d.name)) note(d.name.text, owner, statement);
           }
-        } else if (owner && !ts.isEmptyStatement(statement)) {
-          this.unsupported(statement, sourceFile, 'a namespace can only hold declarations');
         }
         result.push(statement);
       }
@@ -337,7 +335,7 @@ export class IRLowering {
       }
       // Special handling for variable statements at top level
       if (ts.isVariableStatement(node)) {
-        if (!isAmbient(node)) {
+        if (!isAmbient(node)) this.lowerEach(node, () => {
           const varDecl = this.singleDeclaration(node.declarationList, sourceFile);
           // Check if variable is immutable (const) AND initializer is compile-time constant
           const isConst = (node.declarationList.flags & ts.NodeFlags.Const) !== 0;
@@ -372,7 +370,8 @@ export class IRLowering {
               initStatements.push(stmt);
             }
           }
-        }
+          return [];
+        });
       } else {
         const decl = this.lowerDeclaration(node, sourceFile);
         for (const { name, type, initializer } of this.pendingStatics.splice(0)) {
@@ -520,7 +519,7 @@ export class IRLowering {
 
   private lowerDeclaration(node: ts.Node, sourceFile: ts.SourceFile): IRDeclaration | null {
     if (ts.isVariableStatement(node)) {
-      const decl = node.declarationList.declarations[0];
+      const decl = this.chosenDeclaration ?? node.declarationList.declarations[0];
       if (!decl) return null;
 
       const name = decl.name.getText(sourceFile);
@@ -659,9 +658,7 @@ export class IRLowering {
         if (method) methods.push(method);
       } else if (ts.isGetAccessor(member) || ts.isSetAccessor(member)) {
         // An accessor is a pair of methods, and reading or writing the property calls them
-        if (member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)) {
-          this.unsupported(member, sourceFile, 'static accessors are not supported yet');
-        }
+        const isStaticAccessor = !!member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
         const isGet = ts.isGetAccessor(member);
         this.currentFunctionIsAsync = false;
         methods.push({
@@ -669,7 +666,7 @@ export class IRLowering {
           params: isGet ? [] : this.lowerParams(member, sourceFile),
           returnType: isGet ? this.lowerReturnType(member, sourceFile) : types.void(),
           body: member.body ? this.lowerFunctionBody(member.body, sourceFile) : this.builder.functionBody([]),
-          isStatic: false,
+          isStatic: isStaticAccessor,
         });
       } else if (!ts.isSemicolonClassElement(member) && !ts.isIndexSignatureDeclaration(member)) {
         // Getters, setters and static blocks
@@ -1025,8 +1022,8 @@ export class IRLowering {
           : undefined;
         body.unshift(...this.destructure(loopPattern, exprs.identifier(varName, varType), mutable, sourceFile, pair));
       }
-      if (node.awaitModifier && !(iterable.type.kind === 'generator' && iterable.type.async)) {
-        this.unsupported(node, sourceFile, 'for await works on async generators only');
+      if (node.awaitModifier && !(iterable.type.kind === 'array' || (iterable.type.kind === 'generator' && iterable.type.async))) {
+        this.unsupported(node, sourceFile, 'for await works on async generators and arrays only');
       }
       const loop = { ...stmts.forOf(varName, varType, iterable, body), ...(node.awaitModifier ? { await: true } : {}) } as IRStatement;
       const shared = ts.isVariableDeclarationList(varDecl) && this.cells.has(varDecl.declarations[0]);
@@ -1155,6 +1152,12 @@ export class IRLowering {
       return this.destructuringAssignment(e.left as ts.ArrayLiteralExpression | ts.ObjectLiteralExpression, e.right, sourceFile);
     }
     if (ts.isLabeledStatement(node)) return this.lowerLabeled(node, sourceFile);
+    if (ts.isVariableStatement(node)) {
+      return this.lowerEach(node, () => {
+        const lowered = this.lowerStatementAST(node, sourceFile);
+        return lowered ? [lowered] : [];
+      });
+    }
     const lowered = this.lowerStatementAST(node, sourceFile);
     return lowered ? [lowered] : [];
   }
@@ -1165,13 +1168,20 @@ export class IRLowering {
    */
   private lowerLabeled(node: ts.LabeledStatement, sourceFile: ts.SourceFile): IRStatement[] {
     const inner = node.statement;
-    if (!ts.isIterationStatement(inner, false) || ts.isForInStatement(inner)) {
-      this.unsupported(node, sourceFile, 'only a loop can be labeled');
-    }
     const name = node.label.text;
+    // a labeled block: break name leaves it
+    if (ts.isBlock(inner)) {
+      return [
+        { kind: 'block', statements: this.lowerStatements(inner.statements) },
+        { kind: 'label', name: `${name}_break` },
+      ];
+    }
+    if (!ts.isIterationStatement(inner, false) || ts.isForInStatement(inner)) {
+      this.unsupported(node, sourceFile, 'only a loop or a block can be labeled');
+    }
     const [loop, ...more] = this.lowerStatementsOf(inner, sourceFile);
     if (!loop || more.length > 0 || !('body' in loop) || !Array.isArray(loop.body)) {
-      this.unsupported(node, sourceFile, 'only a loop can be labeled');
+      this.unsupported(node, sourceFile, 'only a loop or a block can be labeled');
     }
     // The body is closed in a block, so that the label does not skip a declaration
     loop.body = [
@@ -1350,11 +1360,25 @@ export class IRLowering {
   }
 
   /** The declaration of `const a = 1`; lists and patterns are not translated */
+  /** The declaration of a list, such as `const a = 1, b = 2`, that is being lowered */
+  private chosenDeclaration: ts.VariableDeclaration | undefined;
+
+  /** What a statement of a list of declarations is, declaration by declaration */
+  private lowerEach<T>(node: ts.VariableStatement, lower: () => T[]): T[] {
+    const list = node.declarationList.declarations;
+    if (list.length < 2 || !list.every(d => ts.isIdentifier(d.name))) return lower();
+    return list.flatMap(declaration => {
+      this.chosenDeclaration = declaration;
+      try { return lower(); } finally { this.chosenDeclaration = undefined; }
+    });
+  }
+
   private singleDeclaration(
     list: ts.VariableDeclarationList,
     sourceFile: ts.SourceFile
   ): ts.VariableDeclaration {
     const [first, second] = list.declarations;
+    if (this.chosenDeclaration && list.declarations.includes(this.chosenDeclaration)) return this.chosenDeclaration;
     if (second) this.unsupported(list, sourceFile, 'declare one variable per statement');
     if (!ts.isIdentifier(first.name)) {
       this.unsupported(list, sourceFile, 'destructuring is not supported yet');
@@ -1790,8 +1814,8 @@ export class IRLowering {
       return expr.index(object, index, type);
     }
 
-    // Arrow function (lambda)
-    if (ts.isArrowFunction(node)) {
+    // Arrow function (lambda), and a function expression, which is one without a this of its own to use
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
       return this.lowerArrowFunction(node, sourceFile);
     }
 
@@ -1893,6 +1917,12 @@ export class IRLowering {
             if (fieldType.getCallSignatures().length > 0) continue; // methods stay where they are
             put(field.name, expr.fieldAccess(from, field.name, this.convertTsTypeToIRType(fieldType), false));
           }
+          continue;
+        }
+        // f() { ... } is f: () => { ... }
+        if (ts.isMethodDeclaration(prop)) {
+          if (usesThis(prop)) this.unsupported(prop, sourceFile, 'a method of an object literal cannot use this: write a class');
+          put(prop.name.getText(sourceFile), this.lowerArrowFunction(prop, sourceFile));
           continue;
         }
         if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) {
@@ -2039,9 +2069,9 @@ export class IRLowering {
     return { captures, outer };
   }
 
-  private lowerArrowFunction(node: ts.ArrowFunction, sourceFile: ts.SourceFile, contextualType?: ts.Type): IRExpr {
+  private lowerArrowFunction(node: ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration, sourceFile: ts.SourceFile, contextualType?: ts.Type): IRExpr {
     // What the arrow is assigned to can give its parameters their types
-    contextualType ??= this.typeChecker.getContextualType(node);
+    contextualType ??= ts.isMethodDeclaration(node) ? undefined : this.typeChecker.getContextualType(node);
     // Extract parameters with type inference
     const params = node.parameters.map((p, paramIndex) => {
       let paramType = this.lowerTypeNode(p.type, sourceFile);
@@ -2067,7 +2097,7 @@ export class IRLowering {
       }
       
       if (!ts.isIdentifier(p.name)) {
-        if (!ts.isBlock(node.body)) {
+        if (!node.body || !ts.isBlock(node.body)) {
           this.unsupported(p, sourceFile, 'a pattern as a parameter needs a function body in braces');
         }
         if (p.initializer || p.dotDotDotToken) {
@@ -2106,7 +2136,9 @@ export class IRLowering {
 
     // Lower the body, the same way as a function's
     let body: IRFunctionBody;
-    if (ts.isBlock(node.body)) {
+    if (!node.body) {
+      body = this.builder.functionBody([]);
+    } else if (ts.isBlock(node.body)) {
       body = this.lowerFunctionBody(node.body, sourceFile);
     } else {
       // Expression body: x => x * 2. Nothing is returned from a void arrow.
@@ -2394,11 +2426,19 @@ export class IRLowering {
     };
     for (const element of elements) {
       if (ts.isSpreadElement(element)) {
-        if (!this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(element.expression))) {
-          this.unsupported(element, sourceFile, 'only an array can be spread');
-        }
+        const spread = this.lowerExpr(element.expression, sourceFile);
         flush();
-        parts.push(this.lowerExpr(element.expression, sourceFile));
+        if (this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(element.expression))) {
+          parts.push(spread);
+        } else if (spread.type.kind === 'set' || spread.type.kind === 'generator' ||
+                   (spread.type.kind === 'primitive' && spread.type.type === PrimitiveType.String)) {
+          // a set, a generator or a string is read to the end into an array
+          const item = spread.type.kind === 'primitive' ? types.string() : spread.type.element;
+          const callee = { ...expr.variable('gs_toArray', 0, types.function([spread.type], types.array(item))), typeArgs: [item] };
+          parts.push(expr.call(callee as IRExpr, [spread], types.array(item)));
+        } else {
+          this.unsupported(element, sourceFile, 'only an array, a set, a string or a generator can be spread');
+        }
       } else {
         run.push(this.lowerExpr(element, sourceFile));
       }
@@ -2441,8 +2481,22 @@ export class IRLowering {
   }
 
   private lowerCallExpr(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr {
+    // f?.(x): the call is skipped, and gives nothing, when f is empty
     if (node.questionDotToken) {
-      this.unsupported(node, sourceFile, '?.() is not supported yet: test for the function first');
+      if (!isRepeatable(node.expression)) {
+        this.unsupported(node, sourceFile, '?.() needs a variable or a field of the object: name the function first');
+      }
+      const callee = this.lowerExpr(node.expression, sourceFile);
+      const args = this.lowerCallArguments(node, sourceFile);
+      const type = this.inferType(node);
+      const result = isOptionalType(type) ? presentType(type) : type;
+      const present = expr.binary(BinaryOp.Ne, callee, expr.literal(null, types.void()), types.boolean());
+      const nothing = result.kind === 'primitive' && result.type === PrimitiveType.Void;
+      const whole = nothing ? result : (isOptionalType(type) ? type : optionalOf(result));
+      return expr.conditional(
+        present, expr.call(callee, args, result),
+        expr.literal(null, nothing ? types.void() : whole), whole
+      );
     }
     // Check if this is a method call (obj.method(args) or obj?.method(args))
     if (ts.isPropertyAccessExpression(node.expression) && !this.namespaceMember(node.expression)) {

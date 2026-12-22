@@ -245,7 +245,7 @@ describe('Spread the compiler cannot translate yet', () => {
   const generate = (source: string) => () => cpp.generate(source, 'gc');
 
   it.each([
-    ['a Set', 'const s = new Set<number>();\nconst a = [...s];', 'only an array'],
+    ['a Map', 'const s = new Map<string, number>();\nconst a = [...s];', 'only an array'],
     ['an array into fixed parameters', 'function f(a: number, b: number): number { return a + b; }\nconst xs: number[] = [1, 2];\nf(...xs);', 'rest parameter'],
     ['the result of a call into an object', 'function f() { return { x: 1 }; }\nconst q = { ...f() };', 'name the value first'],
   ])('should reject spreading %s', (_, source, text) => {

@@ -9,7 +9,14 @@
 
 import ts from 'typescript';
 
-export type Closure = ts.ArrowFunction | ts.FunctionDeclaration;
+export type FunctionValue = ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration;
+export type Closure = FunctionValue | ts.FunctionDeclaration;
+
+/** An arrow, a function expression, or a method written in an object literal */
+export function isFunctionValue(node: ts.Node): node is FunctionValue {
+  return ts.isArrowFunction(node) || ts.isFunctionExpression(node) ||
+    (ts.isMethodDeclaration(node) && ts.isObjectLiteralExpression(node.parent));
+}
 
 /** Built-in methods that call their callback and do not keep it */
 const CALLBACK_METHODS = new Set([
@@ -31,12 +38,14 @@ export function staysLocal(closure: Closure, checker: ts.TypeChecker): boolean {
     // A function that calls itself is as local as its other uses
     if (checking.has(fn)) return true;
     checking.add(fn);
-    const result = ts.isArrowFunction(fn) ? isLocalArrow(fn) : onlyCalled(fn);
+    const result = isFunctionValue(fn) ? isLocalArrow(fn) : onlyCalled(fn);
     checking.delete(fn);
     return result;
   };
 
-  const isLocalArrow = (arrow: ts.ArrowFunction): boolean => {
+  const isLocalArrow = (arrow: FunctionValue): boolean => {
+    // a method of an object literal is held by the object
+    if (ts.isMethodDeclaration(arrow)) return false;
     const value = parenthesized(arrow);
     const parent = value.parent;
     if (ts.isCallExpression(parent)) {
@@ -67,7 +76,7 @@ export function staysLocal(closure: Closure, checker: ts.TypeChecker): boolean {
       if (parent.expression !== value && !isCallback(parent, value, checker)) return false;
       // Every closure between the use and the declaration must be local too
       for (let node: ts.Node = use.parent; !contains(node, declaration); node = node.parent) {
-        if (ts.isArrowFunction(node) || ts.isFunctionDeclaration(node)) {
+        if (isFunctionValue(node) || ts.isFunctionDeclaration(node)) {
           if (!isLocal(node)) return false;
         } else if (ts.isFunctionLike(node) || ts.isClassLike(node)) {
           return false;
@@ -98,7 +107,7 @@ export function findCells(
 
   const mayEscape = (use: ts.Node, declaration: ts.Declaration): boolean => {
     for (let node = use.parent; !contains(node, declaration); node = node.parent) {
-      if (!ts.isArrowFunction(node) && !ts.isFunctionDeclaration(node)) continue;
+      if (!isFunctionValue(node) && !ts.isFunctionDeclaration(node)) continue;
       if (!local.has(node)) local.set(node, staysLocal(node, checker));
       if (!local.get(node)) return true;
     }
@@ -163,7 +172,7 @@ function isLoopStep(use: ts.Node, declaration: ts.Declaration): boolean {
 }
 
 /** Does the arrow refer to the `this` of the code around it? */
-export function usesThis(arrow: ts.ArrowFunction): boolean {
+export function usesThis(arrow: FunctionValue): boolean {
   const visit = (node: ts.Node): boolean => {
     if (node.kind === ts.SyntaxKind.ThisKeyword ||
         node.kind === ts.SyntaxKind.SuperKeyword) return true;
@@ -172,7 +181,7 @@ export function usesThis(arrow: ts.ArrowFunction): boolean {
         ts.isClassLike(node)) return false;
     return !!ts.forEachChild(node, child => visit(child) || undefined);
   };
-  return visit(arrow.body);
+  return arrow.body ? visit(arrow.body) : false;
 }
 
 /**
@@ -185,6 +194,8 @@ export function selfReference(
   let declaration: ts.FunctionDeclaration | ts.VariableDeclaration;
   if (ts.isFunctionDeclaration(closure)) {
     declaration = closure;
+  } else if (ts.isMethodDeclaration(closure)) {
+    return undefined;
   } else {
     const value = parenthesized(closure);
     const parent = value.parent;

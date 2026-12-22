@@ -81,6 +81,19 @@ console.log(total.toString());
 `, mode)).toEqual(['55', '55000000000000']);
     });
 
+    it('should combine bits like JavaScript, negative numbers included', () => {
+      expect(cpp.run(`
+console.log((12n & 10n).toString());
+console.log((12n | 10n).toString());
+console.log((12n ^ 10n).toString());
+console.log((-12n & 10n).toString());
+console.log((-12n | 10n).toString());
+console.log((-12n ^ -10n).toString());
+console.log(((1n << 100n) | 5n).toString());
+console.log((((1n << 100n) | 5n) & 7n).toString());
+`, mode)).toEqual(['8', '14', '6', '0', '-2', '2', '1267650600228229401496703205381', '5']);
+    });
+
     it('should shift', () => {
       expect(cpp.run(`
 console.log((1n << 70n).toString());

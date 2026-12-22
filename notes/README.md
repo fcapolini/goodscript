@@ -8,6 +8,8 @@ This directory contains implementation details, planning documents, and technica
 - **`planning/`** - Phase planning documents and feature roadmaps
 - **`guides/`** - User-facing guides for specific features
 
+- Open language work: [`planning/REMAINING-LANGUAGE-WORK.md`](planning/REMAINING-LANGUAGE-WORK.md)
+
 ## Main Documentation
 
 For primary documentation, see:

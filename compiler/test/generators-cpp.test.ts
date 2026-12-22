@@ -51,6 +51,18 @@ main();
 `, mode)).toEqual(['0', '6', '9', '15']);
     });
 
+    it('should for await over an array of values', () => {
+      expect(cpp.run(`
+async function main(): Promise<void> {
+  const plain: number[] = [4, 5, 6];
+  let total = 0;
+  for await (const y of plain) { total += y; console.log(y); }
+  console.log(total);
+}
+main();
+`, mode)).toEqual(['4', '5', '6', '15']);
+    });
+
     it('should test properties of classes with in', () => {
       expect(cpp.run(`
 class P { x: number = 1; y?: number; }

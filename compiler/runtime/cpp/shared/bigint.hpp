@@ -130,6 +130,12 @@ public:
     return q;
   }
 
+  // &, | and ^ work on the two's complement form, as JavaScript defines them
+  friend BigInt operator&(const BigInt& a, const BigInt& b) { return bitwise(a, b, 0); }
+  friend BigInt operator|(const BigInt& a, const BigInt& b) { return bitwise(a, b, 1); }
+  friend BigInt operator^(const BigInt& a, const BigInt& b) { return bitwise(a, b, 2); }
+  BigInt operator~() const { return -(*this) - BigInt(1); }
+
   BigInt& operator+=(const BigInt& o) { return *this = *this + o; }
   BigInt& operator-=(const BigInt& o) { return *this = *this - o; }
   BigInt& operator*=(const BigInt& o) { return *this = *this * o; }
@@ -234,6 +240,65 @@ private:
     }
     while (!r.empty() && r.back() == 0) r.pop_back();
     return r;
+  }
+
+  /** The magnitude in base 2^32, least significant first */
+  std::vector<uint32_t> magnitudeBits() const {
+    std::vector<uint32_t> bits;
+    std::vector<uint32_t> rest = limbs_;
+    while (!rest.empty()) {
+      uint64_t remainder = 0;
+      for (size_t i = rest.size(); i-- > 0;) {
+        uint64_t cur = remainder * BASE + rest[i];
+        rest[i] = static_cast<uint32_t>(cur >> 32);
+        remainder = cur & 0xFFFFFFFFULL;
+      }
+      bits.push_back(static_cast<uint32_t>(remainder));
+      while (!rest.empty() && rest.back() == 0) rest.pop_back();
+    }
+    return bits;
+  }
+
+  /** Two's complement in the given number of 32-bit words */
+  std::vector<uint32_t> twosComplement(size_t words) const {
+    std::vector<uint32_t> bits = magnitudeBits();
+    bits.resize(words, 0);
+    if (negative_) {
+      uint64_t carry = 1;
+      for (auto& w : bits) {
+        uint64_t v = static_cast<uint64_t>(static_cast<uint32_t>(~w)) + carry;
+        w = static_cast<uint32_t>(v);
+        carry = v >> 32;
+      }
+    }
+    return bits;
+  }
+
+  static BigInt fromTwosComplement(std::vector<uint32_t> bits) {
+    bool negative = !bits.empty() && (bits.back() & 0x80000000u);
+    if (negative) {
+      uint64_t carry = 1;
+      for (auto& w : bits) {
+        uint64_t v = static_cast<uint64_t>(static_cast<uint32_t>(~w)) + carry;
+        w = static_cast<uint32_t>(v);
+        carry = v >> 32;
+      }
+    }
+    BigInt result;
+    const BigInt word(4294967296LL);
+    for (size_t i = bits.size(); i-- > 0;) {
+      result = result * word + BigInt(static_cast<long long>(bits[i]));
+    }
+    return negative ? -result : result;
+  }
+
+  static BigInt bitwise(const BigInt& a, const BigInt& b, int op) {
+    size_t words = std::max(a.magnitudeBits().size(), b.magnitudeBits().size()) + 1;
+    std::vector<uint32_t> x = a.twosComplement(words), y = b.twosComplement(words);
+    for (size_t i = 0; i < words; ++i) {
+      x[i] = op == 0 ? (x[i] & y[i]) : op == 1 ? (x[i] | y[i]) : (x[i] ^ y[i]);
+    }
+    return fromTwosComplement(x);
   }
 
   static BigInt divide(const BigInt& a, const BigInt& b, bool wantRemainder) {

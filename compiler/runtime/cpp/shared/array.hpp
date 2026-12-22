@@ -632,4 +632,33 @@ public:
   }
 };
 
+/** `[...x]` of a set or a generator: read to the end into an array */
+template<typename T, typename C>
+  requires (!std::is_same_v<std::remove_cvref_t<C>, String>)
+Array<T> toArray(C&& source) {
+  Array<T> out;
+  for (auto&& item : iterate(std::forward<C>(source))) out.push(item);
+  return out;
+}
+
+/** `[...text]`: one string for each code point, a surrogate pair staying together */
+template<typename T>
+Array<T> toArray(const String& text) {
+  Array<T> out;
+  int n = text.length();
+  for (int i = 0; i < n; ++i) {
+    int unit = text.charCodeAt(i);
+    if (unit >= 0xD800 && unit < 0xDC00 && i + 1 < n) {
+      int next = text.charCodeAt(i + 1);
+      if (next >= 0xDC00 && next < 0xE000) {
+        out.push(text.substring(i, i + 2));
+        ++i;
+        continue;
+      }
+    }
+    out.push(text.charAt(i));
+  }
+  return out;
+}
+
 } // namespace gs

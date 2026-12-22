@@ -993,6 +993,13 @@ export class CppCodegen {
     if ('statements' in body) {
       // New AST-level format
       this.generateStatements(body.statements);
+      // An async function that ends without a co_return, and may have no co_await either,
+      // would not be a coroutine at all
+      const returns = this.currentFunctionReturnType;
+      if (isAsync && !isGenerator && returns?.kind === 'promise' &&
+          returns.resultType.kind === 'primitive' && returns.resultType.type === PrimitiveType.Void) {
+        this.emit('co_return;');
+      }
     } else {
       // Old SSA-level format (IRBlock)
       for (const inst of body.instructions) {
@@ -1299,6 +1306,20 @@ export class CppCodegen {
         const varName = this.sanitizeIdentifier(stmt.variable);
         const eachName = stmt.cell ? `gs_each_${varName}` : varName;
         const iterableCode = this.generateExpression(stmt.iterable);
+
+        if (stmt.await && stmt.iterable.type.kind === 'array') {
+          // for await over an array: each element is awaited as it comes, when it is a promise
+          const promised = stmt.iterable.type.element.kind === 'promise';
+          const each = `gs_item_${varName}`;
+          this.emit(`for (auto ${each} : gs::iterate(${iterableCode})) {`);
+          this.indent++;
+          this.emit(`auto ${eachName} = ${promised ? `co_await ${each}` : each};`);
+          if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
+          this.generateStatements(stmt.body);
+          this.indent--;
+          this.emit('}');
+          break;
+        }
 
         if (stmt.await) {
           // for await: the next item is awaited, the loop ends at end()
@@ -1895,9 +1916,6 @@ export class CppCodegen {
         // BigInt has operators of its own, except ** and the bitwise ones
         if (expr.left.type.kind === 'bigint' && expr.right.type.kind === 'bigint') {
           if (expr.operator === BinaryOp.Pow) return `gs::BigInt::pow(${left}, ${right})`;
-          if (expr.operator === BinaryOp.BitAnd || expr.operator === BinaryOp.BitOr || expr.operator === BinaryOp.BitXor) {
-            throw new Error('&, | and ^ are not supported on a bigint yet');
-          }
           if (expr.operator !== BinaryOp.UShr) return `(${left} ${expr.operator} ${right})`;
           throw new Error('>>> is not defined on a bigint');
         }
@@ -1976,6 +1994,10 @@ export class CppCodegen {
         }
 
         // BigInt(x) makes a bigint, and Number(x) of a bigint a number
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_toArray' && expr.arguments.length === 1) {
+          const element = this.generateCppType(expr.callee.typeArgs![0]);
+          return `gs::toArray<${element}>(${this.generateExpression(expr.arguments[0])})`;
+        }
         if (expr.callee.kind === 'identifier' && expr.arguments.length === 1) {
           const argument = this.generateExpression(expr.arguments[0]);
           if (expr.callee.name === 'BigInt') return `gs::BigInt(${argument})`;
@@ -2667,6 +2689,8 @@ export class CppCodegen {
   /** `c ? a : b`; where one side may be empty, both are made the optional the whole is */
   private conditional(condition: string, whenTrue: string, whenFalse: string, type: IRType): string {
     const held = this.generateCppType(type);
+    // (f?.(x) of a function that gives nothing: the else is the absent call)
+    if (held === 'void' && whenFalse === 'nullptr') return `(${condition} ? (void)(${whenTrue}) : (void)0)`;
     if (held.startsWith('std::optional<')) {
       return `(${condition} ? ${held}(${whenTrue}) : ${held}(${whenFalse}))`;
     }

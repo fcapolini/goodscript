@@ -12,10 +12,9 @@ describe('Expressions the compiler cannot translate', () => {
 
   it.each([
     ['the index of a match', "const m = /b/.exec('abc'); const i = m!.index;", 'm!.index'],
-    ['a spread of something that is not an array', 'const s = new Set<number>(); const b = [...s];', '...s'],
-    ['a function expression', 'const f = function () { return 1; };', 'function'],
+    ['a spread of a map', 'const s = new Map<string, number>(); const b = [...s];', '...s'],
     ['a spread property of a call', 'function f() { return { x: 1 }; } const b = { ...f() };', '...f()'],
-    ['a method in an object literal', 'const o = { f() { return 1; } };', 'f()'],
+    ['a method of an object literal that uses this', 'const o = { n: 1, f() { return this.n; } };', 'f()'],
     ['yield* inside an expression', 'function* g(): Generator<number> { const r = yield* h(); } function* h(): Generator<number> { yield 1; }', 'yield* h()'],
     ['incrementing an array element', 'const a: number[] = [1]; const b = a[0]++;', 'a[0]++'],
   ])('should reject %s', (_, source, text) => {

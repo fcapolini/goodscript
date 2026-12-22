@@ -522,8 +522,6 @@ class C {
   read: number = 0;
   constructor(n: number) { const fns: Array<() => number> = []; fns.push(() => n); n += 1; }
 }`, 'a constructor parameter that is reassigned'],
-    ['an optional call', `
-class H { cb: (() => void) | null = null; fire(): void { this.cb?.(); } }`, '?.() is not supported yet'],
   ])('should refuse %s', (_, source, message) => {
     expect(() => cpp.generate(source, 'gc')).toThrow(message);
   });
