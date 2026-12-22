@@ -130,6 +130,24 @@ A `use<T>` does not keep its target alive, so the compiler requires you to read 
 
 See [compiler/docs/DAG-ANALYSIS.md](compiler/docs/DAG-ANALYSIS.md) for the ownership rules.
 
+**Getting the types while you develop in Node:** `own<T>`, `share<T>`, `use<T>` and `integer` are plain aliases of `T`, so code that uses them runs unchanged on Node. They only have to be visible to the editor and `tsc`. Install the package as a dev dependency:
+
+```bash
+npm install --save-dev goodscript
+```
+
+Then pick one of two ways:
+
+* **Globals (no imports in the source).** Add the globals file to `tsconfig.json` and use the types anywhere:
+
+  ```json
+  { "include": ["src/**/*", "node_modules/goodscript/types/globals.d.ts"] }
+  ```
+
+* **Explicit imports.** In each file: `import type { own, share, use, integer } from 'goodscript';`. The import is erased from the emitted JavaScript.
+
+`gsc` itself adds the ownership types to every program it compiles natively, so neither step is needed to build a native binary; they are for your editor, `tsc` and Node.
+
 ---
 
 ## 2. Two Ways to Run
