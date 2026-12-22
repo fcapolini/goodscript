@@ -1,4 +1,4 @@
-# GoodScript v0.14.0
+# GoodScript v0.14.1
 
 Clean TypeScript, compiled to native code.
 
