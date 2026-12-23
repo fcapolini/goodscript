@@ -47,6 +47,11 @@ bool: [`function f(b: boolean = true): string { return b ? 'y' : 'n'; }\nconsole
       destr2: [`const t: [number, ...string[]] = [5, 'p', 'q'];\nconst [a, b, c] = t;\nconsole.log(a + b + c);`, ['5pq']],
       param: [`function f(t: [string, ...number[]]): number { return t[1] + t[2]; }\nconsole.log(f(['a', 1, 2]));`, ['3']],
     },
+    'match groups by name': {
+      groups: [`const m = /(?<y>\\d+)-(?<mo>\\d+)/.exec('on 2024-05 ok');\nconsole.log(m!.groups!.y); console.log(m!.groups!.mo); console.log(m!.groups!['y']);`, ['2024','05','2024']],
+      opt: [`const m = /(?<w>\\w+)@/.exec('bob@x');\nif (m !== null) { console.log(m.groups?.w); }`, ['bob']],
+      all: [`let out = '';\nfor (const m of 'a1 b2'.matchAll(/(?<l>[a-z])(?<d>\\d)/g)) { out += m.groups!.l + m.groups!.d + ';'; }\nconsole.log(out);`, ['a1;b2;']],
+    },
     'match index and input': {
     idx: [`const m = /(\\d+)-(\\w+)/.exec('ab 12-cd 7-e');\nif (m !== null) { console.log(m.index); console.log(m.input); console.log(m[0]); }`, ['3','ab 12-cd 7-e','12-cd']],
     loop: [`const re = /\\d/g;\nconst s = 'a1b22';\nlet m = re.exec(s);\nlet out = '';\nwhile (m !== null) { out += m.index + ','; m = re.exec(s); }\nconsole.log(out);`, ['1,3,4,']],

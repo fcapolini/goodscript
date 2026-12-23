@@ -7,7 +7,6 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | Construct | Why | Way out |
 |---|---|---|
 | `const r = yield* g()` (the value of a delegation) | `cppcoro::generator` cannot return a value | A generator type of our own that keeps a result, or lowering generators to a state machine |
-| An array of promises (`Promise<T>[]`, `for await` over one) | A promise is a `cppcoro::task`, which cannot be copied into an `Array` | Use `cppcoro::shared_task` for promises held in collections, or make `Array` accept move-only elements |
 
 ## Lowering gaps (a plan exists, nobody has done the work)
 
@@ -17,7 +16,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | Destructuring with a computed property `{ [k]: v }` | Needs a lookup on the object, so only a `Map` or an index signature can support it |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 | Two namespaces declaring the same name | Namespaces are flattened into the module, so the names collide; mangle with the namespace path on a clash |
-| `groups` of a regular expression match | `m.groups.year` reads a property by a name the pattern gives, which is an index signature; those are not supported yet, and the runtime would need the group names from PCRE2 |
+| `m.groups` as a value (`console.log(m.groups)`, passing it on) | Only `m.groups.name`, `m.groups!.name`, `m.groups?.name` and `m.groups['name']` are read; the object itself would need an index signature type |
 
 ## Known approximations (they compile, but differ from JavaScript)
 

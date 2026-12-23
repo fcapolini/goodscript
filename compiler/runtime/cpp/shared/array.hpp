@@ -25,11 +25,20 @@ namespace gs {
  * so a moved-from Array still has storage.
  */
 namespace detail {
+/** What an array holds for a value a callback gave: a task becomes a gs::Promise (see promise.hpp), which can be copied */
+template<typename R> struct PromiseWrap {
+  using type = R;
+  static R wrap(R&& value) { return std::move(value); }
+};
+}  // namespace detail
+
+namespace detail {
 /** What an array of strings that a regular expression made also knows: where the match was, and in what */
 template<typename T> struct MatchInfo {};
 template<> struct MatchInfo<String> {
   int matchIndex_ = -1;
   String matchInput_;
+  std::function<int(const std::u16string&)> matchNames_;  // the number of a group of a name, or -1
 };
 }  // namespace detail
 
@@ -47,9 +56,15 @@ public:
   /** `m.index` and `m.input` of the result of exec and match */
   int matchIndex() const requires std::is_same_v<T, String> { return this->matchIndex_; }
   String matchInput() const requires std::is_same_v<T, String> { return this->matchInput_; }
-  void setMatch(int index, const String& input) requires std::is_same_v<T, String> {
+  void setMatch(int index, const String& input, std::function<int(const std::u16string&)> names) requires std::is_same_v<T, String> {
     this->matchIndex_ = index;
     this->matchInput_ = input;
+    this->matchNames_ = std::move(names);
+  }
+  /** `m.groups.name`: the group of that name, which reads as "" when there is none */
+  String matchGroup(const String& name) const requires std::is_same_v<T, String> {
+    int number = this->matchNames_ ? this->matchNames_(std::u16string(name.view())) : -1;
+    return number >= 0 && number < length() ? (*this).get_or_default(number) : String("");
   }
 
   // Type aliases for STL compatibility
@@ -280,15 +295,16 @@ public:
    * Equivalent to TypeScript: arr.map(callback)
    */
   template<typename Fn>
-  auto map(Fn&& callback) const -> Array<decltype(callback(std::declval<T>()))> {
+  auto map(Fn&& callback) const -> Array<typename detail::PromiseWrap<decltype(callback(std::declval<T>()))>::type> {
     const Array self = *this;
-    using ResultType = decltype(callback(std::declval<T>()));
+    using Given = decltype(callback(std::declval<T>()));
+    using ResultType = typename detail::PromiseWrap<Given>::type;
     Array<ResultType> result;
     result.impl_->reserve(self.impl_->size());
     
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      result.impl_->push_back(callback(element));
+      result.impl_->push_back(detail::PromiseWrap<Given>::wrap(callback(element)));
     }
     
     return result;

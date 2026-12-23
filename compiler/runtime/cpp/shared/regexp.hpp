@@ -177,13 +177,14 @@ public:
     return strings(subject, found);
   }
 
-  static Array<String> strings(const String& subject, const Match& found) {
+  Array<String> strings(const String& subject, const Match& found) const {
     Array<String> result;
     std::u16string_view text = subject.view();
     for (const auto& span : found.spans) {
       result.push(span.first == std::string::npos ? String("") : String(text.substr(span.first, span.second - span.first)));
     }
-    result.setMatch(static_cast<int>(found.start()), subject);
+    RegExp self = *this;
+    result.setMatch(static_cast<int>(found.start()), subject, [self](const std::u16string& name) { return self.groupNamed(name); });
     return result;
   }
 
@@ -331,7 +332,7 @@ inline std::optional<Array<String>> String::match(const RegExp& regexp) const {
   RegExp::Match found;
   size_t from = 0;
   while (regexp.match(data16(), length(), from, false, found)) {
-    all.push(RegExp::strings(*this, found).get_or_default(0));
+    all.push(regexp.strings(*this, found).get_or_default(0));
     from = found.end() == found.start() ? RegExp::after(*this, found.end()) : found.end();
   }
   regexp.set_lastIndex(0);
@@ -345,7 +346,7 @@ inline Array<Array<String>> String::matchAll(const RegExp& regexp) const {
   RegExp::Match found;
   size_t from = static_cast<size_t>(regexp.get_lastIndex());
   while (regexp.match(data16(), length(), from, false, found)) {
-    all.push(RegExp::strings(*this, found));
+    all.push(regexp.strings(*this, found));
     from = found.end() == found.start() ? RegExp::after(*this, found.end()) : found.end();
   }
   return all;

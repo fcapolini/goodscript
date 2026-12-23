@@ -239,6 +239,13 @@ export class CppCodegen {
     this.emit(`#define ${guard}`);
     this.emit('');
 
+    // cppcoro for async/await support (if module contains async functions): before the runtime,
+    // which defines gs::Promise only when it has seen cppcoro's task
+    if (this.moduleUsesAsync(module)) {
+      this.emit('#include <cppcoro/task.hpp>');
+      this.emit('#include <cppcoro/sync_wait.hpp>');
+    }
+
     // GoodScript runtime
     if (this.mode === 'gc') {
       this.emit('#include "runtime/cpp/gc/gs_gc_runtime.hpp"');
@@ -249,12 +256,6 @@ export class CppCodegen {
     if (this.moduleUsesGenerators(module)) {
       this.emit('#include <cppcoro/generator.hpp>');
       this.emit('#include <cppcoro/async_generator.hpp>');
-    }
-
-    // cppcoro for async/await support (if module contains async functions)
-    if (this.moduleUsesAsync(module)) {
-      this.emit('#include <cppcoro/task.hpp>');
-      this.emit('#include <cppcoro/sync_wait.hpp>');
     }
     
     this.emit('');
@@ -2005,6 +2006,13 @@ export class CppCodegen {
             `if constexpr (requires { gs::deref(gs_a).${name}_; }) return gs::deref(gs_a).${name}_; ` +
             `else return gs::deref(gs_a).${name}; })`;
         }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_promiseAllOf') {
+          const tuple = this.generateCppType(expr.callee.typeArgs![0]);
+          return `gs::promiseAllOf<${tuple}>(${expr.arguments.map(a => this.generateExpression(a)).join(', ')})`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_promiseAll' && expr.arguments.length === 1) {
+          return `gs::promiseAll(${this.generateExpression(expr.arguments[0])})`;
+        }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_restOf' && expr.arguments.length === 1) {
           const tuple = expr.arguments[0].type;
           return `std::get<${tuple.kind === 'tuple' ? tuple.elements.length - 1 : 0}>(${this.generateExpression(expr.arguments[0])})`;
@@ -2329,7 +2337,7 @@ export class CppCodegen {
           return `${this.generateCppType(arrayType)}{ ${elements} }`;
         }
         if (arrayType.kind === 'array') {
-          const elementType = this.generateCppType(arrayType.element);
+          const elementType = this.elementCppType(arrayType.element);
           return `gs::Array<${elementType}>{ ${elements} }`;
         }
         return `gs::Array<double>{ ${elements} }`;
@@ -2368,7 +2376,7 @@ export class CppCodegen {
         
         // For Array, use direct construction
         if (className === 'Array' && expr.type.kind === 'array') {
-          const elementType = this.generateCppType(expr.type.element);
+          const elementType = this.elementCppType(expr.type.element);
           return `gs::Array<${elementType}>(${args})`;
         }
         
@@ -2700,7 +2708,7 @@ export class CppCodegen {
         }
         // Extract element type from array type
         const elementType = expr.type.kind === 'array' ? expr.type.element : types.void();
-        return `gs::Array<${this.generateCppType(elementType)}>{ ${expr.elements.map(e => this.generateExpr(e)).join(', ')} }`;
+        return `gs::Array<${this.elementCppType(elementType)}>{ ${expr.elements.map(e => this.generateExpr(e)).join(', ')} }`;
       }
       case 'object': {
         // Generate struct type and initialization
@@ -2761,7 +2769,7 @@ export class CppCodegen {
     
     // Special handling for Array - use direct construction
     if (className === 'Array' && type && type.kind === 'array') {
-      const elementType = this.generateCppType(type.element);
+      const elementType = this.elementCppType(type.element);
       return `gs::Array<${elementType}>(${argsList})`;
     }
     
@@ -2890,7 +2898,8 @@ export class CppCodegen {
       case 'struct':
         return this.getOrCreateStructType(type.fields);
       case 'array':
-        return `gs::Array<${this.generateCppType(type.element)}>`;
+        // (a promise in an array is a gs::Promise: it can be copied, which a cppcoro::task cannot)
+        return `gs::Array<${this.elementCppType(type.element)}>`;
       case 'map':
         return `gs::Map<${this.generateCppType(type.key)}, ${this.generateCppType(type.value)}>`;
       case 'set':
@@ -2940,6 +2949,13 @@ export class CppCodegen {
         // These should be resolved during type checking, but provide fallback
         throw new Error(`Unexpected unresolved type: ${type.kind}`);
     }
+  }
+
+  /** What an array holds: a promise is a gs::Promise, which can be copied, where a cppcoro::task cannot */
+  private elementCppType(element: IRType): string {
+    return element.kind === 'promise'
+      ? `gs::Promise<${this.generateCppType(element.resultType)}>`
+      : this.generateCppType(element);
   }
 
   private generatePrimitiveType(type: string): string {

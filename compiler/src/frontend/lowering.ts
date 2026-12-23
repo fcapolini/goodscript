@@ -2051,6 +2051,9 @@ export class IRLowering {
 
     // Property access (including optional chaining)
     if (ts.isPropertyAccessExpression(node)) {
+      // m.groups.year, m.groups!.year and m.groups?.year: a group by the name the pattern gave it
+      const named = this.matchGroup(node, node.name.text, sourceFile);
+      if (named) return named;
       // A.f, where A is a namespace: f is declared by the module
       const inNamespace = this.namespaceMember(node);
       if (inNamespace) return this.lowerValue(inNamespace, sourceFile, expectedType);
@@ -2148,6 +2151,10 @@ export class IRLowering {
 
     // Element access (array[index])
     if (ts.isElementAccessExpression(node)) {
+      if (ts.isStringLiteralLike(node.argumentExpression)) {
+        const named = this.matchGroup(node, node.argumentExpression.text, sourceFile);
+        if (named) return named;
+      }
       const object = this.lowerExpr(node.expression, sourceFile);
       const index = this.lowerExpr(node.argumentExpression, sourceFile);
       const type = this.inferType(node);
@@ -2601,6 +2608,19 @@ export class IRLowering {
     } as IRExpr;
   }
 
+  /** `m.groups.name` of a regular expression match: the group of that name */
+  private matchGroup(node: ts.Expression, name: string, sourceFile: ts.SourceFile): IRExpr | undefined {
+    let owner = (node as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;
+    while (ts.isNonNullExpression(owner) || ts.isParenthesizedExpression(owner)) owner = owner.expression;
+    if (!ts.isPropertyAccessExpression(owner) || owner.name.text !== 'groups') return undefined;
+    const matchType = this.typeChecker.getTypeAtLocation(owner.expression).symbol?.name;
+    if (matchType !== 'RegExpExecArray' && matchType !== 'RegExpMatchArray') return undefined;
+    const match = this.lowerExpr(owner.expression, sourceFile);
+    const type = types.string();
+    const read = expr.fieldAccess(match, 'matchGroup', types.function([types.string()], type), false);
+    return expr.call(read, [expr.literal(name, types.string())], type);
+  }
+
   /** The property is declared with get or set, in the program */
   private accessorOf(node: ts.PropertyAccessExpression): boolean {
     // The properties of a regular expression are the getters and setters of the runtime's
@@ -2945,6 +2965,37 @@ export class IRLowering {
         present, expr.call(callee, args, result),
         expr.literal(null, nothing ? types.void() : whole), whole
       );
+    }
+    // Promise.all(promises): the values of all of them, in order
+    if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'Promise' && node.expression.name.text === 'all' &&
+        this.isLibraryCall(node)) {
+      const given = node.arguments.length === 1 ? this.typeChecker.getTypeAtLocation(node.arguments[0]) : undefined;
+      if (!given || !(this.typeChecker.isArrayType(given) || this.typeChecker.isTupleType(given))) {
+        this.unsupported(node, sourceFile, 'Promise.all takes one array of promises');
+      }
+      // A list written in the call is a tuple to TypeScript, and the values come as one
+      if (ts.isArrayLiteralExpression(node.arguments[0]) && this.typeChecker.isTupleType(given)) {
+        if (node.arguments[0].elements.some(ts.isSpreadElement)) this.unsupported(node, sourceFile, 'Promise.all of a list with a spread');
+        const items = node.arguments[0].elements.map(e => this.lowerExpr(e, sourceFile));
+        const result = this.inferType(node);
+        const callee = { ...expr.variable('gs_promiseAllOf', 0, types.function(items.map(i => i.type), result)),
+          typeArgs: [result.kind === 'promise' ? result.resultType : result] };
+        return expr.call(callee as IRExpr, items, result);
+      }
+      // (a list written in the call is a tuple to TypeScript: its promises have to be of one type)
+      const parts = this.typeChecker.getTypeArguments(given as ts.TypeReference).map(t => this.convertTsTypeToIRType(t));
+      const first = parts[0];
+      if (!first || first.kind !== 'promise' || parts.some(p => typeKey(p) !== typeKey(first))) {
+        this.unsupported(node, sourceFile, 'Promise.all needs promises that all give the same type');
+      }
+      const listType = types.array(first, Ownership.Value);
+      const lowered = this.lowerExpr(node.arguments[0], sourceFile);
+      const list = lowered.kind === 'array' ? { ...lowered, type: listType } as IRExpr : lowered;
+      const type = types.promise(first.resultType.kind === 'primitive' && first.resultType.type === PrimitiveType.Void
+        ? first.resultType : types.array(first.resultType, Ownership.Value));
+      const callee = expr.variable('gs_promiseAll', 0, types.function([listType], type));
+      return expr.call(callee, [list], type);
     }
     // Check if this is a method call (obj.method(args) or obj?.method(args))
     if (ts.isPropertyAccessExpression(node.expression) && !this.namespaceMember(node.expression)) {

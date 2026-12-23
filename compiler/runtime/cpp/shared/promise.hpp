@@ -281,6 +281,51 @@ public:
     }
 };
 
+namespace detail {
+template<typename T>
+struct PromiseWrap<cppcoro::task<T>> {
+  using type = Promise<T>;
+  static Promise<T> wrap(cppcoro::task<T>&& task) { return Promise<T>(std::move(task)); }
+};
+}  // namespace detail
+
+/**
+ * Promise.all(promises): the values of all of them, in order. A promise here is a lazy task, so they
+ * run one after another as each is awaited; a rejected one throws, as in JavaScript.
+ */
+template<typename T>
+cppcoro::task<Array<T>> promiseAll(Array<Promise<T>> promises) {
+  Array<T> results;
+  for (int i = 0; i < promises.length(); i++) {
+    Promise<T> next = promises.get_or_default(i);
+    results.push(co_await next);
+  }
+  co_return results;
+}
+
+namespace detail {
+template<size_t I, typename Tuple, typename First, typename... Rest>
+cppcoro::task<void> fillTuple(Tuple& out, First first, Rest... rest) {
+  std::get<I>(out) = co_await first;
+  if constexpr (sizeof...(Rest) > 0) co_await fillTuple<I + 1>(out, std::move(rest)...);
+}
+}  // namespace detail
+
+/** Promise.all([a, b, c]): a tuple of what each gives, the promises awaited one after another */
+template<typename Tuple, typename... P>
+cppcoro::task<Tuple> promiseAllOf(P... promises) {
+  Tuple results;
+  if constexpr (sizeof...(P) > 0) co_await detail::fillTuple<0>(results, std::move(promises)...);
+  co_return results;
+}
+
+inline cppcoro::task<void> promiseAll(Array<Promise<void>> promises) {
+  for (int i = 0; i < promises.length(); i++) {
+    Promise<void> next = promises.get_or_default(i);
+    co_await next;
+  }
+}
+
 } // namespace gs
 
 #endif // CPPCORO_TASK_HPP_INCLUDED
