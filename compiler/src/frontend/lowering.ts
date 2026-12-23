@@ -3301,7 +3301,7 @@ export class IRLowering {
       if (shape && !this.nominalInterfaces.has(shape) &&
           !shape.getSourceFile().isDeclarationFile && !shape.heritageClauses) {
         const structural = this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
-        if (structural.kind === 'struct') return structural;
+        if (structural.kind === 'struct' || structural.kind === 'function') return structural;
       }
       if (named && named.flags & (ts.SymbolFlags.Enum | ts.SymbolFlags.EnumMember)) {
         return this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
@@ -3411,6 +3411,12 @@ export class IRLowering {
       const params = typeNode.parameters.map(p => this.lowerTypeNode(p.type, sourceFile));
       const returnType = this.lowerTypeNode(typeNode.type, sourceFile);
       return types.function(params, returnType);
+    }
+
+    // { (x: number): number } and { x: number }: the type TypeScript makes of it
+    if (ts.isTypeLiteralNode(typeNode) && this.typeChecker) {
+      const converted = this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
+      if (converted.kind === 'function' || converted.kind === 'struct') return converted;
     }
 
     return types.void();
@@ -3700,6 +3706,12 @@ export class IRLowering {
     if (this.typeChecker.isTupleType(tsType)) {
       const parts = this.typeChecker.getTypeArguments(tsType as ts.TypeReference);
       const flags = (tsType as ts.TupleTypeReference).target.elementFlags;
+      // ['a', 'b'] as const: a list of literals of one type is an array of that type
+      if ((tsType as ts.TupleTypeReference).target.readonly && parts.length > 0 &&
+          parts.every(t => t.isLiteral() || (t.flags & ts.TypeFlags.BooleanLiteral))) {
+        const widened = parts.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t), visited));
+        if (widened.every(t => typeKey(t) === typeKey(widened[0]))) return types.array(widened[0]);
+      }
       return {
         kind: 'tuple',
         ...(flags.length > 0 && flags[flags.length - 1] & ts.ElementFlags.Rest && { rest: true }),

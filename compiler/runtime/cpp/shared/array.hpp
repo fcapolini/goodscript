@@ -573,6 +573,24 @@ public:
     return result;
   }
   
+  /** xs.flatMap(f): what f gives for each element, one level flattened */
+  template<typename Fn>
+  auto flatMap(Fn&& callback) const {
+    using Inner = decltype(callback(std::declval<T>()));
+    Array<typename Inner::value_type> result;
+    for (const auto& element : *impl_) {
+      auto inner = callback(element);
+      for (int i = 0; i < static_cast<int>(inner.length()); i++) result.push(inner.get_or_default(i));
+    }
+    return result;
+  }
+
+  /** xs.at(i): the element at i, counting from the end when i is negative */
+  T at(int index) const {
+    int n = static_cast<int>(length());
+    return get_or_default(index < 0 ? n + index : index);
+  }
+
   // Array subscript operators return pointers (nullable)
   // Returns nullptr for out-of-bounds access (JavaScript undefined semantics)
   // In GoodScript, null and undefined are synonyms

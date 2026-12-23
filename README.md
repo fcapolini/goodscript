@@ -469,7 +469,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1641 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1653 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -486,7 +486,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1641 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1653 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -611,7 +611,8 @@ pnpm dev
 - [x] `JSON.stringify` of objects: object literals, interfaces, classes (with inherited fields), maps, tuples, optionals, unions and dates, nested to any depth; a field that holds nothing is left out, as `undefined` is. (`JSON.parse` is not implemented in the compiler's runtime: use `@goodscript/json`)
 - [x] Index signatures (`{ [key: string]: T }`, `Record<string, T>`) as maps: `o['a']`, `o.a`, `o['a'] = v`, object literals given where one is wanted, and `m.groups` as a whole
 - [x] Destructuring with a computed property of a map or by a known name (`const { [k]: v } = map`)
-- [ ] Not compiled yet: `as const` arrays, `flatMap`, `String.at`, `for…in` (rejected by the validator), call-signature interfaces, `keyof`, `Symbol.iterator`, arrays that mix types and `null`; unions with other library types; `Date` in local time and `toLocaleString` formatting
+- [x] `as const` arrays, `flatMap`, `at` of an array and of a string, interfaces and type literals with a call signature, arrays that mix types and `null`
+- [ ] Not compiled yet: `keyof` (and reading a field by a name held in a variable), `Symbol.iterator`; unions with other library types; `Date` in local time and `toLocaleString` formatting
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index`, `input` and its groups by name, as in `m.groups!.year`; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`

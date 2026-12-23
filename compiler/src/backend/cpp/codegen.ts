@@ -2398,7 +2398,11 @@ export class CppCodegen {
         }
         if (arrayType.kind === 'array') {
           const elementType = this.elementCppType(arrayType.element);
-          return `gs::Array<${elementType}>{ ${elements} }`;
+          const absent = arrayType.element.kind === 'union' && arrayType.element.types.some(t => this.isNullType(t));
+          const items = absent
+            ? expr.elements.map((el: IRExpression) => el.kind === 'literal' && el.value === null ? 'std::nullopt' : this.generateExpression(el)).join(', ')
+            : elements;
+          return `gs::Array<${elementType}>{ ${items} }`;
         }
         return `gs::Array<double>{ ${elements} }`;
       }
@@ -2775,7 +2779,10 @@ export class CppCodegen {
         }
         // Extract element type from array type
         const elementType = expr.type.kind === 'array' ? expr.type.element : types.void();
-        return `gs::Array<${this.elementCppType(elementType)}>{ ${expr.elements.map(e => this.generateExpr(e)).join(', ')} }`;
+        // (a null among the elements is an empty optional, where the elements may be absent)
+        const absent = elementType.kind === 'union' && elementType.types.some(t => this.isNullType(t));
+        const items = expr.elements.map(e => absent && e.kind === 'literal' && e.value === null ? 'std::nullopt' : this.generateExpr(e));
+        return `gs::Array<${this.elementCppType(elementType)}>{ ${items.join(', ')} }`;
       }
       case 'object': {
         // Generate struct type and initialization

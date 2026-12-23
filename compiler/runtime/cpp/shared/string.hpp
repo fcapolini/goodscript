@@ -127,6 +127,13 @@ public:
 
   void reserve(int capacity) { impl_.reserve(static_cast<size_t>(capacity)); }
 
+  /** s.at(i): the character at i, counting from the end when i is negative */
+  String at(int index) const {
+    int n = length();
+    int i = index < 0 ? n + index : index;
+    return i >= 0 && i < n ? charAt(i) : String("");
+  }
+
   String charAt(int index) const {
     if (index < 0 || index >= length()) return String();
     return String(view().substr(index, 1));
