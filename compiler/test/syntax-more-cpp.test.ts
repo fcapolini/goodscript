@@ -129,6 +129,51 @@ for (const [k, v] of pairs) { console.log(k + '=' + v); }
 `, mode)).toEqual(['2', 'a=1', 'b=2']);
     });
 
+    it('should use ++ and += on an element as a value', () => {
+      expect(cpp.run(`
+const a: number[] = [10, 20, 30];
+const old = a[0]++;
+const now = ++a[1];
+const sum = (a[2] += 5);
+console.log(old); console.log(now); console.log(sum); console.log(a.join(','));
+`, mode)).toEqual(['10', '21', '35', '11,21,35']);
+    });
+
+    it('should spread the result of a call into an object', () => {
+      expect(cpp.run(`
+interface P { x: number; y: number; }
+let calls = 0;
+function make(): P { calls++; return { x: 1, y: 2 }; }
+const q: P = { ...make(), y: 5 };
+console.log(q.x); console.log(q.y); console.log(calls);
+`, mode)).toEqual(['1', '5', '1']);
+    });
+
+    it('should declare a class inside a function', () => {
+      expect(cpp.run(`
+function total(n: number): number {
+  class Acc {
+    sum: number = 0;
+    add(x: number): void { this.sum += x; }
+  }
+  const acc = new Acc();
+  for (let i = 1; i <= n; i++) { acc.add(i); }
+  return acc.sum;
+}
+console.log(total(4));
+console.log(total(10));
+`, mode)).toEqual(['10', '55']);
+    });
+
+    it('should have optional elements in a tuple', () => {
+      expect(cpp.run(`
+function show(t: [string, number?]): string { const n = t[1]; return t[0] + ':' + (n === undefined ? -1 : n); }
+const a: [string, number?] = ['x'];
+const b: [string, number?] = ['y', 7];
+console.log(show(a)); console.log(show(b));
+`, mode)).toEqual(['x:-1', 'y:7']);
+    });
+
     it('should read and write a static accessor', () => {
       expect(cpp.run(`
 class Counter {

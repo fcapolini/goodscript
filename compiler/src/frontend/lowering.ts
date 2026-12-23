@@ -387,6 +387,8 @@ export class IRLowering {
       }
     });
 
+    declarations.push(...this.hoistedClasses.splice(0));
+
     return {
       path: sourceFile.fileName,
       declarations,
@@ -394,6 +396,36 @@ export class IRLowering {
       initStatements: initStatements.length > 0 ? initStatements : undefined,
       globals: globals.length > 0 ? globals : undefined,
     };
+  }
+
+  /** Classes declared inside functions, which the module declares */
+  private hoistedClasses: IRDeclaration[] = [];
+
+  /** A class in a function can move to the module when it uses nothing of the function's and its name is free */
+  private checkLocalClass(node: ts.ClassDeclaration, sourceFile: ts.SourceFile): void {
+    const name = node.name!.text;
+    const taken = this.hoistedClasses.some(d => 'name' in d && d.name === name) ||
+      sourceFile.statements.some(st => (ts.isClassDeclaration(st) || ts.isFunctionDeclaration(st) ||
+        ts.isInterfaceDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name);
+    if (taken) {
+      this.unsupported(node, sourceFile, `a class in a function takes its name from the module: ${name} is already declared there or in another function`);
+    }
+    if (node.members.some(m => ts.canHaveModifiers(m) && ts.getModifiers(m)?.some(mod => mod.kind === ts.SyntaxKind.StaticKeyword))) {
+      this.unsupported(node, sourceFile, 'a class in a function cannot have static members');
+    }
+    const visit = (child: ts.Node): void => {
+      if (ts.isIdentifier(child)) {
+        const declaration = this.typeChecker.getSymbolAtLocation(child)?.valueDeclaration;
+        if (declaration && !(declaration.pos >= node.pos && declaration.end <= node.end) &&
+            (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration) || ts.isFunctionDeclaration(declaration)) &&
+            !declaration.getSourceFile().isDeclarationFile &&
+            ts.findAncestor(declaration.parent, ts.isFunctionLike)) {
+          this.unsupported(child, sourceFile, 'a class in a function cannot use the variables or functions of that function: declare it outside');
+        }
+      }
+      ts.forEachChild(child, visit);
+    };
+    visit(node);
   }
 
   /** Refuse the shared variables that cannot be given a cell yet */
@@ -1075,6 +1107,14 @@ export class IRLowering {
         exprs.binary(BinaryOp.Assign, exprs.identifier(first, types.boolean()), no, types.boolean()),
         this.lowerStatements([node.statement])
       );
+    }
+
+    // A class declared inside a function is a class of the module, once it is known to need nothing from the function
+    if (ts.isClassDeclaration(node) && node.name) {
+      this.checkLocalClass(node, sourceFile);
+      const declaration = this.lowerClass(node, sourceFile);
+      if (declaration) this.hoistedClasses.push(declaration);
+      return null;
     }
 
     // Nested function declaration
@@ -1826,7 +1866,11 @@ export class IRLowering {
       }
       
       if (isOptionalType(fullType)) fullType = presentType(fullType);
-      if (fullType.kind === 'tuple') return expr.array(elements, fullType);
+      if (fullType.kind === 'tuple') {
+        // the elements left out are empty
+        const left = fullType.elements.slice(elements.length).map(t => expr.literal(null, t));
+        return expr.array([...elements, ...left], fullType);
+      }
       const elementType = fullType.kind === 'array' ? fullType.element : types.void();
       const arrayType = types.array(elementType);
       return expr.array(elements, arrayType);
@@ -1930,13 +1974,21 @@ export class IRLowering {
         if (at >= 0) properties[at] = { key, value };
         else properties.push({ key, value });
       };
+      // what a spread has to name first, when it is not a variable or a field
+      const named: IRStatement[] = [];
       for (const prop of node.properties) {
         if (ts.isSpreadAssignment(prop)) {
           // { ...o, x: 1 } copies o's fields, which have to be read from something named
-          if (!isRepeatable(prop.expression)) {
-            this.unsupported(prop, sourceFile, 'spread a variable or a field: name the value first');
+          let from: IRExpr;
+          if (isRepeatable(prop.expression)) {
+            from = this.lowerExpr(prop.expression, sourceFile);
+          } else {
+            const value = this.lowerExpr(prop.expression, sourceFile);
+            const temporary = this.freshName();
+            this.declaredVariables.set(temporary, value.type);
+            named.push(stmts.variableDeclaration(temporary, value.type, this.convertExprToExpression(value), false));
+            from = expr.variable(temporary, 0, value.type);
           }
-          const from = this.lowerExpr(prop.expression, sourceFile);
           const spreadType = this.typeChecker.getTypeAtLocation(prop.expression);
           for (const field of this.typeChecker.getPropertiesOfType(spreadType)) {
             const fieldType = this.typeChecker.getTypeOfSymbolAtLocation(field, prop.expression);
@@ -1960,7 +2012,10 @@ export class IRLowering {
         put(key, value);
       }
       const type = this.inferType(node);
-      return expr.object(properties, type);
+      const object = expr.object(properties, type);
+      return named.length > 0
+        ? this.immediately([...named, stmts.return(this.convertExprToExpression(object))], type)
+        : object;
     }
 
     // Anything left would otherwise turn into some other value
@@ -1980,18 +2035,20 @@ export class IRLowering {
   }
 
   /**
-   * `a[i]++` and `a[f()] += x` as statements: the index is evaluated once, into a name of its own,
-   * and the element is then read and written through it
+   * `a[i]++` and `a[f()] += x`: the index is evaluated once, into a name of its own, and the
+   * element is then read and written through it
    */
-  private lowerElementUpdate(node: ts.Expression, sourceFile: ts.SourceFile): IRStatement[] | undefined {
+  private elementUpdate(node: ts.Expression, sourceFile: ts.SourceFile, forValue: boolean) {
     let target: ts.Expression;
     let op: BinaryOp | null = null;
     let value: IRExpr | undefined;
+    let postfix = false;
     if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
         (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
       target = node.operand;
       op = node.operator === ts.SyntaxKind.PlusPlusToken ? BinaryOp.Add : BinaryOp.Sub;
       value = expr.literal(1, types.number());
+      postfix = ts.isPostfixUnaryExpression(node);
     } else if (ts.isBinaryExpression(node)) {
       op = this.getCompoundAssignmentOp(node.operatorToken.kind);
       if (!op) return undefined;
@@ -2001,9 +2058,8 @@ export class IRLowering {
     }
     while (ts.isParenthesizedExpression(target)) target = target.expression;
     if (!ts.isElementAccessExpression(target) || !isRepeatable(target.expression)) return undefined;
-    if (isRepeatable(target) && !(ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))) {
-      return undefined; // the usual way handles it
-    }
+    // (a compound assignment of an element that can be read twice is the usual way, unless its value is wanted)
+    if (isRepeatable(target) && !value && !forValue) return undefined;
     const object = this.lowerExpr(target.expression, sourceFile);
     const indexValue = this.lowerExpr(target.argumentExpression, sourceFile);
     const name = this.freshName();
@@ -2013,10 +2069,42 @@ export class IRLowering {
     const element = expr.index(object, index, elementType);
     const right = value ?? this.lowerExpr((node as ts.BinaryExpression).right, sourceFile);
     const updated = expr.binary(op!, element, right, elementType);
-    return [
-      stmts.variableDeclaration(name, indexValue.type, this.convertExprToExpression(indexValue), false),
-      stmts.expressionStatement(this.convertExprToExpression(expr.binary(BinaryOp.Assign, element, updated, elementType))),
-    ];
+    return {
+      pre: stmts.variableDeclaration(name, indexValue.type, this.convertExprToExpression(indexValue), false),
+      element,
+      elementType,
+      postfix,
+      assign: stmts.expressionStatement(this.convertExprToExpression(expr.binary(BinaryOp.Assign, element, updated, elementType))),
+    };
+  }
+
+  /** As statements */
+  private lowerElementUpdate(node: ts.Expression, sourceFile: ts.SourceFile): IRStatement[] | undefined {
+    const update = this.elementUpdate(node, sourceFile, false);
+    return update && [update.pre, update.assign];
+  }
+
+  /** As a value: the statements run in a function called on the spot */
+  private lowerElementUpdateValue(node: ts.Expression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    const update = this.elementUpdate(node, sourceFile, true);
+    if (!update) return undefined;
+    const body: IRStatement[] = [update.pre];
+    if (update.postfix) {
+      const old = this.freshName();
+      body.push(stmts.variableDeclaration(old, update.elementType, this.convertExprToExpression(update.element), false));
+      body.push(update.assign);
+      body.push(stmts.return(exprs.identifier(old, update.elementType)));
+    } else {
+      body.push(update.assign);
+      body.push(stmts.return(this.convertExprToExpression(update.element)));
+    }
+    return this.immediately(body, update.elementType);
+  }
+
+  /** Statements that give a value, as an expression: a function called on the spot */
+  private immediately(body: IRStatement[], type: IRType): IRExpr {
+    const lambda = expr.lambda([], this.builder.functionBody(body), [], types.function([], type), type, false, true);
+    return expr.call(lambda, [], type);
   }
 
   private lowerIncrement(
@@ -2025,6 +2113,8 @@ export class IRLowering {
   ): IRExpr {
     const target = node.operand;
     if (!ts.isIdentifier(target) && !ts.isPropertyAccessExpression(target)) {
+      const asValue = this.lowerElementUpdateValue(node, sourceFile);
+      if (asValue) return asValue;
       this.unsupported(node, sourceFile, '++ and -- need a variable or a property');
     }
     const increment = node.operator === ts.SyntaxKind.PlusPlusToken;
@@ -2300,6 +2390,8 @@ export class IRLowering {
     if (compound) {
       // x += y is x = x + y, which needs a target that is safe to read twice
       if (!isRepeatable(node.left)) {
+        const asValue = this.lowerElementUpdateValue(node, sourceFile);
+        if (asValue) return asValue;
         this.unsupported(
           node, sourceFile,
           `${node.operatorToken.getText(sourceFile)} reads its target twice, ` +
@@ -2805,12 +2897,18 @@ export class IRLowering {
     }
 
     if (ts.isTupleTypeNode(typeNode)) {
-      if (typeNode.elements.some(e => ts.isRestTypeNode(e) || ts.isOptionalTypeNode(e) || ts.isNamedTupleMember(e) && (e.dotDotDotToken || e.questionToken))) {
-        this.unsupported(typeNode, sourceFile, 'a tuple with optional or rest elements is not supported yet');
+      if (typeNode.elements.some(e => ts.isRestTypeNode(e) || ts.isNamedTupleMember(e) && e.dotDotDotToken)) {
+        this.unsupported(typeNode, sourceFile, 'a tuple with a rest element is not supported yet');
       }
       return {
         kind: 'tuple',
-        elements: typeNode.elements.map(e => this.lowerTypeNode(ts.isNamedTupleMember(e) ? e.type : e, sourceFile)),
+        elements: typeNode.elements.map(e => {
+          // [number, string?]: the last elements may be left out, and are then empty
+          const optional = ts.isOptionalTypeNode(e) || (ts.isNamedTupleMember(e) && !!e.questionToken);
+          const inner = ts.isOptionalTypeNode(e) ? e.type : ts.isNamedTupleMember(e) ? e.type : e;
+          const lowered = this.lowerTypeNode(inner, sourceFile);
+          return optional ? optionalOf(lowered) : lowered;
+        }),
       };
     }
 
@@ -3078,9 +3176,13 @@ export class IRLowering {
     // A tuple: a fixed list of values of types of their own
     if (this.typeChecker.isTupleType(tsType)) {
       const parts = this.typeChecker.getTypeArguments(tsType as ts.TypeReference);
+      const flags = (tsType as ts.TupleTypeReference).target.elementFlags;
       return {
         kind: 'tuple',
-        elements: parts.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t), visited)),
+        elements: parts.map((t, i) => {
+          const element = this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t), visited);
+          return flags[i] & ts.ElementFlags.Optional ? optionalOf(presentType(element)) : element;
+        }),
       };
     }
 

@@ -74,8 +74,8 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
 * `yield*` inside an expression (as a statement, `yield* items;`, it works: a generator has no return value to give), and an array of promises (`cppcoro` tasks cannot be copied into an array)
 * two namespaces that declare the same name (a namespace is only a name for a group of declarations: its members are declared once, in the module)
-* a class declared inside a function, destructuring with a computed property, tuples with optional or rest elements, and `in` on a union of object types
-* spreading the result of a call into an object literal, and `a[i]++` or `a[f()] += x` used as a value (as statements they work)
+* destructuring with a computed property, tuples with a rest element, and `in` on a union of object types
+* a class declared inside a function that uses the function's variables, has static members, or has a name already taken in the module
 * the `index`, `groups` and `input` of a regular expression match, and a method of an object literal that uses `this`
 
 **Strings are UTF-16**, as in JavaScript: `'é'.length` is 1, `'😀'.length` is 2, and every index and position (`indexOf`, `slice`, `charCodeAt`, regular expression matches) counts 16-bit code units. Text is converted to UTF-8 only at the edges: the console, files, HTTP and JSON text. Case conversion covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic, one letter for one letter (`'ß'.toUpperCase()` stays `ß`, where JavaScript gives `SS`). Numbers are written as JavaScript writes them (`0.1 + 0.2` prints `0.30000000000000004`).
@@ -470,7 +470,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1418 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1424 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -487,7 +487,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1418 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1424 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -607,7 +607,7 @@ pnpm dev
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`
 - [x] `switch` on numbers, strings and enums, with fallthrough, and borrow locks that follow an early exit inside a case
-- [x] Static accessors, lists of declarations (`const a = 1, b = 2`), function expressions, methods in object literals, labeled blocks, statements in a namespace, `for await` over an array, `f?.()`, declaration lists in a `for` head, `a[i]++` and `a[f()] += x` as statements, spreading a `Set`, a `Map`, a string or a generator, and `&`, `|`, `^` and `~` on a `bigint`
+- [x] Static accessors, lists of declarations (`const a = 1, b = 2`), function expressions, methods in object literals, labeled blocks, statements in a namespace, `for await` over an array, `f?.()`, classes declared inside functions, tuples with optional elements, `a[i]++` and `a[f()] += x` as values, spreading the result of a call into an object literal, declaration lists in a `for` head, `a[i]++` and `a[f()] += x` as statements, spreading a `Set`, a `Map`, a string or a generator, and `&`, `|`, `^` and `~` on a `bigint`
 - [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, and interface-typed object literals
 - [x] Generics: functions, classes, interfaces and methods, classes with a base (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md))

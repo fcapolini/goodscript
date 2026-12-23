@@ -13,12 +13,10 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 
 | Construct | Notes |
 |---|---|
-| A class declared inside a function | Hoist it to the module under a mangled name; the hard part is the variables it captures |
+| A tuple with a rest element (`[number, ...string[]]`) | `std::tuple` has no rest; a trailing `Array` could stand for it. Optional elements (`[number, string?]`) work |
+| A class in a function that uses the function's variables, has static members, or whose name is taken | Such a class is moved to the module as it is, so what it captures has to be passed in; a name clash needs the class to be renamed along with every use |
 | Destructuring with a computed property `{ [k]: v }` | Needs a lookup on the object, so only a `Map` or an index signature can support it |
-| Tuples with optional or rest elements | `std::tuple` has neither; a rest element could become a trailing `Array` |
 | `"x" in o` where `o` is a union of object types | Needs the union representation from the union-types plan |
-| `{ ...f() }` | Name the call's result in a temporary, then spread it as a variable |
-| `a[i]++` and `a[f()] += x` used as a value | As statements they work (the index goes into a temporary); as a value the temporary needs an expression-level `let`, e.g. an immediately called lambda |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 | Two namespaces declaring the same name | Namespaces are flattened into the module, so the names collide; mangle with the namespace path on a clash |
 | `index`, `groups` and `input` of a regular expression match | The match is an `Array<String>`; a match type with those fields is needed, and `exec` would give it |
@@ -33,4 +31,4 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 
 ## Done in the last round (for the record)
 
-`namespace` (flattened, nested, reopened, with statements), `bigint` (arbitrary size, bitwise operators, shifts, `**`), `yield*` as a statement, async generators, `for await` over async generators and arrays of values, generic interfaces, generic methods, generic classes with a base class, type-parameter defaults, `switch` on numbers and strings, static accessors, declaration lists, function expressions, methods in object literals, labeled blocks, `f?.()`, and spreading a `Set`, a `Map`, a string or a generator, declaration lists in a `for` head, and `a[i]++` / `a[f()] += x` as statements.
+`namespace` (flattened, nested, reopened, with statements), `bigint` (arbitrary size, bitwise operators, shifts, `**`), `yield*` as a statement, async generators, `for await` over async generators and arrays of values, generic interfaces, generic methods, generic classes with a base class, type-parameter defaults, `switch` on numbers and strings, static accessors, declaration lists, function expressions, methods in object literals, labeled blocks, `f?.()`, and spreading a `Set`, a `Map`, a string or a generator, declaration lists in a `for` head, `a[i]++` / `a[f()] += x` as statements and values, `{ ...f() }`, classes in functions that need nothing of them, and tuples with optional elements.

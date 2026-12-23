@@ -2290,9 +2290,16 @@ export class CppCodegen {
       }
       
       case 'arrayLiteral': {
-        const elements = expr.elements.map((el: IRExpression) => this.generateExpression(el)).join(', ');
-        // Infer element type from the array type
         const arrayType = expr.type;
+        // (an element of a tuple that is left out is an empty optional)
+        const elements = expr.elements.map((el: IRExpression, i: number) =>
+          arrayType.kind === 'tuple' && el.kind === 'literal' && el.value === null &&
+            arrayType.elements[i]?.kind === 'union'
+            ? 'std::nullopt'
+            : arrayType.kind === 'tuple' && arrayType.elements[i]?.kind === 'union'
+              ? `${this.generateCppType(arrayType.elements[i])}(${this.generateExpression(el)})`
+              : this.generateExpression(el)).join(', ');
+        // Infer element type from the array type
         if (arrayType.kind === 'tuple') {
           return `${this.generateCppType(arrayType)}{ ${elements} }`;
         }
@@ -2657,7 +2664,14 @@ export class CppCodegen {
         return this.generateNew(expr.className, expr.args, expr.type);
       case 'array': {
         if (expr.type.kind === 'tuple') {
-          return `${this.generateCppType(expr.type)}{ ${expr.elements.map(e => this.generateExpr(e)).join(', ')} }`;
+          const tuple = expr.type;
+          // (an element of a tuple that may be left out is an empty optional, or an optional holding the value)
+          const parts = expr.elements.map((e, i) => {
+            const optional = tuple.elements[i]?.kind === 'union';
+            if (optional && e.kind === 'literal' && e.value === null) return 'std::nullopt';
+            return optional ? `${this.generateCppType(tuple.elements[i])}(${this.generateExpr(e)})` : this.generateExpr(e);
+          });
+          return `${this.generateCppType(expr.type)}{ ${parts.join(', ')} }`;
         }
         // Extract element type from array type
         const elementType = expr.type.kind === 'array' ? expr.type.element : types.void();

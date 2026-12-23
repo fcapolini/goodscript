@@ -247,7 +247,6 @@ describe('Spread the compiler cannot translate yet', () => {
   it.each([
     ['a number', 'const n: any = 5;\nconst a = [...n];', 'only an array'],
     ['an array into fixed parameters', 'function f(a: number, b: number): number { return a + b; }\nconst xs: number[] = [1, 2];\nf(...xs);', 'rest parameter'],
-    ['the result of a call into an object', 'function f() { return { x: 1 }; }\nconst q = { ...f() };', 'name the value first'],
   ])('should reject spreading %s', (_, source, text) => {
     expect(generate(source)).toThrow(/cannot compile/);
     expect(generate(source)).toThrow(text);
