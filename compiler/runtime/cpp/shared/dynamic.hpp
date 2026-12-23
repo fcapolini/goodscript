@@ -36,6 +36,7 @@ class AnyObject {
     virtual std::string inspect(Inspector& in, int depth) const = 0;
     virtual bool same(const Held& other) const = 0;
     virtual std::size_t hash() const = 0;
+    virtual Members members() const = 0;
     /** The pointer to an instance of a class, thrown: a catch takes it as any of its bases */
     virtual void throwPointer() const {}
     virtual std::shared_ptr<void> owner() const { return nullptr; }
@@ -44,8 +45,41 @@ class AnyObject {
   template<typename T>
   struct Box : Held {
     T value;
-    explicit Box(const T& v) : value(v) {}
+    /** A Map that is a record, `{ [key: string]: V }`: an object whose keys are its properties */
+    bool record;
+    explicit Box(const T& v, bool isRecord = false) : value(v), record(isRecord) {}
+    Members members() const override {
+      Members out;
+      if constexpr (requires { value->gs_members(out); }) value->gs_members(out);
+      else if constexpr (requires { value.gs_members(out); }) value.gs_members(out);
+      else if constexpr (requires { value.length(); value.get_or_default(0); }) {
+        for (int i = 0; i < static_cast<int>(value.length()); ++i) out.fields.push_back(String::from(i));
+        for (const char* name : {"length", "push", "pop", "shift", "unshift", "slice", "splice", "map", "filter",
+                                 "reduce", "forEach", "find", "indexOf", "includes", "join", "sort", "concat"}) {
+          out.methods.push_back(String(name));
+        }
+      } else if constexpr (requires { std::tuple_size<T>::value; }) {
+        for (std::size_t i = 0; i < std::tuple_size_v<T>; ++i) out.fields.push_back(String::from(static_cast<int>(i)));
+        out.methods.push_back(String("length"));
+      } else if constexpr (requires { value.slots(); value.live(0); value.slot(0).first; }) {
+        if (record) {
+          for (std::size_t i = 0; i < value.slots(); ++i) {
+            if (value.live(i)) out.fields.push_back(String::from(value.slot(i).first));
+          }
+        } else {
+          for (const char* name : {"size", "get", "set", "has", "delete", "clear", "forEach", "keys", "values", "entries"}) {
+            out.methods.push_back(String(name));
+          }
+        }
+      } else if constexpr (requires { value.slots(); value.live(0); }) {
+        for (const char* name : {"size", "add", "has", "delete", "clear", "forEach", "keys", "values", "entries"}) {
+          out.methods.push_back(String(name));
+        }
+      }
+      return out;
+    }
     String text() const override {
+      if (record) return String("[object Object]");
       if constexpr (requires { String::from(value); }) return String::from(value);
       else return String("[object Object]");
     }
@@ -95,6 +129,40 @@ public:
   }
 
   explicit operator bool() const { return held_ != nullptr; }
+  String toString() const { return gs_text(); }
+
+  /** A record, which is a Map underneath and is not one to the program */
+  template<typename M>
+  static AnyObject record(const M& map) {
+    AnyObject object;
+    object.held_ = std::make_shared<Box<M>>(map, true);
+    return object;
+  }
+  template<typename M>
+  static AnyObject record(const std::optional<M>& map) { return map ? record(*map) : AnyObject(); }
+
+  /** `Object.keys(o)` */
+  Array<String> keys() const {
+    Array<String> out;
+    if (held_) {
+      for (const String& name : held_->members().fields) out.push(name);
+    }
+    return out;
+  }
+
+  /** `name in o` */
+  bool has(const String& name) const {
+    if (!held_) return false;
+    const Members members = held_->members();
+    for (const auto* names : {&members.fields, &members.methods}) {
+      for (const String& each : *names) {
+        if (each == name) return true;
+      }
+    }
+    // what every object has
+    return name == String("toString") || name == String("valueOf") ||
+      name == String("hasOwnProperty") || name == String("constructor");
+  }
 
   String gs_text() const { return held_ ? held_->text() : String("null"); }
   String gs_json() const { return held_ ? held_->json() : String("null"); }

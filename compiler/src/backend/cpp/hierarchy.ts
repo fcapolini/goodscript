@@ -81,6 +81,12 @@ export class Hierarchy {
     return [...seen.values()];
   }
 
+  /** The names of the methods of a class, its own and those it inherits */
+  allMethods(decl: TypeDecl): string[] {
+    const inherited = this.bases(decl).flatMap(name => this.allMethods(this.types.get(name)!));
+    return [...new Set([...inherited, ...decl.methods.map(m => m.name)])];
+  }
+
   /** The topmost class that a class extends, or itself */
   rootClass(cls: IRClassDecl): IRClassDecl {
     const base = this.baseClass(cls);

@@ -16,6 +16,20 @@
 
 namespace gs {
 
+/** The names of an object's properties: what `Object.keys` lists, and what more `in` finds */
+struct Members {
+  std::vector<String> fields;
+  std::vector<String> methods;
+  /** A field of a plain object, which is not there when it holds nothing */
+  template<typename T>
+  void field(const char* name, const T& value) {
+    if constexpr (requires { value.has_value(); }) {
+      if (!value.has_value()) return;
+    }
+    fields.push_back(String(name));
+  }
+};
+
 class Inspector {
 public:
   using Entries = std::vector<std::string>;

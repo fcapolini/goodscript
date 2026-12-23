@@ -1814,7 +1814,7 @@ export class IRLowering {
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
     const value = this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
-    return this.asShown(node, value, sourceFile);
+    return this.asRecord(node, this.asShown(node, value, sourceFile));
   }
 
   /** What is turned into text says when there was nothing, such as an element past the end */
@@ -1912,6 +1912,32 @@ export class IRLowering {
     const here = this.typeChecker.getTypeAtLocation(node);
     if (isAssignedOrTested(node) || isUnknown(here) || this.mayBeAbsent(here)) return value;
     return this.unwrap(value);
+  }
+
+  /** Is it an `object` of which nothing more is known here, so that only itself can say what it has? */
+  private isUnknownObject(node: ts.Expression): boolean {
+    const here = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node));
+    return !!(here.flags & ts.TypeFlags.NonPrimitive) ||
+      this.isHeldAsObject(node) && this.convertTsTypeToIRType(here).kind !== 'class';
+  }
+
+  private askObject(node: ts.Expression, method: 'has' | 'keys', args: IRExpr[], result: IRType,
+                    sourceFile: ts.SourceFile): IRExpr {
+    const object = { ...this.lowerValue(node, sourceFile), type: { kind: 'object' } } as IRExpr;
+    const callee = expr.fieldAccess(object, method, types.function(args.map(a => a.type), result), false);
+    return expr.call(callee, args, result);
+  }
+
+  /** A record given as an `object` says that it is one, as a Map would be taken for a Map */
+  private asRecord(node: ts.Expression, value: IRExpr): IRExpr {
+    if (presentType(value.type).kind !== 'map') return value;
+    const wanted = this.typeChecker.getContextualType(node);
+    if (!wanted || !(this.typeChecker.getNonNullableType(wanted).flags & ts.TypeFlags.NonPrimitive)) return value;
+    const type = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node));
+    if (!type.getStringIndexType()) return value;
+    const held: IRType = { kind: 'object' };
+    const callee = expr.variable('gs::AnyObject::record', 0, types.function([value.type], held));
+    return expr.call(callee, [value], held);
   }
 
   /** Is it a variable or property declared as `object`, which holds any of them? */
@@ -2268,6 +2294,11 @@ export class IRLowering {
 
     // Property access (including optional chaining)
     if (ts.isPropertyAccessExpression(node)) {
+      // (after `'a' in o` TypeScript lets o.a be read, but what an object holds under a name is not kept)
+      if (this.isHeldAsObject(node.expression) && this.isUnknownObject(node.expression) &&
+          !['toString', 'valueOf', 'constructor'].includes(node.name.text)) {
+        this.unsupported(node, sourceFile, 'an object cannot be read by property name yet: test it with instanceof, or assert its type with as');
+      }
       // m.groups.year, m.groups!.year and m.groups?.year: a group by the name the pattern gave it
       const named = this.matchGroup(node, node.name.text, sourceFile);
       if (named) return named;
@@ -3102,14 +3133,14 @@ export class IRLowering {
 
   /** `"x" in o`: whether the type of o has the property, which is only in doubt if it is optional */
   private lowerIn(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
+    if (this.isUnknownObject(node.right)) {
+      return this.askObject(node.right, 'has', [this.lowerExpr(node.left, sourceFile)], types.boolean(), sourceFile);
+    }
     if (!ts.isStringLiteralLike(node.left)) {
       this.unsupported(node, sourceFile, 'in needs the property name written as a string');
     }
     const owner = this.typeChecker.getTypeAtLocation(node.right);
     const key = node.left.text;
-    if (owner.flags & ts.TypeFlags.NonPrimitive) {
-      this.unsupported(node, sourceFile, 'in cannot ask an object for its properties yet: test it with instanceof');
-    }
     if (owner.isUnion()) {
       const value = this.asUnion(node.right, sourceFile);
       if (!value) this.unsupported(node, sourceFile, 'in on this union is not supported yet');
@@ -3761,6 +3792,9 @@ export class IRLowering {
         const literal = (v: string | number) => expr.literal(v, typeof v === 'string' ? types.string() : types.number());
         return expr.array(all.map(([key, value]) => which === 'keys' ? literal(key)
           : which === 'values' ? literal(value) : expr.array([literal(key), literal(value)], result.element)), result);
+      }
+      if (which === 'keys' && this.isUnknownObject(node.arguments[0])) {
+        return this.askObject(node.arguments[0], 'keys', [], result, sourceFile);
       }
       const subject = this.lowerExpr(node.arguments[0], sourceFile);
       if (subject.type.kind === 'map') {

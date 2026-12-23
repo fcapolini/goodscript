@@ -64,6 +64,37 @@ const xs = [1]; const held: object = xs; console.log(held === xs, held);
 function maybe(i: number): object { const all: object[] = [k]; return all[i]; }
 console.log(maybe(0));
 `, ['1', 'true 1 [ { k: 1 } ] [{"k":1}] [object Object]', '[ 1 ] true', 'none [object Object]', 'true [ 1 ]', '{ k: 1 }']],
+  ['list the keys of an object, and find what is in it', `
+class P { x = 1; y: number | null = null; hi(): void {} }
+class Q extends P { z = 'q'; #h = 1; more(): void {} }
+interface I { a: number; b?: string }
+function show(o: object): void { console.log(Object.keys(o), 'x' in o, 'a' in o, 'hi' in o, 'b' in o); }
+const i: I = { a: 1 }; const j: I = { a: 1, b: '' };
+show(new P()); show(new Q()); show(i); show(j); show({ x: 1, a: 2 }); show({});
+show([7, 8]); show(new Map<string, number>()); show(new Set<number>());
+const rec: { [k: string]: number } = { a: 1, x: 2 }; show(rec);
+const held: object = rec; console.log(String(held), Object.keys(held).length);
+const t: [number, string] = [1, 'a']; show(t);
+`, ['[ \'x\', \'y\' ] true false true false', '[ \'x\', \'y\', \'z\' ] true false true false', '[ \'a\' ] false true false false', '[ \'a\', \'b\' ] false true false true', '[ \'x\', \'a\' ] true true false false', '[] false false false false', '[ \'0\', \'1\' ] false false false false', '[] false false false false', '[] false false false false', '[ \'a\', \'x\' ] true true false false', '[object Object] 2', '[ \'0\', \'1\' ] false false false false']],
+  ['ask by a name that is only known when it runs', `
+class P { toString(): string { return 'P'; } }
+const o: object = { a: 1, f: 2 };
+for (const k of ['a', 'f', 'z', 'toString']) console.log(k, k in o);
+console.log('a' in o && 'f' in o, !('z' in o));
+interface Named { name(): string }
+class N implements Named { id = 3; name(): string { return 'n'; } }
+const n: Named = new N(); const held: object = n;
+console.log(Object.keys(held), 'name' in held, 'id' in held, held instanceof N);
+const list: object[] = [new N(), { q: 1 }];
+console.log(list.map(x => Object.keys(x).join('+')));
+function maybe(o?: object): number { return o ? Object.keys(o).length : -1; }
+console.log(maybe(), maybe({ a: 1, b: 2 }));
+`, ['a true', 'f true', 'z false', 'toString true', 'true true', '[ \'id\' ] true true true', '[ \'id\', \'q\' ]', '-1 2']],
+  ['call toString of an object', `
+class P { toString(): string { return 'P!'; } }
+const o: object = new P(); const q: object = { a: 1 };
+console.log(o.toString(), q.toString(), 'a' in q ? String((q as { a: number }).a) : '-');
+`, ['P! [object Object] 1']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('The type object (%s)', mode => {
@@ -75,7 +106,7 @@ describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('The type object
   }, 120000);
 
   it.each([
-    ['in', "console.log('a' in o);", /in cannot ask an object/],
+    ['reading a property', "if ('a' in o) console.log(o.a);", /cannot be read by property name/],
     ['Array.isArray', 'console.log(Array.isArray(o));', /Array.isArray cannot ask an object/],
   ])('should refuse %s of an object', (_, use, message) => {
     expect(() => cpp.generate(`const o: object = [1]; ${use}`, mode)).toThrow(message);

@@ -547,6 +547,8 @@ export class CppCodegen {
     this.emit('');
     for (const line of this.jsonMember(this.hierarchy.allFields(cls), '_', related)) this.emit(line);
     for (const line of this.inspectMember(cls.name, this.hierarchy.allFields(cls), '_', related)) this.emit(line);
+    const listed = this.hierarchy.allFields(cls).map(f => `  out.fields.push_back(gs::String(${JSON.stringify(f.name)}));`);
+    for (const line of this.membersMember(listed, this.hierarchy.allMethods(cls), related)) this.emit(line);
     this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.name)}); }`);
 
     this.indent--;
@@ -576,6 +578,7 @@ export class CppCodegen {
     }
     if (!iface.isNominal && !iface.typeParams?.length) {
       for (const line of this.jsonMember(iface.properties.filter(p => !inherited.has(p.name)), '', false)) this.emit(line);
+      for (const line of this.membersMember(this.heldMembers(iface.properties), [], false)) this.emit(line);
     }
 
     // Methods (pure virtual)
@@ -3610,6 +3613,18 @@ export class CppCodegen {
     return structInfo.name;
   }
 
+  private heldMembers(fields: Array<{ name: string }>): string[] {
+    return fields.map(f => `  out.field(${JSON.stringify(f.name)}, ${this.sanitizeIdentifier(f.name)});`);
+  }
+
+  /** What an `object` can say of itself: the names of its fields, and of its methods */
+  private membersMember(fields: string[], methods: string[], virtual: boolean): string[] {
+    // (a #name is nobody else's to see)
+    const seen = (line: string) => !line.includes('"private_');
+    return [`${virtual ? 'virtual ' : ''}void gs_members(gs::Members& out) const {`, ...fields.filter(seen),
+      ...methods.map(m => `  out.methods.push_back(gs::String(${JSON.stringify(m)}));`).filter(seen), '}'];
+  }
+
   /** `JSON.stringify` of an object: its fields by name, written by a member the object has */
   private jsonMember(fields: Array<{ name: string; type: IRType }>, suffix: string, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}gs::String gs_json() const {`, '  std::string out = "{";', '  bool first = true;'];
@@ -3644,6 +3659,7 @@ export class CppCodegen {
       }
       for (const line of this.jsonMember(structInfo.fields, '', false)) this.emit(line);
       for (const line of this.inspectMember('', structInfo.fields, '', false)) this.emit(line);
+      for (const line of this.membersMember(this.heldMembers(structInfo.fields), [], false)) this.emit(line);
       this.indent--;
       this.emit(`};`);
       this.emit('');
