@@ -436,9 +436,6 @@ export class IRLowering {
     if (taken) {
       this.unsupported(node, sourceFile, `a class in a function takes its name from the module: ${name} is already declared there or in another function`);
     }
-    if (node.members.some(m => ts.canHaveModifiers(m) && ts.getModifiers(m)?.some(mod => mod.kind === ts.SyntaxKind.StaticKeyword))) {
-      this.unsupported(node, sourceFile, 'a class in a function cannot have static members');
-    }
     const visit = (child: ts.Node): void => {
       if (ts.isIdentifier(child)) {
         const declaration = this.typeChecker.getSymbolAtLocation(child)?.valueDeclaration;
