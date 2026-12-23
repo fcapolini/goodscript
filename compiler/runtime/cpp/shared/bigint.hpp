@@ -40,6 +40,7 @@ public:
   BigInt(const String& text) { parse(text.toUtf8()); }
 
   bool isZero() const { return limbs_.empty(); }
+  explicit operator bool() const { return !isZero(); }
 
   String toString() const { return String(str()); }
 

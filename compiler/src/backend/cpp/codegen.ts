@@ -65,6 +65,8 @@ const CPP_RESERVED_KEYWORDS = new Set([...CPP_KEYWORDS, ...CPP_STDLIB_NAMES]);
  * written as a char16_t literal with each code unit that is not plain ASCII
  * escaped as a hex number, which also keeps a lone surrogate as the program wrote it.
  */
+const COMPARISONS = new Set<string>([BinaryOp.Eq, BinaryOp.Ne, BinaryOp.Lt, BinaryOp.Le, BinaryOp.Gt, BinaryOp.Ge, BinaryOp.InstanceOf]);
+
 /** Is there a return, other than inside a function of its own? */
 function returnsSomewhere(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(returnsSomewhere);
@@ -1294,7 +1296,7 @@ export class CppCodegen {
         break;
       
       case 'while':
-        this.emit(`while (${this.generateExpression(stmt.condition)}) {`);
+        this.emit(`while (${this.condition(stmt.condition)}) {`);
         this.indent++;
         this.generateStatements(stmt.body);
         this.indent--;
@@ -1339,7 +1341,7 @@ export class CppCodegen {
       case 'for': {
         // Traditional for loop: for (init; condition; increment) { body }
         const initCode = stmt.init ? this.generateStatementInline(stmt.init) : '';
-        const condCode = stmt.condition ? this.generateExpression(stmt.condition) : '';
+        const condCode = stmt.condition ? this.condition(stmt.condition) : '';
         const incrCode = stmt.increment ? this.generateExpression(stmt.increment) : '';
         
         // Check for StringBuilder optimization opportunity
@@ -1780,6 +1782,59 @@ export class CppCodegen {
       : `[&]() -> ${this.generateCppType(type)} { ${open} if (!gs_o${id}) return {}; ${take} return ${access}; }()`;
   }
 
+  private isBoolean(type: IRType): boolean {
+    return type.kind === 'primitive' && type.type === PrimitiveType.Boolean;
+  }
+
+  /** An expression as a test: whether its value is true, as JavaScript has it */
+  private condition(expr: IRExpression): string {
+    if (expr.kind === 'binary' && (expr.operator === BinaryOp.And || expr.operator === BinaryOp.Or)) {
+      return this.logical(expr);
+    }
+    const code = this.generateExpression(expr);
+    const boolean = expr.kind === 'binary' && COMPARISONS.has(expr.operator) ||
+      expr.kind === 'unary' && expr.operator === UnaryOp.Not ||
+      expr.kind === 'literal' && typeof expr.value === 'boolean';
+    return boolean ? code : `gs::truthy(${code})`;
+  }
+
+  /**
+   * In an if's condition, the right side of && or || reads what the left side
+   * says is there through the locks the if has taken
+   */
+  private lockedRight<T>(expr: Extract<IRExpression, { kind: 'binary' }>, generate: () => T): T {
+    if (!this.conditionLocks) return generate();
+    const held = this.heldReferences(expr.left, expr.operator === BinaryOp.And)
+      .map(ref => this.conditionLocks?.get(ref.key))
+      .filter(lock => lock !== undefined && !this.isLocked(lock.key));
+    const before = this.locks.length;
+    this.locks.push(...held as Array<{ key: string; name: string; dead: boolean }>);
+    const result = generate();
+    this.locks.length = before;
+    return result;
+  }
+
+  /** && and || of booleans, and of anything in a test */
+  private logical(expr: Extract<IRExpression, { kind: 'binary' }>): string {
+    const left = this.condition(expr.left);
+    const right = this.lockedRight(expr, () => this.condition(expr.right));
+    return `(${left} ${expr.operator} ${right})`;
+  }
+
+  /** `a || b` as a value: a if it is true, else b, and the other way round for && */
+  private eitherOperand(expr: Extract<IRExpression, { kind: 'binary' }>): string {
+    const left = this.generateExpression(expr.left);
+    const right = this.lockedRight(expr, () => this.generateExpression(expr.right));
+    const given = this.generateCppType(expr.type);
+    const type = given === 'void' ? `std::decay_t<decltype(${right})>` : given;
+    const [name, not] = [`gs_l${this.lockCount++}`, expr.operator === BinaryOp.Or ? '' : '!'];
+    // (a lambda cannot await for the function around it: what is read twice has to be a name)
+    if (awaits(expr.right) && this.referenceKey(expr.left) !== null) {
+      return `(${not}gs::truthy(${left}) ? gs::operand<${type}>(${left}) : gs::operand<${type}>(${right}))`;
+    }
+    return `[&]() -> ${type} { auto ${name} = ${left}; if (${not}gs::truthy(${name})) return gs::operand<${type}>(${name}); return gs::operand<${type}>(${right}); }()`;
+  }
+
   /** A call that gives nothing back, or nothing but a possible absence */
   private isVoidResult(type: IRType): boolean {
     if (type.kind === 'union') return type.types.every(t => this.isVoidResult(t) || this.isNullType(t));
@@ -1845,7 +1900,7 @@ export class CppCodegen {
     const locksBefore = this.locks.length;
     const outerConditionLocks = this.conditionLocks;
     this.conditionLocks = locks;
-    const condition = this.generateExpression(stmt.condition);
+    const condition = this.condition(stmt.condition);
     this.conditionLocks = outerConditionLocks;
     this.emit(`if (${condition}) {`);
     this.indent++;
@@ -1904,6 +1959,8 @@ export class CppCodegen {
           const typeArgs = expr.typeArgs?.map(t => this.generateCppType(t)).join(', ');
           if (expr.name === 'NaN' && !this.variableTypes.has(expr.name)) return 'std::numeric_limits<double>::quiet_NaN()';
           if (expr.name === 'Infinity' && !this.variableTypes.has(expr.name)) return 'std::numeric_limits<double>::infinity()';
+          // Boolean handed to filter and the like, rather than called
+          if (expr.name === 'Boolean' && !this.variableTypes.has(expr.name)) return '[](const auto& gs_v) { return gs::truthy(gs_v); }';
           // (the timers are the runtime's, which a call with a lambda cannot find by its arguments)
           if (['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'].includes(expr.name) && !this.variableTypes.has(expr.name)) {
             return `gs::${expr.name}`;
@@ -1931,18 +1988,9 @@ export class CppCodegen {
           return `${array}.set(static_cast<int>(${index}), ${this.generateExpression(expr.right)})`;
         }
 
-        // In an if's condition, the right side of && or || reads what the left side
-        // says is there through the locks the if has taken
-        if ((expr.operator === BinaryOp.And || expr.operator === BinaryOp.Or) && this.conditionLocks) {
-          const left = this.generateExpression(expr.left);
-          const held = this.heldReferences(expr.left, expr.operator === BinaryOp.And)
-            .map(ref => this.conditionLocks?.get(ref.key))
-            .filter(lock => lock !== undefined && !this.isLocked(lock.key));
-          const before = this.locks.length;
-          this.locks.push(...held as Array<{ key: string; name: string; dead: boolean }>);
-          const right = this.generateExpression(expr.right);
-          this.locks.length = before;
-          return `(${left} ${expr.operator} ${right})`;
+        // && and || give one of their operands, which is a boolean only if they are
+        if (expr.operator === BinaryOp.And || expr.operator === BinaryOp.Or) {
+          return this.isBoolean(expr.type) ? this.logical(expr) : this.eitherOperand(expr);
         }
 
         // a ?? b: the value of a, or b when a is empty
@@ -2104,6 +2152,7 @@ export class CppCodegen {
           return `gs::typeOf(${operand})`;
         }
         if (expr.operator === 'yield') return `(co_yield ${operand})`;
+        if (expr.operator === UnaryOp.Not) return `!${this.condition(expr.operand)}`;
         return `(${this.applyUnary(expr.operator, operand)})`;
       }
       
@@ -2566,7 +2615,7 @@ export class CppCodegen {
         return this.generateAssertion(this.generateExpression(expr.value), expr.value.type, expr.type);
       
       case 'conditional': {
-        const cond = this.generateExpression(expr.condition);
+        const cond = this.condition(expr.condition);
         const thenExpr = this.generateExpression(expr.thenExpr);
         const elseExpr = this.generateExpression(expr.elseExpr);
         return this.conditional(cond, thenExpr, elseExpr, expr.type);

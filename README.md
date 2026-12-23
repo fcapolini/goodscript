@@ -471,7 +471,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1767 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1781 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -488,7 +488,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1767 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1781 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -626,6 +626,7 @@ pnpm dev
 - [x] Generics: functions, classes, interfaces and methods, classes with a base (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
 - [x] Everyday built-ins: `String()`, `Number()`, `Boolean()` and unary `+text`, `Array.from/of/isArray`, `new Map([[k, v]])`, `.keys()/.values()/.entries()` as arrays, `f(...tuple)`, `codePointAt`, interfaces that extend others, optional struct fields with `?.`, and `setTimeout`/`setInterval` with a single-threaded event loop (also a self-clearing interval)
 - [x] `Array(n).fill(v)`, `Array.from({ length: n }, f)`, the index in array callbacks, `*[Symbol.iterator]` on classes, `keyof` with reading and writing a field by a name, `Object.keys/values/entries` of an instance and of an enum, enum reverse mapping (`E[1]`), members of a value of a constrained type (`T extends { length: number }`), and unions holding a `Set`, `Map`, array or `RegExp`
+- [x] Truthiness as in JavaScript (`0`, `NaN`, `0n`, `""` and nothing are false) in every test, `||` and `&&` giving one of their operands, and `filter(Boolean)`
 - [x] What may be missing reads as `undefined` for every type: `map.get`, `pop`, `shift` and `at`, optional parameters of maps, sets, tuples and promises, and `?.` with what follows it (`a?.b.c()`, `a?.[i]`)
 - [x] `console.log` of arrays, objects, maps, sets and instances laid out as Node does (`console.warn` and `error` write to stderr), more array, string and `Math` methods (`findLast`, `reduceRight`, `toSorted`, `flat(n)`, `trimStart`, `localeCompare`, ...), `parseInt`/`parseFloat` with `NaN`, `JSON.stringify` with an indent, `Object.fromEntries`, generic arrows named by a module `const`, patterns in the parameters of expression arrows, `never` in an exhaustive `switch`, `toString()` and `constructor.name`
 - [x] Promises as in JavaScript: `new Promise`, `then`, `catch`, `finally`, `Promise.resolve/reject/all/allSettled/race/any` and top-level `await`. An async function starts when it is called, continuations run as microtasks before the next timer, and a rejection nothing handles ends the program with an error

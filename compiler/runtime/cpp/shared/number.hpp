@@ -1,5 +1,7 @@
 #pragma once
 
+#include "truthy.hpp"
+
 // String comes from the runtime of the memory mode
 #include <cctype>
 #include <cmath>
@@ -122,15 +124,7 @@ inline double toNumber(bool value) { return value ? 1 : 0; }
 
 /** Boolean(x): false for 0, NaN, the empty text and nothing, true for any other value */
 template<typename T>
-inline bool toBoolean(const T& value) {
-  if constexpr (std::is_same_v<T, bool>) return value;
-  else if constexpr (std::is_arithmetic_v<T>) return value != 0 && value == value;
-  else if constexpr (std::is_same_v<T, gs::String>) return value.length() > 0;
-  else if constexpr (std::is_pointer_v<T>) return value != nullptr;
-  else if constexpr (requires { value.has_value(); }) return value.has_value();
-  else if constexpr (requires { static_cast<bool>(value); }) return static_cast<bool>(value);
-  else return true;
-}
+inline bool toBoolean(const T& value) { return truthy(value); }
 
 /** parseInt as JavaScript has it: leading space and a sign, then digits for as long as they last; NaN if none */
 inline double parseInt(const String& text, int radix = 0) {

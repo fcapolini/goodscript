@@ -4,6 +4,7 @@
 // (see vec.hpp) and has String complete before including this.
 #include "../gs_iterate.hpp"
 #include "vec.hpp"
+#include "truthy.hpp"
 #include <algorithm>
 #include <functional>
 #include <optional>
@@ -345,7 +346,7 @@ public:
     
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (detail::visitElement(callback, element, i)) {
+      if (truthy(detail::visitElement(callback, element, i))) {
         result.impl_->push_back(element);
       }
     }
@@ -385,7 +386,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (!detail::visitElement(callback, element, i)) return false;
+      if (!truthy(detail::visitElement(callback, element, i))) return false;
     }
     return true;
   }
@@ -399,7 +400,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (detail::visitElement(callback, element, i)) return true;
+      if (truthy(detail::visitElement(callback, element, i))) return true;
     }
     return false;
   }
@@ -413,7 +414,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (detail::visitElement(callback, element, i)) return element;
+      if (truthy(detail::visitElement(callback, element, i))) return element;
     }
     return std::nullopt;
   }
@@ -428,7 +429,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (detail::visitElement(callback, element, i)) return static_cast<int>(i);
+      if (truthy(detail::visitElement(callback, element, i))) return static_cast<int>(i);
     }
     return -1;
   }
@@ -591,7 +592,7 @@ public:
     for (std::size_t i = self.impl_->size(); i > 0; --i) {
       if (i > self.impl_->size()) continue;
       const T element = (*self.impl_)[i - 1];
-      if (detail::visitElement(callback, element, i - 1)) return static_cast<int>(i - 1);
+      if (truthy(detail::visitElement(callback, element, i - 1))) return static_cast<int>(i - 1);
     }
     return -1;
   }
