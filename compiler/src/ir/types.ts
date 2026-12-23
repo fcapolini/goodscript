@@ -106,6 +106,8 @@ export interface IRConstDecl {
   name: string;
   type: IRType;
   value: IRExpr;
+  // the same value as a function's statements hold one, which is what code is generated from
+  expression?: IRExpression;
   source?: SourceLocation;
 }
 

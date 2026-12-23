@@ -26,7 +26,6 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 
 ## Known approximations (they compile, but differ from JavaScript)
 
-- `const x = 0 / 0` as a module constant is divided as integers and holds garbage, not `NaN` (inside a call, `0 / 0` is right).
 - `s[i]` past the end of a string is `""`, not `undefined`.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript leaves `undefined`.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as, not those a subclass adds.

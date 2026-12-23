@@ -12,7 +12,7 @@ import type {
   IRModule,
   IRDeclaration,
   IRFunctionDecl,
-  IRClassDecl,
+  IRClassDecl, IRConstDecl,
   IRInterfaceDecl, IRTypeParam, IRMethod,
   IRBlock,
   IRInstruction,
@@ -128,6 +128,7 @@ export class CppCodegen {
   private structRegistry = new Map<string, { name: string; fields: Array<{ name: string; type: IRType }> }>();
   private structCounter = 0;
   private isGeneratorContext = false; // in a function*, where return is co_return too
+  private atModuleScope = false;
   private isAsyncContext = false;  // Track if we're in an async function (for co_return vs return)
   private variableTypes = new Map<string, IRType>();  // Track variable types for identifier resolution
   private currentFunctionReturnType: IRType | null = null;  // Track current function return type for nullopt returns
@@ -319,9 +320,8 @@ export class CppCodegen {
     // Anonymous struct definitions (from object literals)
     // Pre-scan declarations and init statements to populate the struct registry
     this.preScanDeclarations(module.declarations);
-    for (const { type } of module.globals ?? []) {
-      if (type.kind === 'struct') this.getOrCreateStructType(type.fields);
-    }
+    // (registers the structs a module variable's type is made of, such as the elements of an array)
+    for (const { type } of module.globals ?? []) this.generateCppType(type);
     if (module.initStatements) {
       for (const stmt of module.initStatements) {
         this.preScanStatement(stmt);
@@ -1024,6 +1024,20 @@ export class CppCodegen {
     this.currentBaseClass = savedBase;
   }
 
+  /** The value of a module constant, generated as any other expression is */
+  private constantValue(constDecl: IRConstDecl): string {
+    if (!constDecl.expression) return this.generateExpr(constDecl.value);
+    this.atModuleScope = true;
+    const code = this.generateExpression(constDecl.expression);
+    this.atModuleScope = false;
+    return code;
+  }
+
+  /** What a closure written in an expression captures: C++ forbids `[&]` outside any function */
+  private get capture(): string {
+    return this.atModuleScope ? '' : '&';
+  }
+
   private generateSourceConst(constDecl: any): void {
     // Check if this is an optional type (T | null)
     const isOptionalType = constDecl.type.kind === 'union' && this.isUnionWithNull(constDecl.type);
@@ -1035,7 +1049,7 @@ export class CppCodegen {
       const typeStr = constDecl.value.kind !== 'lambda'
         ? this.generateCppType(constDecl.type)
         : 'auto';
-      this.emit(`${typeStr} ${this.sanitizeIdentifier(constDecl.name)} = ${this.generateExpr(constDecl.value)};`);
+      this.emit(`${typeStr} ${this.sanitizeIdentifier(constDecl.name)} = ${this.constantValue(constDecl)};`);
       return;
     }
     
@@ -1051,7 +1065,7 @@ export class CppCodegen {
     // Handle optional types with null values
     const valueExpr = (isOptionalType && isNullValue) 
       ? 'std::nullopt'
-      : this.generateExpr(constDecl.value);
+      : this.constantValue(constDecl);
     
     this.emit(`${typeStr} ${this.sanitizeIdentifier(constDecl.name)} = ${valueExpr};`);
   }
@@ -1739,7 +1753,7 @@ export class CppCodegen {
     const access = this.generateExpression(rebuild(subject));
     const held = this.generateCppType(type);
     const wrap = (body: string) => pure ? body
-      : `[&]() { auto ${name} = ${this.generateExpression(object)}; ${body} }()`;
+      : `[${this.capture}]() { auto ${name} = ${this.generateExpression(object)}; ${body} }()`;
 
     if (this.isVoidResult(type)) {
       return pure
@@ -1778,8 +1792,8 @@ export class CppCodegen {
     const open = `auto gs_o${id} = ${this.generateExpression(object)};`;
     const take = `auto gs_p${id} = *gs_o${id};`;
     return this.isVoidResult(type)
-      ? `[&]() { ${open} if (gs_o${id}) { ${take} ${access}; } }()`
-      : `[&]() -> ${this.generateCppType(type)} { ${open} if (!gs_o${id}) return {}; ${take} return ${access}; }()`;
+      ? `[${this.capture}]() { ${open} if (gs_o${id}) { ${take} ${access}; } }()`
+      : `[${this.capture}]() -> ${this.generateCppType(type)} { ${open} if (!gs_o${id}) return {}; ${take} return ${access}; }()`;
   }
 
   private isBoolean(type: IRType): boolean {
@@ -1832,7 +1846,7 @@ export class CppCodegen {
     if (awaits(expr.right) && this.referenceKey(expr.left) !== null) {
       return `(${not}gs::truthy(${left}) ? gs::operand<${type}>(${left}) : gs::operand<${type}>(${right}))`;
     }
-    return `[&]() -> ${type} { auto ${name} = ${left}; if (${not}gs::truthy(${name})) return gs::operand<${type}>(${name}); return gs::operand<${type}>(${right}); }()`;
+    return `[${this.capture}]() -> ${type} { auto ${name} = ${left}; if (${not}gs::truthy(${name})) return gs::operand<${type}>(${name}); return gs::operand<${type}>(${right}); }()`;
   }
 
   /** A call that gives nothing back, or nothing but a possible absence */
@@ -2002,10 +2016,10 @@ export class CppCodegen {
             const simple = expr.right.kind === 'literal' || expr.right.kind === 'identifier';
             return simple
               ? `(${left}).value_or(${right})`
-              : `[&]() { auto gs_l = ${left}; return gs_l.has_value() ? *gs_l : ${right}; }()`;
+              : `[${this.capture}]() { auto gs_l = ${left}; return gs_l.has_value() ? *gs_l : ${right}; }()`;
           }
           // A pointer, counted or weak reference
-          return `[&]() -> std::decay_t<decltype(${left})> { auto gs_l = ${left}; if (gs_l) return gs_l; return ${right}; }()`;
+          return `[${this.capture}]() -> std::decay_t<decltype(${left})> { auto gs_l = ${left}; if (gs_l) return gs_l; return ${right}; }()`;
         }
 
         // Assigning null empties what is stored as a std::optional
@@ -2076,7 +2090,7 @@ export class CppCodegen {
               });
               
               // Generate: ([&]() { auto sb = gs::StringBuilder(); sb.append(part1); ... return sb.toString(); })()
-              return `([&]() { auto sb = gs::StringBuilder(); ${builderParts.map(p => `sb.append(${p});`).join(' ')} return sb.toString(); })()`;
+              return `([${this.capture}]() { auto sb = gs::StringBuilder(); ${builderParts.map(p => `sb.append(${p});`).join(' ')} return sb.toString(); })()`;
             }
             
             // For short chains, use simple concatenation
@@ -2179,7 +2193,7 @@ export class CppCodegen {
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_field' && expr.arguments.length === 2) {
           const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
           // (a field of a class has an underscore after its name, one of a struct has none)
-          return `gs::visit(${this.generateExpression(expr.arguments[0])}, [&](auto& gs_a) { ` +
+          return `gs::visit(${this.generateExpression(expr.arguments[0])}, [${this.capture}](auto& gs_a) { ` +
             `if constexpr (requires { gs::deref(gs_a).${name}_; }) return gs::deref(gs_a).${name}_; ` +
             `else return gs::deref(gs_a).${name}; })`;
         }
@@ -2197,7 +2211,7 @@ export class CppCodegen {
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_call' && expr.arguments.length >= 2) {
           const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
           const args = expr.arguments.slice(2).map(a => this.generateExpression(a)).join(', ');
-          return `gs::visit(${this.generateExpression(expr.arguments[0])}, [&](auto& gs_a) { return gs::deref(gs_a).${name}(${args}); })`;
+          return `gs::visit(${this.generateExpression(expr.arguments[0])}, [${this.capture}](auto& gs_a) { return gs::deref(gs_a).${name}(${args}); })`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_newArray' && expr.arguments.length === 1) {
           const element = this.elementCppType(expr.callee.typeArgs![0]);
@@ -2781,7 +2795,7 @@ export class CppCodegen {
               });
               
               // Generate: ([&]() { auto sb = gs::StringBuilder(); sb.append(part1); ... return sb.toString(); })()
-              return `([&]() { auto sb = gs::StringBuilder(); ${builderParts.map(p => `sb.append(${p});`).join(' ')} return sb.toString(); })()`;
+              return `([${this.capture}]() { auto sb = gs::StringBuilder(); ${builderParts.map(p => `sb.append(${p});`).join(' ')} return sb.toString(); })()`;
             }
             
             // For short chains (< 3 parts), use simple concatenation
@@ -3047,6 +3061,8 @@ export class CppCodegen {
     this.output = [];
     this.indent = 0;
     this.currentFunctionReturnType = lambda.returnType ?? null;
+    const moduleScope = this.atModuleScope;
+    this.atModuleScope = false;
     this.emitCellAliases(copied);
     this.emitCellParams(lambda.params);
     this.generateFunctionBody(lambda.body, lambda.async);
@@ -3054,6 +3070,7 @@ export class CppCodegen {
     this.output = saved.output;
     this.indent = saved.indent;
     this.currentFunctionReturnType = saved.returnType;
+    this.atModuleScope = moduleScope;
 
     // One that calls itself is handed itself, under its own name
     const self = lambda.selfName
@@ -3368,7 +3385,10 @@ export class CppCodegen {
         }
         break;
       case 'const':
-        this.preScanExpr(decl.value);
+        if (decl.expression) this.preScanExpression(decl.expression);
+        else this.preScanExpr(decl.value);
+        // (registers the structs its type is made of, such as the elements of an array)
+        this.generateCppType(decl.type);
         break;
     }
   }

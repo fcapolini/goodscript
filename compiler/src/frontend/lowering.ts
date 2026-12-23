@@ -647,6 +647,7 @@ export class IRLowering {
         name,
         type,
         value: init,
+        ...(init.kind !== 'lambda' && { expression: this.convertExprToExpression(init) }),
       };
     }
 
