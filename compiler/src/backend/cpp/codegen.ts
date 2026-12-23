@@ -34,7 +34,7 @@ type MemoryMode = 'ownership' | 'gc';
 // C++ reserved keywords that need to be sanitized
 // C++ language keywords (not safe as identifiers in any context)
 /** Classes of the runtime that are held by value, not through a pointer */
-const VALUE_CLASSES = new Set(['Error', 'TypeError', 'RangeError']);
+const VALUE_CLASSES = new Set(['Error', 'TypeError', 'RangeError', 'Date']);
 
 const CPP_KEYWORDS = new Set([
   'alignas', 'alignof', 'and', 'and_eq', 'asm', 'auto', 'bitand', 'bitor',
@@ -68,6 +68,8 @@ const CPP_RESERVED_KEYWORDS = new Set([...CPP_KEYWORDS, ...CPP_STDLIB_NAMES]);
 /** A number as a C++ literal: one too large for an int is written as a double */
 export function cppNumber(value: number): string {
   if (Number.isInteger(value) && Math.abs(value) > 2147483647) return value.toExponential();
+  // (a large one as a double too, so that 86400000 * 365 does not overflow an int)
+  if (Number.isInteger(value) && Math.abs(value) > 32767) return `${value}.0`;
   return String(value);
 }
 
@@ -2387,7 +2389,7 @@ export class CppCodegen {
         if (className === 'RegExp') return `gs::RegExp(${args})`;
 
         // For Error and other built-in classes that are value types, use direct construction
-        if (className === 'Error' || className === 'TypeError' || className === 'RangeError') {
+        if (VALUE_CLASSES.has(className)) {
           return `gs::${className}(${args})`;
         }
         
