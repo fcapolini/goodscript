@@ -6,6 +6,11 @@
  *   const x = xs[9];    const x = xs[9]; const gs_had_x_6 = xs[9] !== undefined;
  *   x === undefined     !gs_had_x_6
  *   x ?? y ?? d         (gs_had_x_6 ? x : (gs_had_y_9 ? y : d))
+ *   console.log(x)      console.log((gs_had_x_6 ? x : undefined))
+ *
+ * A variable declared as one that may be absent is given undefined to begin with:
+ *
+ *   let n: number | undefined = (xs[9] !== undefined ? xs[9] : undefined);
  *
  * A variable that is given another value later is left alone, and lowering refuses
  * the question.
@@ -44,6 +49,11 @@ function absenceTest(node: ts.BinaryExpression): ts.Identifier | undefined {
   return name && ts.isIdentifier(name) ? name : undefined;
 }
 
+export function isConsoleCall(node: ts.Node): node is ts.CallExpression {
+  return ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'console';
+}
+
 function isCoalesce(node: ts.Node): node is ts.BinaryExpression {
   return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken;
 }
@@ -65,6 +75,7 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
   const assigned = new Set<ts.Declaration>();
   const tests: Array<[ts.Identifier, ts.BinaryExpression]> = [];
   const chains: ts.BinaryExpression[] = [];
+  const printed: Array<[ts.Identifier, ts.Expression]> = [];
   const declarationOf = (name: ts.Identifier) => checker.getSymbolAtLocation(name)?.valueDeclaration;
   const ask = (name: ts.Identifier) => {
     const declaration = declarationOf(name);
@@ -72,6 +83,14 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
   };
 
   const visit = (node: ts.Node): void => {
+    if (isConsoleCall(node)) {
+      for (const argument of node.arguments) {
+        const name = skipped(argument);
+        if (!ts.isIdentifier(name)) continue;
+        ask(name);
+        printed.push([name, argument]);
+      }
+    }
     if (ts.isBinaryExpression(node)) {
       const tested = absenceTest(node);
       if (tested) {
@@ -127,14 +146,14 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
     const before: string[] = [];
 
     /** The text to read again; what cannot be is kept in a variable of its own, ahead */
-    const again = (part: ts.Expression, label: string): string | undefined => {
+    const again = (part: ts.Expression, label: string, inPlace = true): string | undefined => {
       const text = part.getText(file);
       if (isRepeatable(part)) return text;
       // (ahead of the statement is too early for what follows another declaration)
       if (list.length > 1) return undefined;
       const name = `gs_${label}_${part.getStart(file)}`;
       before.push(`const ${name} = ${text}; `);
-      edits.push([part.getStart(file), part.getEnd(), name]);
+      if (inPlace) edits.push([part.getStart(file), part.getEnd(), name]);
       return name;
     };
 
@@ -150,7 +169,15 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
     for (const declaration of list) {
       if (!declaration.initializer) continue;
       const initializer = skipped(declaration.initializer);
-      if (ts.isIdentifier(declaration.name)) {
+      if (ts.isIdentifier(declaration.name) && declaration.type && saysAbsent(declaration.name)) {
+        if (!ts.isElementAccessExpression(initializer) || initializer.questionDotToken ||
+            !holdsElements(initializer.expression) || saysAbsent(initializer)) continue;
+        const object = again(initializer.expression, 'from', false);
+        const index = object === undefined ? undefined : again(initializer.argumentExpression, 'at', false);
+        if (index === undefined) continue;
+        const read = `${object}[${index}]`;
+        edits.push([initializer.getStart(file), initializer.getEnd(), `(${read} !== undefined ? ${read} : undefined)`]);
+      } else if (ts.isIdentifier(declaration.name)) {
         if (!ts.isElementAccessExpression(initializer) || initializer.questionDotToken ||
             !holdsElements(initializer.expression)) continue;
         note(declaration, declaration.name, () => {
@@ -189,6 +216,11 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
     if (!had) continue;
     const unequal = test.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken;
     edits.push([test.getStart(file), test.getEnd(), unequal ? had : `!${had}`]);
+  }
+
+  for (const [name, argument] of printed) {
+    const had = hadOf(name);
+    if (had) edits.push([argument.getStart(file), argument.getEnd(), `(${had} ? ${name.text} : undefined)`]);
   }
 
   for (const chain of chains) {

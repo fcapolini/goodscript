@@ -24,7 +24,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 
 ## Known approximations (they compile, but differ from JavaScript)
 
-- `s[i]` past the end of a string is `""`, not `undefined`.
+- An element that is not there reads as the default of its type (`0`, `""`, `false`). `console.log`, `=== undefined` and `??` see that it was missing; a template, `String(x)`, an array or object built from it and the parameter of another function get the default.
 - `null` and `undefined` are one value: `null === undefined` of two variables is true, and passing `null` for a parameter with a default takes the default.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript leaves `undefined`.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as, not those a subclass adds.

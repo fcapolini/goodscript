@@ -128,6 +128,42 @@ function f(): boolean { return x === undefined; }
 class C { m(): number { return x ?? y ?? 3; } n(): number { return z ?? x ?? xs[7] ?? 4; } }
 console.log(f(), new C().m(), new C().n());
 `, ['true 1 4']],
+  ['print undefined for an element that is not there', `
+const xs = [0, 1]; const names = ['', 'b']; const s: string = 'ab';
+console.log(xs[9], xs[0], xs[-1], names[5], names[0], s[9], s[0]);
+const rec: { [k: string]: number } = { a: 0 };
+console.log(rec['z'], rec['a'], [true][3]);
+console.log('v:', xs[9]); console.error(xs[9]); console.log((xs[9]));
+const flags = [false]; console.log(flags[0], flags[1]);
+`, ['undefined 0 undefined undefined  undefined a', 'undefined 0 undefined', 'v: undefined', 'undefined', 'false undefined']],
+  ['print undefined for a variable that got no element', `
+const xs = [0, 1];
+const x = xs[9]; const y = xs[0];
+console.log(x, y);
+const [a, , c] = xs; console.log(a, c);
+const n: number | undefined = xs[9]; console.log(n);
+function f(list: string[]): void { const item = list[3]; console.log('item', item, item === undefined); }
+f(['a']);
+for (let i = 0; i < 3; i++) { const e = xs[i]; console.log(e); }
+`, ['undefined 0', '0 undefined', 'undefined', 'item undefined true', '0', '1', 'undefined']],
+  ['print undefined for an object or an array that is not there', `
+class P { constructor(public n: number) {} }
+const ps: P[] = []; const p = ps[0];
+console.log(ps[1], p);
+const grid: number[][] = []; console.log(grid[0]);
+const big = [1n]; console.log(big[2]);
+const opt: (number | null)[] = [null]; console.log(opt[5]);
+const m = new Map<string, number>(); console.log(m.get('q'));
+let q: number | undefined; console.log(q);
+function g(v?: string): void { console.log(v); } g();
+`, ['undefined undefined', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined']],
+  ['keep undefined in a variable declared to hold it', `
+const strs: string[] = ['a']; const s1 = strs[4], s0 = strs[0];
+console.log(s1, s0);
+const n: number | undefined = strs.length > 0 ? undefined : 1; console.log(n);
+let t: string | undefined = strs[2]; console.log(t, t === undefined, t ?? 'd'); t = 'z'; console.log(t);
+const u: string | undefined = strs[0]; console.log(u);
+`, ['undefined a', 'undefined', 'undefined true d', 'z', 'a']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Coalescing and characters (%s)', mode => {

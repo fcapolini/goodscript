@@ -2949,7 +2949,9 @@ export class CppCodegen {
     // (f?.(x) of a function that gives nothing: the else is the absent call)
     if (held === 'void' && whenFalse === 'nullptr') return `(${condition} ? (void)(${whenTrue}) : (void)0)`;
     if (held.startsWith('std::optional<') || held.startsWith('gs::Union<')) {
-      return `(${condition} ? ${held}(${whenTrue}) : ${held}(${whenFalse}))`;
+      // (not every std::optional can be made from nullptr: the absent one is made from nothing)
+      const made = (value: string) => value === 'nullptr' && held.startsWith('std::optional<') ? `${held}()` : `${held}(${value})`;
+      return `(${condition} ? ${made(whenTrue)} : ${made(whenFalse)})`;
     }
     return `(${condition} ? ${whenTrue} : ${whenFalse})`;
   }

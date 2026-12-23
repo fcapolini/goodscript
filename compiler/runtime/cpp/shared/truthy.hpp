@@ -64,6 +64,12 @@ bool missingAt(const C& container, double index) {
 }
 
 /** `xs[i] ?? d`: the element or character at i, if there is one */
+/** A value, if there is one: what is printed as undefined otherwise */
+template<typename T>
+std::optional<T> presentIf(bool present, const T& value) {
+  return present ? std::optional<T>(value) : std::nullopt;
+}
+
 template<typename C>
 auto elementAt(const C& container, double index) {
   int i = static_cast<int>(index);

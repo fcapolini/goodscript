@@ -6,7 +6,7 @@
 
 import ts from 'typescript';
 import { withEdits, withLocalClassesRenamed } from './rename-locals.js';
-import { keptElementEdits } from './kept-elements.js';
+import { isConsoleCall, keptElementEdits } from './kept-elements.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
@@ -3150,7 +3150,7 @@ export class IRLowering {
    * The left of `??`, when it reads an element or a key: TypeScript takes it to be
    * there, so what is read has to say when it was not.
    */
-  private orMissing(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
+  private orMissing(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile, anyType = false): IRExpr {
     while (ts.isParenthesizedExpression(node)) node = node.expression;
     // in a ?? b ?? c, what a ?? b comes to is missing when b is
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
@@ -3163,7 +3163,7 @@ export class IRLowering {
     // (what may be absent already, and a null pointer, say so as they are)
     const type = value.type;
     const variant = type.kind === 'union' && !type.types.some(isAbsentType);
-    if (!variant && !isValueType(type)) return value;
+    if (!variant && !isValueType(type) && !(anyType && !(type.kind === 'union' && type.types.some(isAbsentType)))) return value;
     const object = this.lowerExpr(node.expression, sourceFile);
     const index = this.lowerExpr(node.argumentExpression, sourceFile);
     const found = optionalOf(type);
@@ -3380,6 +3380,21 @@ export class IRLowering {
    * parameter takes the arguments from that position on as one array. Library
    * functions keep their arguments, as their runtime takes them one by one.
    */
+  /**
+   * `c ? o : undefined` of an object is a null pointer when it is absent, which prints
+   * as null: to be printed, it is handed over as something that may be empty
+   */
+  private printed(value: IRExpr): IRExpr {
+    if (value.kind !== 'conditional') return value;
+    const { condition, whenTrue, whenFalse } = value;
+    // (only a variable is safe to read whichever way the condition goes)
+    const absent = whenFalse.kind === 'literal' && whenFalse.value === null;
+    if (!absent || !['variable', 'identifier'].includes(whenTrue.kind) || isValueType(presentType(value.type))) return value;
+    const found = types.union([whenTrue.type, types.void()]);
+    const callee = expr.variable('gs::presentIf', 0, types.function([condition.type, whenTrue.type], found));
+    return expr.call(callee, [condition, whenTrue], found);
+  }
+
   private lowerCallArguments(
     node: ts.CallExpression | ts.NewExpression,
     sourceFile: ts.SourceFile
@@ -3401,7 +3416,9 @@ export class IRLowering {
           this.typeChecker.getTypeOfSymbolAtLocation(signature.parameters[i], node.expression));
         if (wanted.kind === 'map') return this.lowerExpr(arg, sourceFile, wanted);
       }
-      return this.lowerExpr(arg, sourceFile);
+      const value = this.lowerExpr(arg, sourceFile);
+      // what is printed says when an element was not there, whatever it would have been
+      return isConsoleCall(node) ? this.printed(this.orMissing(arg, value, sourceFile, true)) : value;
     };
 
     const declaration = signature?.getDeclaration();
