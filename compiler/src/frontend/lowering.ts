@@ -3040,10 +3040,67 @@ export class IRLowering {
     return expr.binary(BinaryOp.Ne, read, expr.literal(null, types.void()), types.boolean());
   }
 
+  /**
+   * `xs[i] === undefined`: TypeScript takes an element to be there, and reading one that
+   * is not gives a default, so the test has to look at what the index is within.
+   */
+  private elementAbsenceTest(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    const kind = node.operatorToken.kind;
+    const unequal = kind === ts.SyntaxKind.ExclamationEqualsEqualsToken;
+    if (!unequal && kind !== ts.SyntaxKind.EqualsEqualsEqualsToken) return undefined;
+    const isAbsent = (n: ts.Expression) => n.kind === ts.SyntaxKind.NullKeyword ||
+      ts.isIdentifier(n) && n.text === 'undefined';
+    let asked = isAbsent(node.right) ? node.left : isAbsent(node.left) ? node.right : undefined;
+    while (asked && ts.isParenthesizedExpression(asked)) asked = asked.expression;
+    if (!asked) return undefined;
+    if (ts.isIdentifier(asked)) {
+      this.checkKeptElement(asked, sourceFile);
+      return undefined;
+    }
+    if (!ts.isElementAccessExpression(asked) || asked.questionDotToken) return undefined;
+    const held = this.elementsHeld(asked);
+    if (!held) return undefined;
+    const object = this.lowerExpr(asked.expression, sourceFile);
+    const index = this.lowerExpr(asked.argumentExpression, sourceFile);
+    const callee = expr.variable(held === 'map' ? 'gs::missingKey' : 'gs::missingAt', 0,
+      types.function([object.type, index.type], types.boolean()));
+    const missing = expr.call(callee, [object, index], types.boolean());
+    return unequal ? expr.unary(UnaryOp.Not, missing, types.boolean()) : missing;
+  }
+
+  /** What an element access reads from: something read at a position, or a map read at a key */
+  private elementsHeld(node: ts.ElementAccessExpression): 'positions' | 'map' | undefined {
+    if (this.isCharacterRead(node)) return 'positions';
+    const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
+    if (this.typeChecker.isArrayType(owner)) return 'positions';
+    return this.convertTsTypeToIRType(owner).kind === 'map' ? 'map' : undefined;
+  }
+
+  /** A variable given an element cannot be asked whether there was one: it holds the default */
+  private checkKeptElement(name: ts.Identifier, sourceFile: ts.SourceFile): void {
+    const declaration = this.typeChecker.getSymbolAtLocation(name)?.valueDeclaration;
+    if (!declaration) return;
+    let read: ts.Expression | undefined =
+      ts.isVariableDeclaration(declaration) && !declaration.type ? declaration.initializer : undefined;
+    while (read && ts.isParenthesizedExpression(read)) read = read.expression;
+    const element = !!read && ts.isElementAccessExpression(read) && !read.questionDotToken && !!this.elementsHeld(read) ||
+      ts.isBindingElement(declaration) && ts.isArrayBindingPattern(declaration.parent) &&
+      !declaration.initializer && !declaration.dotDotDotToken &&
+      this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(declaration.parent));
+    if (!element) return;
+    const type = this.typeChecker.getTypeAtLocation(declaration);
+    const mayBeAbsent = (type.isUnion() ? type.types : [type])
+      .some(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Any | ts.TypeFlags.Unknown));
+    if (!mayBeAbsent) {
+      this.unsupported(name, sourceFile, `'${name.text}' was read from an element, and holds a default rather than ` +
+        'undefined when there was none: test the element itself (xs[i] === undefined), or the index');
+    }
+  }
+
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
     const accessor = this.lowerAccessorAssignment(node, sourceFile);
     if (accessor) return accessor;
-    const test = this.variantTest(node, sourceFile);
+    const test = this.variantTest(node, sourceFile) ?? this.elementAbsenceTest(node, sourceFile);
     if (test) return test;
     if (node.operatorToken.kind === ts.SyntaxKind.InKeyword) return this.lowerIn(node, sourceFile);
     const compound = this.getCompoundAssignmentOp(node.operatorToken.kind);

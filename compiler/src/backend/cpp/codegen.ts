@@ -2029,42 +2029,13 @@ export class CppCodegen {
           return `(${this.generateExpression(expr.left)} = std::nullopt)`;
         }
 
-        // For equality comparisons with null and optional types, handle specially first
-        if ((expr.operator === BinaryOp.Eq || expr.operator === BinaryOp.Ne)) {
-          // Check if we're comparing an optional type with null
-          // Need to look up types from our tracking map since identifiers don't carry types
-          let leftType: IRType | undefined = expr.left.type;
-          let rightType: IRType | undefined = expr.right.type;
-          
-          // If left is an identifier, look up its type from our tracking map
-          if (expr.left.kind === 'identifier') {
-            leftType = this.variableTypes.get(expr.left.name) || leftType;
-          }
-          
-          // If right is an identifier, look up its type from our tracking map
-          if (expr.right.kind === 'identifier') {
-            rightType = this.variableTypes.get(expr.right.name) || rightType;
-          }
-          
-          const leftIsOptional = this.isOptionalField(expr.left) ||
-                                this.isUnionWithNull(expr.left.type) ||
-                                (leftType && this.isUnionWithNull(leftType));
-          const rightIsNull = expr.right.kind === 'literal' && 
-                             (expr.right as any).value === null;
-          const leftIsNull = expr.left.kind === 'literal' && 
-                            (expr.left as any).value === null;
-          const rightIsOptional = this.isOptionalField(expr.right) ||
-                                 this.isUnionWithNull(expr.right.type) ||
-                                 (rightType && this.isUnionWithNull(rightType));
-          
-          if ((leftIsOptional && rightIsNull) || (leftIsNull && rightIsOptional)) {
-            // Generate the optional expression and compare with std::nullopt
-            const optionalExpr = leftIsOptional ? this.generateExpression(expr.left) : this.generateExpression(expr.right);
-            const op = expr.operator === BinaryOp.Eq ? '==' : '!=';
-            return `(${optionalExpr} ${op} std::nullopt)`;
-          }
+        // v === null and v === undefined ask the value itself, as not every type has a null to compare with
+        if (expr.operator === BinaryOp.Eq || expr.operator === BinaryOp.Ne) {
+          const isNull = (side: IRExpression) => side.kind === 'literal' && side.value === null;
+          const asked = isNull(expr.right) ? expr.left : isNull(expr.left) ? expr.right : undefined;
+          if (asked) return `${expr.operator === BinaryOp.Eq ? '' : '!'}gs::isNothing(${this.generateExpression(asked)})`;
         }
-        
+
         const left = this.generateExpression(expr.left);
         const right = this.generateExpression(expr.right);
         

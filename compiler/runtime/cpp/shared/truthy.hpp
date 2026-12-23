@@ -40,4 +40,32 @@ R operand(const V& value) {
   else return R{};
 }
 
+/** `v === null` or `v === undefined`, whatever TypeScript says v is */
+template<typename T>
+bool isNothing(const T& value) {
+  if constexpr (std::is_same_v<T, std::nullptr_t>) return true;
+  else if constexpr (std::is_pointer_v<T>) return value == nullptr;
+  else if constexpr (requires { value.has_value(); }) return !value.has_value() || isNothing(*value);
+  // (what can be made of a C string, as a string or a bigint can, would take nullptr for one)
+  else if constexpr (std::is_arithmetic_v<T> || std::is_constructible_v<T, const char*>) return false;
+  // a function, a counted or weak reference
+  else if constexpr (requires { value == nullptr; }) return value == nullptr;
+  else return false;
+}
+
+/** `xs[i] === undefined`: there is no element, or character, at i */
+template<typename C>
+bool missingAt(const C& container, double index) {
+  int i = static_cast<int>(index);
+  if (!(index >= 0 && i == index && i < static_cast<int>(container.length()))) return true;
+  if constexpr (requires { container.get_or_default(i); }) return isNothing(container.get_or_default(i));
+  else return false;
+}
+
+/** `record[key] === undefined` */
+template<typename M, typename K>
+bool missingKey(const M& map, const K& key) {
+  return !map.has(key) || isNothing(map.get(key));
+}
+
 } // namespace gs

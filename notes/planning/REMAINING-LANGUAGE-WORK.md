@@ -18,15 +18,17 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | A `[Symbol.iterator]` that is not a generator | A loop calls it as a generator; an iterator with `next()` needs an adapter |
 | Destructuring with a computed property `{ [k]: v }` | A `Map` and a key TypeScript knows (`const k = 'x'`) compile; any other object has no lookup to translate it to |
 | `for (const c of s)` where `s` is a string | A string has no `begin()` to walk it by: does not compile |
-| `v === null` where the type of `v` does not include `null` | A number or string has nothing to compare with: does not compile |
 | `const [a, b] = s` of a string | Read as an array: does not compile |
-| `xs[9] ?? d`, `xs[9] === undefined` | An element read is taken to be there: does not compile |
+| `xs[9] ?? d` | An element read is taken to be there: does not compile |
+| `const x = xs[9]; x === undefined` | The variable holds the type's default, so the question is refused: ask `xs[9] === undefined` |
+| A parameter that may be `null` with `= null` as its default | The default is written as text or number that is absent: does not compile. `x?: T \| null` works |
 | A generic arrow inside a function | Only one that is a module constant compiles |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 
 ## Known approximations (they compile, but differ from JavaScript)
 
 - `s[i]` past the end of a string is `""`, not `undefined`.
+- `null` and `undefined` are one value: `null === undefined` of two variables is true.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript leaves `undefined`.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as, not those a subclass adds.
 - `localeCompare` orders letters before their case but puts accented letters after `z`.
