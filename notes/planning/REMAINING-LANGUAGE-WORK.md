@@ -17,12 +17,17 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | A tuple whose rest element is not the last (`[...number[], string]`) | The runtime's tuple is a `std::tuple` with the gathered array at its end |
 | A `[Symbol.iterator]` that is not a generator | A loop calls it as a generator; an iterator with `next()` needs an adapter |
 | Destructuring with a computed property `{ [k]: v }` | A `Map` and a key TypeScript knows (`const k = 'x'`) compile; any other object has no lookup to translate it to |
-| `s[0]` where `s` is the variable of a `for…of` over strings | The index is read as an array's, which a string has not: does not compile. `s.charAt(0)` works |
+| `for (const c of s)` where `s` is a string | A string has no `begin()` to walk it by: does not compile |
+| `s ? a : b` where `s` is a string | A string is not turned into a boolean there: does not compile |
+| `const [a, b] = s` of a string | Read as an array: does not compile |
+| `xs[9] ?? d`, `xs[9] === undefined` | An element read is taken to be there: does not compile |
 | A generic arrow inside a function | Only one that is a module constant compiles |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 
 ## Known approximations (they compile, but differ from JavaScript)
 
+- `if (v)` of an optional string or number is true for `''` and `0`: it only asks whether there is a value.
+- `s[i]` past the end of a string is `""`, not `undefined`.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript leaves `undefined`.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as, not those a subclass adds.
 - `localeCompare` orders letters before their case but puts accented letters after `z`.

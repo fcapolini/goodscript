@@ -2331,6 +2331,11 @@ export class IRLowering {
         const at = expr.fieldAccess(object, 'try_at', types.function([index.type], type), true);
         return expr.call(at, [index], type);
       }
+      // s[i] of a string is s.charAt(i): a string of its own, empty past the end
+      if (this.isCharacterRead(node)) {
+        const charAt = expr.fieldAccess(object, 'charAt', types.function([index.type], types.string()), false);
+        return expr.call(charAt, [index], types.string());
+      }
       return expr.index(object, index, type);
     }
 
@@ -3178,6 +3183,15 @@ export class IRLowering {
     if (!ts.isPropertyAccessExpression(node)) return false;
     return !!node.questionDotToken ||
       ts.isOptionalChain(node) && object.type.kind === 'union' && object.type.types.some(isAbsentType);
+  }
+
+  /** Is it a string read at a position? */
+  private isCharacterRead(node: ts.ElementAccessExpression): boolean {
+    const every = (type: ts.Type, flags: ts.TypeFlags): boolean =>
+      type.isUnion() ? type.types.every(t => every(t, flags)) : !!(type.flags & flags);
+    const held = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
+    return every(this.typeChecker.getBaseConstraintOfType(held) ?? held, ts.TypeFlags.StringLike) &&
+      every(this.typeChecker.getTypeAtLocation(node.argumentExpression), ts.TypeFlags.NumberLike);
   }
 
   /** Is the method one of TypeScript's own, rather than the program's? */
