@@ -6,7 +6,7 @@
  *   const x = xs[9];    const x = xs[9]; const gs_had_x_6 = xs[9] !== undefined;
  *   x === undefined     !gs_had_x_6
  *   x ?? y ?? d         (gs_had_x_6 ? x : (gs_had_y_9 ? y : d))
- *   console.log(x)      console.log((gs_had_x_6 ? x : undefined))
+ *   `${x}`              `${(gs_had_x_6 ? x : undefined)}`  (and console.log(x), String(x), 'a' + x)
  *
  * A variable declared as one that may be absent is given undefined to begin with:
  *
@@ -49,9 +49,31 @@ function absenceTest(node: ts.BinaryExpression): ts.Identifier | undefined {
   return name && ts.isIdentifier(name) ? name : undefined;
 }
 
-export function isConsoleCall(node: ts.Node): node is ts.CallExpression {
-  return ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-    ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'console';
+/**
+ * Is what the expression gives turned into text, where one that is not there reads as
+ * "undefined"? console.log() prints it as it is; a template, String() and + make a string.
+ */
+export function shownAs(node: ts.Expression, checker: ts.TypeChecker): 'printed' | 'string' | undefined {
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  const parent = node.parent;
+  if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+    const called = parent.expression;
+    if (ts.isPropertyAccessExpression(called) && ts.isIdentifier(called.expression) &&
+        called.expression.text === 'console') return 'printed';
+    return ts.isIdentifier(called) && called.text === 'String' &&
+      checker.getSymbolAtLocation(called)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)
+      ? 'string' : undefined;
+  }
+  if (ts.isTemplateSpan(parent)) {
+    return ts.isTaggedTemplateExpression(parent.parent.parent) ? undefined : 'string';
+  }
+  if (!ts.isBinaryExpression(parent)) return undefined;
+  const operator = parent.operatorToken.kind;
+  const joins = operator === ts.SyntaxKind.PlusToken ||
+    operator === ts.SyntaxKind.PlusEqualsToken && parent.right === node;
+  const isString = (side: ts.Expression) =>
+    !!(checker.getNonNullableType(checker.getTypeAtLocation(side)).flags & ts.TypeFlags.StringLike);
+  return joins && (isString(parent.left) || isString(parent.right)) ? 'string' : undefined;
 }
 
 function isCoalesce(node: ts.Node): node is ts.BinaryExpression {
@@ -75,7 +97,7 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
   const assigned = new Set<ts.Declaration>();
   const tests: Array<[ts.Identifier, ts.BinaryExpression]> = [];
   const chains: ts.BinaryExpression[] = [];
-  const printed: Array<[ts.Identifier, ts.Expression]> = [];
+  const printed: ts.Identifier[] = [];
   const declarationOf = (name: ts.Identifier) => checker.getSymbolAtLocation(name)?.valueDeclaration;
   const ask = (name: ts.Identifier) => {
     const declaration = declarationOf(name);
@@ -83,13 +105,9 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
   };
 
   const visit = (node: ts.Node): void => {
-    if (isConsoleCall(node)) {
-      for (const argument of node.arguments) {
-        const name = skipped(argument);
-        if (!ts.isIdentifier(name)) continue;
-        ask(name);
-        printed.push([name, argument]);
-      }
+    if (ts.isIdentifier(node) && shownAs(node, checker)) {
+      ask(node);
+      printed.push(node);
     }
     if (ts.isBinaryExpression(node)) {
       const tested = absenceTest(node);
@@ -218,9 +236,9 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
     edits.push([test.getStart(file), test.getEnd(), unequal ? had : `!${had}`]);
   }
 
-  for (const [name, argument] of printed) {
+  for (const name of printed) {
     const had = hadOf(name);
-    if (had) edits.push([argument.getStart(file), argument.getEnd(), `(${had} ? ${name.text} : undefined)`]);
+    if (had) edits.push([name.getStart(file), name.getEnd(), `(${had} ? ${name.text} : undefined)`]);
   }
 
   for (const chain of chains) {

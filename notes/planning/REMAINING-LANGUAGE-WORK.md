@@ -13,6 +13,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | Construct | Notes |
 |---|---|
 | A class in a function that uses the function's variables | Such a class is moved to the module as it is, so what it captures has to be passed in. (A name clash is solved: `rename-locals.ts` renames the class in the text before lowering) |
+| `${xs}` or `String(xs)` of an array | No conversion of an array to text: does not compile (`xs.join(',')` does) |
 | `t[k]` with `T` and `K extends keyof T` | The result type depends on the field, so each struct and class would need a lookup by name that the template can call |
 | A tuple whose rest element is not the last (`[...number[], string]`) | The runtime's tuple is a `std::tuple` with the gathered array at its end |
 | A `[Symbol.iterator]` that is not a generator | A loop calls it as a generator; an iterator with `next()` needs an adapter |
@@ -24,7 +25,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 
 ## Known approximations (they compile, but differ from JavaScript)
 
-- An element that is not there reads as the default of its type (`0`, `""`, `false`). `console.log`, `=== undefined` and `??` see that it was missing; a template, `String(x)`, an array or object built from it and the parameter of another function get the default.
+- An element that is not there reads as the default of its type (`0`, `""`, `false`). `console.log`, templates, `String(x)`, string `+`, `=== undefined` and `??` see that it was missing; arithmetic (`xs[9] + 1` is `NaN` in JavaScript), an array or object built from it and the parameter of another function get the default.
 - `null` and `undefined` are one value: `null === undefined` of two variables is true, and passing `null` for a parameter with a default takes the default.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript leaves `undefined`.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as, not those a subclass adds.

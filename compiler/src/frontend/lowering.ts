@@ -6,7 +6,7 @@
 
 import ts from 'typescript';
 import { withEdits, withLocalClassesRenamed } from './rename-locals.js';
-import { isConsoleCall, keptElementEdits } from './kept-elements.js';
+import { keptElementEdits, shownAs } from './kept-elements.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
@@ -1813,7 +1813,18 @@ export class IRLowering {
    * TODO: Phase out once we convert AST-level statements to SSA blocks
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
-    return this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
+    const value = this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
+    return this.asShown(node, value, sourceFile);
+  }
+
+  /** What is turned into text says when there was nothing, such as an element past the end */
+  private asShown(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
+    const shown = shownAs(node, this.typeChecker);
+    if (!shown) return value;
+    const found = this.printed(this.orMissing(node, value, sourceFile, true));
+    // (made a string here, so that + knows it is joining strings)
+    const absent = found.type.kind === 'union' && found.type.types.some(isAbsentType);
+    return shown === 'string' && absent ? this.convertToString(found) : found;
   }
 
   /**
@@ -3416,9 +3427,7 @@ export class IRLowering {
           this.typeChecker.getTypeOfSymbolAtLocation(signature.parameters[i], node.expression));
         if (wanted.kind === 'map') return this.lowerExpr(arg, sourceFile, wanted);
       }
-      const value = this.lowerExpr(arg, sourceFile);
-      // what is printed says when an element was not there, whatever it would have been
-      return isConsoleCall(node) ? this.printed(this.orMissing(arg, value, sourceFile, true)) : value;
+      return this.lowerExpr(arg, sourceFile);
     };
 
     const declaration = signature?.getDeclaration();

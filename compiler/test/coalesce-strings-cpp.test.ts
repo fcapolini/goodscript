@@ -164,6 +164,34 @@ const n: number | undefined = strs.length > 0 ? undefined : 1; console.log(n);
 let t: string | undefined = strs[2]; console.log(t, t === undefined, t ?? 'd'); t = 'z'; console.log(t);
 const u: string | undefined = strs[0]; console.log(u);
 `, ['undefined a', 'undefined', 'undefined true d', 'z', 'a']],
+  ['write undefined into text for an element that is not there', `
+const xs = [0, 1]; const names = ['', 'b']; const s: string = 'ab';
+console.log(\`\${xs[9]}|\${xs[0]}|\${names[5]}|\${s[9]}|\${s[0]}\`);
+console.log(String(xs[9]), String(xs[1]), String(names[9]));
+console.log('a' + xs[9], xs[9] + 'b', 'c' + names[0] + names[9]);
+let t = 'x'; t += xs[9]; console.log(t);
+const flags = [true]; console.log(\`\${flags[5]} \${flags[0]}\`);
+`, ['undefined|0|undefined|undefined|a', 'undefined 1 undefined', 'aundefined undefinedb cundefined', 'xundefined', 'undefined true']],
+  ['write undefined into text for a variable that got no element', `
+const xs = [0, 1]; const w = ['q'];
+const x = xs[9]; const y = xs[0]; const z = w[3];
+console.log(\`\${x} \${y} \${z}\`);
+console.log(String(x), String(y), 'n=' + x, z + '!');
+let t = ''; t += z; console.log(t);
+`, ['undefined 0 undefined', 'undefined 0 n=undefined undefined!', 'undefined']],
+  ['write undefined into text for any value that may be absent', `
+function f(v?: number, s?: string): void { console.log(\`\${v} \${s}\`); console.log(String(v), 'a' + s, v + 'b'); }
+f(); f(0, '');
+const m = new Map<string, number>(); console.log(\`\${m.get('k')}\`, String(m.get('k')), 'v' + m.get('k'));
+let t = ':'; t += m.get('k'); console.log(t);
+`, ['undefined undefined', 'undefined aundefined undefinedb', '0 ', '0 a 0b', 'undefined undefined vundefined', ':undefined']],
+  ['write undefined into text for an object or a key that is not there', `
+class P { toString(): string { return 'P'; } }
+const ps: P[] = [new P()]; console.log(\`\${ps[0]} \${ps[3]}\`, String(ps[3]), 'is ' + String(ps[0]));
+const p = ps[9]; console.log(\`\${p}\`);
+let out = ''; const word = 'abc'; for (let i = 0; i <= word.length; i++) out += word[i]; console.log(out);
+const m = new Map<string, number>([['a', 1]]); console.log('n' + m.get('a') + m.get('b'));
+`, ['P undefined undefined is P', 'undefined', 'abcundefined', 'n1undefined']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Coalescing and characters (%s)', mode => {

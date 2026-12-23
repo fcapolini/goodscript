@@ -125,6 +125,9 @@ public:
   static String from(const std::optional<int>& opt) { return opt ? from(*opt) : String("undefined"); }
   static String from(const std::optional<bool>& opt) { return opt ? from(*opt) : String("undefined"); }
   static String from(const std::optional<String>& opt) { return opt ? *opt : String("undefined"); }
+  /** Anything else that may be empty, such as an object that was looked for */
+  template<typename T>
+  static String from(const std::optional<T>& opt) { return opt ? from(*opt) : String("undefined"); }
   // Error is defined later
   static String from(const Error& e);
   static String from(const BigInt& value);
