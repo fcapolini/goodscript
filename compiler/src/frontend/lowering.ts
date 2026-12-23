@@ -1822,9 +1822,13 @@ export class IRLowering {
     const shown = shownAs(node, this.typeChecker);
     if (!shown) return value;
     const found = this.printed(this.orMissing(node, value, sourceFile, true));
-    // (made a string here, so that + knows it is joining strings)
+    if (shown !== 'string') return found;
+    // a record is a Map underneath, and reads as an object all the same
+    const type = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node));
+    if (presentType(found.type).kind === 'map' && type.getStringIndexType()) return this.convertToString(found, 'asObject');
+    // (made a string here, so that + knows it is joining strings, and how a tuple with a rest is to be read)
     const absent = found.type.kind === 'union' && found.type.types.some(isAbsentType);
-    return shown === 'string' && absent ? this.convertToString(found) : found;
+    return absent || found.type.kind === 'tuple' && found.type.rest ? this.convertToString(found) : found;
   }
 
   /**
@@ -4758,7 +4762,8 @@ export class IRLowering {
     return written.slice(1, written.endsWith('${') ? -2 : -1);
   }
 
-  private convertToString(expr: IRExpr): IRExpr {
+  private convertToString(expr: IRExpr, method?: 'asObject'): IRExpr {
+    const conversion = method ?? (expr.type.kind === 'tuple' && expr.type.rest ? 'fromRest' : 'from');
     // If already a string, return as-is
     if (expr.type.kind === 'primitive' && expr.type.type === PrimitiveType.String) {
       return expr;
@@ -4776,7 +4781,7 @@ export class IRLowering {
           version: 0,
           type: types.void(), // Type doesn't matter for static class reference
         },
-        member: 'from',
+        member: conversion,
         type: types.function([expr.type], types.string()),
       },
       args: [expr],

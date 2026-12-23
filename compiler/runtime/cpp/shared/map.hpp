@@ -20,6 +20,9 @@ namespace gs {
  */
 template<typename K, typename V>
 class Map {
+public:
+  static constexpr const char* stringTag = "[object Map]";
+
 private:
   struct Storage {
     std::vector<std::pair<K, V>> items;  // Insertion-ordered storage
@@ -487,6 +490,9 @@ public:
  */
 template<typename T>
 class Set {
+public:
+  static constexpr const char* stringTag = "[object Set]";
+
 private:
   struct Storage {
     std::vector<T> items;               // Insertion-ordered storage

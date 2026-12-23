@@ -23,6 +23,9 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <sstream>
+#include <tuple>
+#include <variant>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -129,6 +132,77 @@ public:
   template<typename A>
     requires requires(const A& a) { a.length(); a.join(); }
   static String from(const A& array) { return array.join(); }
+  /** A tuple is an array of its elements */
+  template<typename... Ts>
+  static String from(const std::tuple<Ts...>& tuple) { return fromElements(tuple, false); }
+  /** One ending in a rest element: the elements gathered there follow the others, if there are any */
+  template<typename... Ts>
+  static String fromRest(const std::tuple<Ts...>& tuple) { return fromElements(tuple, true); }
+  /** A union: whichever it holds */
+  template<typename... Ts>
+  static String from(const std::variant<Ts...>& value) {
+    return std::visit([](const auto& held) -> String {
+      using H = std::decay_t<decltype(held)>;
+      if constexpr (std::is_same_v<H, std::nullptr_t>) return String("null");
+      else if constexpr (std::is_same_v<H, std::monostate>) return String("undefined");
+      else return from(held);
+    }, value);
+  }
+  /** A Map or a Set says which it is */
+  template<typename C>
+    requires requires { C::stringTag; }
+  static String from(const C&) { return String(C::stringTag); }
+  /** A plain object: the text it gives itself, if it has a toString */
+  template<typename S>
+    requires (std::is_class_v<S> && std::is_aggregate_v<S>)
+  static String from(const S& object) {
+    if constexpr (requires { object.toString(); }) return object.toString();
+    else return String("[object Object]");
+  }
+private:
+  template<typename T>
+  static String fromElements(const T& tuple, bool rest) {
+    String result;
+    std::size_t at = 0;
+    std::apply([&](const auto&... elements) {
+      ([&] {
+        const bool gathered = rest && at + 1 == sizeof...(elements);
+        if constexpr (requires { elements.length(); }) {
+          if (gathered && elements.length() == 0) return;
+        }
+        if (at++ > 0) result += String(",");
+        appendElement(result, elements);
+      }(), ...);
+    }, tuple);
+    return result;
+  }
+
+public:
+  /** A record is kept as a Map, and reads as the object it is */
+  template<typename C>
+  static String asObject(const C&) { return String("[object Object]"); }
+  template<typename C>
+  static String asObject(const std::optional<C>& record) { return String(record ? "[object Object]" : "undefined"); }
+
+  /** An element as join() writes it: nothing where there is nothing (null, undefined) */
+  template<typename E>
+  static void appendElement(String& result, const E& element) {
+    if constexpr (std::is_same_v<E, std::nullptr_t> || std::is_same_v<E, std::monostate>) {
+      return;
+    } else if constexpr (requires { element.has_value(); *element; }) {
+      if (element.has_value()) appendElement(result, *element);
+    } else if constexpr (std::is_pointer_v<E> || requires { element.use_count(); }) {
+      if (element) result += from(element);
+    } else if constexpr (requires { element.valueless_by_exception(); }) {
+      std::visit([&](const auto& held) { appendElement(result, held); }, element);
+    } else if constexpr (requires { from(element); }) {
+      result += from(element);
+    } else {
+      std::ostringstream out;
+      out << element;
+      result += String(out.str());
+    }
+  }
   /** Anything else that may be empty, such as an object that was looked for */
   template<typename T>
   static String from(const std::optional<T>& opt) { return opt ? from(*opt) : String("undefined"); }

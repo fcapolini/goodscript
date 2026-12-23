@@ -219,6 +219,31 @@ f(); f([1, 2]);
 const grid: number[][] = [[1]]; console.log(\`\${grid[0]}|\${grid[5]}\`, String(grid[5]));
 const m = new Map<string, string[]>(); console.log(\`\${m.get('k')}\`);
 `, ['undefined v=undefined', '1,2 v=1,2', '1|undefined undefined', 'undefined']],
+  ['write a tuple as its elements', `
+const t: [number, string] = [1, 'a']; console.log(\`\${t}\`, String(t), 'x' + t);
+const r: [string, ...number[]] = ['q', 1, 2]; const e: [string, ...number[]] = ['q']; console.log(\`\${r} \${e}\`);
+const p: [number, string?] = [1, 'b']; console.log(\`\${p}\`);
+const n: [number, [boolean, string]] = [1, [true, '']]; console.log(String(n));
+const es: [string, number][] = [['a', 1], ['b', 2]]; console.log(\`\${es}\`);
+const u: [number, string | null] = [1, null]; console.log(\`\${u}\`);
+`, ['1,a 1,a x1,a', 'q,1,2 q', '1,b', '1,true,', 'a,1,b,2', '1,']],
+  ['name a Map and a Set as JavaScript does', `
+const m = new Map<string, number>(); const s = new Set<number>([1]);
+console.log(\`\${m} \${s}\`, String(m), 'x' + s);
+console.log(\`\${[m]}\`, String([s, s]));
+function f(v?: Map<string, number>): void { console.log(\`\${v}\`); } f(); f(m);
+`, ['[object Map] [object Set] [object Map] x[object Set]', '[object Map] [object Set],[object Set]', 'undefined', '[object Map]']],
+  ['name a plain object and a record as JavaScript does', `
+interface I { a: number } const i: I = { a: 1 };
+console.log(\`\${i}\`, String({ b: 2 }), 'x' + i);
+const o = { c: 'd' }; console.log(String(o), \`\${[o, o]}\`);
+function f(v?: I): void { console.log(\`\${v}\`); } f(); f(i);
+const rec: { [k: string]: number } = { a: 1 }; console.log(\`\${rec}\`);
+`, ['[object Object] [object Object] x[object Object]', '[object Object] [object Object],[object Object]', 'undefined', '[object Object]', '[object Object]']],
+  ['write what a union holds', `
+const u: (number | [number, number])[] = [1, [2, 3]]; console.log(\`\${u}\`, String(u[1]));
+let v: string | number[] = [1, 2]; console.log(\`\${v}\`); v = 's'; console.log(\`\${v}\`);
+`, ['1,2,3 2,3', '1,2', 's']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Coalescing and characters (%s)', mode => {
