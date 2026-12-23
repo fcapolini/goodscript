@@ -131,6 +131,9 @@ function isRepeatable(node: ts.Expression): boolean {
 }
 
 /** The method that reads or writes a property declared with get or set */
+/** What *[Symbol.iterator]() is called in the program built */
+const ITERATOR = 'gs_iterator';
+
 function accessorName(isGet: boolean, property: string): string {
   return `${isGet ? 'get' : 'set'}_${property}`;
 }
@@ -810,7 +813,12 @@ export class IRLowering {
   }
 
   private lowerMethod(node: ts.MethodDeclaration, sourceFile: ts.SourceFile): { name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; async?: boolean; isStatic: boolean } | null {
-    const name = node.name.getText(sourceFile);
+    // *[Symbol.iterator]() is what a loop over an instance calls
+    const symbolic = ts.isComputedPropertyName(node.name) && node.name.expression.getText(sourceFile) === 'Symbol.iterator';
+    if (symbolic && !node.asteriskToken) {
+      this.unsupported(node, sourceFile, 'write [Symbol.iterator] as a generator: *[Symbol.iterator](): Generator<T>');
+    }
+    const name = symbolic ? ITERATOR : node.name.getText(sourceFile);
     
     const params = this.lowerParams(node, sourceFile);
 
@@ -958,7 +966,8 @@ export class IRLowering {
     if (ts.isExpressionStatement(node)) {
       // yield* xs: each item of xs is yielded in turn
       if (ts.isYieldExpression(node.expression) && node.expression.asteriskToken && node.expression.expression) {
-        const source = this.lowerExpression(node.expression.expression, sourceFile);
+        const source = this.convertExprToExpression(this.walked(node.expression.expression,
+          this.lowerExpr(node.expression.expression, sourceFile)));
         const element = source.type.kind === 'array' || source.type.kind === 'generator'
           ? source.type.element : types.void();
         const item = this.freshName();
@@ -968,6 +977,8 @@ export class IRLowering {
           expression: exprs.unary(UnaryOp.Yield, exprs.identifier(item, element), types.void()),
         } as IRStatement]);
       }
+      const keyed = this.lowerKeyedWrite(node.expression, sourceFile);
+      if (keyed) return keyed;
       // Handle assignments specially (result = "value")
       if (ts.isBinaryExpression(node.expression) && 
           node.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
@@ -1123,7 +1134,8 @@ export class IRLowering {
         this.typeChecker.getTypeAtLocation(node.expression.expression.expression).symbol?.name === 'Map'
         ? node.expression.expression.expression
         : undefined;
-      const iterable = this.lowerExpression(entriesOf ?? node.expression, sourceFile);
+      const walked = entriesOf ?? node.expression;
+      const iterable = this.convertExprToExpression(this.walked(walked, this.lowerExpr(walked, sourceFile)));
       // (a pattern says nothing of what is taken apart: that is the element of what is iterated)
       if (loopPattern && !(varDecl as ts.VariableDeclarationList).declarations[0].type &&
           ts.isArrayBindingPattern(loopPattern) && (iterable.type.kind === 'array' || iterable.type.kind === 'set') &&
@@ -1781,7 +1793,7 @@ export class IRLowering {
           ['Map', 'Set'].includes(t.symbol?.name ?? '')) {
         return this.typeChecker.getTypeArguments(t as ts.TypeReference).every(m => simple(m, depth + 1));
       }
-      if (['Error', 'TypeError', 'RangeError', 'Date'].includes(t.symbol?.name ?? '')) return true;
+      if (['Error', 'TypeError', 'RangeError', 'Date', 'RegExp'].includes(t.symbol?.name ?? '')) return true;
       const declarations = t.symbol?.declarations ?? [];
       return declarations.length > 0 && declarations.every(d => !d.getSourceFile().isDeclarationFile);
     };
@@ -1880,7 +1892,7 @@ export class IRLowering {
           number: t => t.kind === 'primitive' && ([PrimitiveType.Number, PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(t.type),
           boolean: t => t.kind === 'primitive' && t.type === PrimitiveType.Boolean,
           bigint: t => t.kind === 'bigint',
-          object: t => ['class', 'interface', 'struct', 'array', 'map', 'set', 'tuple'].includes(t.kind),
+          object: t => ['class', 'interface', 'struct', 'array', 'map', 'set', 'tuple', 'regexp'].includes(t.kind),
           function: t => t.kind === 'function',
         };
         const test = wanted[wordSide.text];
@@ -1931,7 +1943,9 @@ export class IRLowering {
       };
       const owner = this.typeChecker.getTypeAtLocation(node.left);
       const heldTs = (owner.isUnion() ? owner.types : [owner]).filter(t => derives(t));
-      const target = value.type.types.filter(t => (t.kind === 'class' || t.kind === 'interface') &&
+      const builtIn: Record<string, IRType['kind']> = { Map: 'map', Set: 'set', Array: 'array', RegExp: 'regexp' };
+      const target = value.type.types.filter(t => t.kind === builtIn[wanted] ||
+        (t.kind === 'class' || t.kind === 'interface') &&
         (t.name === wanted || heldTs.some(h => h.symbol?.name === t.name)));
       return anyOf(value, value.type, target);
     }
@@ -2211,6 +2225,10 @@ export class IRLowering {
 
     // Element access (array[index])
     if (ts.isElementAccessExpression(node)) {
+      const enumName = this.lowerEnumAccess(node, sourceFile);
+      if (enumName) return enumName;
+      const keyed = this.lowerKeyedRead(node, sourceFile);
+      if (keyed) return keyed;
       if (ts.isStringLiteralLike(node.argumentExpression)) {
         const named = this.matchGroup(node, node.argumentExpression.text, sourceFile);
         if (named) return named;
@@ -2254,6 +2272,9 @@ export class IRLowering {
     // New expression
     if (ts.isNewExpression(node)) {
       const className = (this.namespaceMember(node.expression) ?? node.expression).getText(sourceFile);
+      if (this.isArraySized(node)) {
+        return this.newArray(node.arguments![0], this.inferType(node), sourceFile, node);
+      }
       if (className === 'RegExp') {
         return expr.new('RegExp', Array.from(node.arguments ?? []).map(a => this.lowerExpr(a, sourceFile)), { kind: 'regexp' });
       }
@@ -2458,6 +2479,132 @@ export class IRLowering {
       body.push(stmts.return(this.convertExprToExpression(update.element)));
     }
     return this.immediately(body, update.elementType);
+  }
+
+  /** The members of an enum the program declares, if that is what an expression names */
+  private enumMembers(node: ts.Expression): Array<{ name: string; value: string | number }> | undefined {
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return undefined;
+    let symbol = this.typeChecker.getSymbolAtLocation(ts.isIdentifier(node) ? node : node.name);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.typeChecker.getAliasedSymbol(symbol);
+    if (!symbol || !(symbol.flags & ts.SymbolFlags.Enum)) return undefined;
+    return (symbol.declarations ?? []).filter(ts.isEnumDeclaration).flatMap(d => d.members.map(member => ({
+      name: ts.isStringLiteralLike(member.name) ? member.name.text : member.name.getText(),
+      value: this.typeChecker.getConstantValue(member)!,
+    })));
+  }
+
+  /** `E["A"]` is the member, and `E[1]` the name of the member whose value is 1 */
+  private lowerEnumAccess(node: ts.ElementAccessExpression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    const members = this.enumMembers(node.expression);
+    if (!members) return undefined;
+    const argument = node.argumentExpression;
+    const literal = (value: string | number) =>
+      expr.literal(value, typeof value === 'string' ? types.string() : types.number());
+    if (ts.isStringLiteralLike(argument)) {
+      const member = members.find(m => m.name === argument.text);
+      if (member) return literal(member.value);
+    }
+    // (of two members with one value, the later one's name is the one found)
+    const numbered = members.filter(m => typeof m.value === 'number').reverse();
+    const lowered = this.lowerExpr(argument, sourceFile);
+    const chain = (index: IRExpr) => numbered.reduceRight<IRExpr>((otherwise, m) => expr.conditional(
+      expr.binary(BinaryOp.Eq, index, literal(m.value), types.boolean()), literal(m.name), otherwise, types.string()
+    ), literal(''));
+    if (isRepeatable(argument)) return chain(lowered);
+    const name = this.freshName();
+    this.declaredVariables.set(name, lowered.type);
+    return this.immediately([
+      stmts.variableDeclaration(name, lowered.type, this.convertExprToExpression(lowered), false),
+      stmts.return(this.convertExprToExpression(chain(expr.variable(name, 0, lowered.type)))),
+    ], types.string());
+  }
+
+  /**
+   * `o[k]` where k is one of the names of o's fields: the fields k can name, and the access that
+   * reads each. Undefined for an array, a map and anything else read by position or by key
+   */
+  private keyedAccess(node: ts.ElementAccessExpression) {
+    const key = this.typeChecker.getTypeAtLocation(node.argumentExpression);
+    const owner = this.typeChecker.getTypeAtLocation(node.expression);
+    if (ts.isStringLiteralLike(node.argumentExpression) || ts.isNumericLiteral(node.argumentExpression)) return undefined;
+    if (this.typeChecker.isArrayType(owner) || this.typeChecker.isTupleType(owner) ||
+        ['Map', 'Set'].includes(owner.symbol?.name ?? '') || owner.flags & ts.TypeFlags.StringLike) return undefined;
+    const constraint = key.flags & ts.TypeFlags.TypeParameter || key.flags & ts.TypeFlags.Index
+      ? this.typeChecker.getBaseConstraintOfType(key) ?? key : key;
+    // t[k] of a T and a K extends keyof T: which fields those are is not known until it is used
+    if (owner.flags & ts.TypeFlags.TypeParameter && key.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Index)) {
+      this.unsupported(node, node.getSourceFile(), 'reading by a name needs an object whose fields are known here');
+    }
+    const parts = constraint.isUnion() ? constraint.types : [constraint];
+    if (!parts.every(p => p.isStringLiteral())) return undefined;
+    const names = parts.map(p => (p as ts.StringLiteralType).value);
+    const fields = names.map(name => {
+      const property = this.typeChecker.getPropertyOfType(owner, name);
+      if (!property || property.flags & ts.SymbolFlags.Method) return undefined;
+      return { name, type: this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbolAtLocation(property, node)) };
+    });
+    if (fields.some(f => !f) || key.flags & ts.TypeFlags.TypeParameter) {
+      this.unsupported(node, node.getSourceFile(), 'reading by a name needs an object whose fields are known here');
+    }
+    return fields as Array<{ name: string; type: IRType }>;
+  }
+
+  private keyedField(object: IRExpr, field: { name: string; type: IRType }): IRExpr {
+    return { ...expr.fieldAccess(object, field.name, field.type, false), field: true } as IRExpr;
+  }
+
+  private lowerKeyedRead(node: ts.ElementAccessExpression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    const fields = this.keyedAccess(node);
+    if (!fields) return undefined;
+    const object = this.lowerExpr(node.expression, sourceFile);
+    // (a Record is held as a map, and read by key)
+    if (object.type.kind === 'map') return undefined;
+    const key = this.lowerExpr(node.argumentExpression, sourceFile);
+    const type = fields.every(f => typeKey(f.type) === typeKey(fields[0].type)) ? fields[0].type : this.inferType(node);
+    const chain = (o: IRExpr, k: IRExpr) => fields.slice(0, -1).reduceRight<IRExpr>(
+      (otherwise, field) => expr.conditional(
+        expr.binary(BinaryOp.Eq, k, expr.literal(field.name, types.string()), types.boolean()),
+        this.keyedField(o, field), otherwise, type),
+      this.keyedField(o, fields[fields.length - 1]));
+    if (isRepeatable(node.expression) && isRepeatable(node.argumentExpression)) return chain(object, key);
+    const [o, k] = [this.freshName(), this.freshName()];
+    this.declaredVariables.set(o, object.type);
+    this.declaredVariables.set(k, types.string());
+    return this.immediately([
+      stmts.variableDeclaration(o, object.type, this.convertExprToExpression(object), false),
+      stmts.variableDeclaration(k, types.string(), this.convertExprToExpression(key), false),
+      stmts.return(this.convertExprToExpression(
+        chain(expr.variable(o, 0, object.type), expr.variable(k, 0, types.string())))),
+    ], type);
+  }
+
+  /** `o[k] = v` and `o[k] += v`: the field k names is the one written */
+  private lowerKeyedWrite(node: ts.Expression, sourceFile: ts.SourceFile): IRStatement | undefined {
+    if (!ts.isBinaryExpression(node) || !ts.isElementAccessExpression(node.left)) return undefined;
+    const kind = node.operatorToken.kind;
+    const op = this.getCompoundAssignmentOp(kind);
+    if (kind !== ts.SyntaxKind.EqualsToken && !op) return undefined;
+    const target = node.left;
+    const fields = this.keyedAccess(target);
+    if (!fields) return undefined;
+    if (!isRepeatable(target.expression) || !isRepeatable(target.argumentExpression) ||
+        !fields.every(f => typeKey(f.type) === typeKey(fields[0].type))) {
+      this.unsupported(node, sourceFile, 'writing by a name needs a variable or a field, and fields of one type');
+    }
+    const object = this.lowerExpr(target.expression, sourceFile);
+    if (object.type.kind === 'map') return undefined;
+    const key = this.lowerExpr(target.argumentExpression, sourceFile);
+    const value = this.lowerExpr(node.right, sourceFile, fields[0].type);
+    const write = (field: { name: string; type: IRType }) => {
+      const access = this.keyedField(object, field);
+      const written = op ? expr.binary(op, access, value, field.type) : value;
+      return stmts.expressionStatement(this.convertExprToExpression(
+        expr.binary(BinaryOp.Assign, access, written, field.type)));
+    };
+    return fields.slice(0, -1).reduceRight<IRStatement>((otherwise, field) => stmts.if(
+      this.convertExprToExpression(expr.binary(BinaryOp.Eq, key, expr.literal(field.name, types.string()), types.boolean())),
+      [write(field)], [otherwise]
+    ), write(fields[fields.length - 1]));
   }
 
   /** Statements that give a value, as an expression: a function called on the spot */
@@ -2713,6 +2860,23 @@ export class IRLowering {
     }
     return !!this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.some(d =>
       (ts.isGetAccessor(d) || ts.isSetAccessor(d)) && !d.getSourceFile().isDeclarationFile);
+  }
+
+  /** What is walked when an expression is: the generator of its [Symbol.iterator], if it declares one */
+  private walked(node: ts.Expression, value: IRExpr): IRExpr {
+    const type = this.typeChecker.getTypeAtLocation(node);
+    const method = type.getProperties().find(p => p.name.startsWith('__@iterator@') &&
+      p.declarations?.some(d => !d.getSourceFile().isDeclarationFile));
+    if (!method) return value;
+    const signature = this.typeChecker.getTypeOfSymbolAtLocation(method, node).getCallSignatures()[0];
+    const items = signature && this.convertTsTypeToIRType(signature.getReturnType());
+    if (!items || items.kind !== 'generator') {
+      this.unsupported(node, node.getSourceFile(), 'write [Symbol.iterator] as a generator: *[Symbol.iterator](): Generator<T>');
+    }
+    // (an argument is lowered for what is wanted of it, an Iterable: the method is the class's own)
+    const held = { ...value, type: this.convertTsTypeToIRType(type) } as IRExpr;
+    const callee = expr.fieldAccess(held, ITERATOR, types.function([], items), false);
+    return expr.call(callee, [], items);
   }
 
   /** `o.x = v` and `o.x += v` for an accessor are calls of its setter */
@@ -3009,7 +3173,7 @@ export class IRLowering {
     };
     for (const element of elements) {
       if (ts.isSpreadElement(element)) {
-        const spread = this.lowerExpr(element.expression, sourceFile);
+        const spread = this.walked(element.expression, this.lowerExpr(element.expression, sourceFile));
         flush();
         if (this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(element.expression)) ||
             spread.type.kind === 'array') {
@@ -3066,6 +3230,125 @@ export class IRLowering {
     return !!last?.dotDotDotToken && !declaration!.getSourceFile().isDeclarationFile;
   }
 
+  /** The fields an instance of a class of the program has, in the order JavaScript gives them */
+  private instanceFields(node: ts.Expression): Array<{ name: string; type: IRType }> | undefined {
+    const fields: Array<{ name: string; type: IRType }> = [];
+    const visit = (type: ts.Type): boolean => {
+      const declaration = type.symbol?.declarations?.find(ts.isClassDeclaration);
+      if (!declaration || declaration.getSourceFile().isDeclarationFile) return false;
+      for (const base of this.typeChecker.getBaseTypes(type as ts.InterfaceType)) {
+        if (base.symbol?.declarations?.some(ts.isClassDeclaration) && !visit(base)) return false;
+      }
+      const constructor = declaration.members.find(ts.isConstructorDeclaration);
+      const own = [
+        ...(constructor?.parameters.filter(p => ts.isParameterPropertyDeclaration(p, constructor)) ?? []),
+        ...declaration.members.filter(ts.isPropertyDeclaration)
+          .filter(m => !m.modifiers?.some(x => x.kind === ts.SyntaxKind.StaticKeyword)),
+      ];
+      for (const member of own) {
+        const name = member.name as ts.Node;
+        if (ts.isPrivateIdentifier(name) || !ts.isIdentifier(name)) continue;
+        if (fields.some(f => f.name === name.text)) continue;
+        fields.push({ name: name.text, type: this.convertTsTypeToIRType(
+          this.typeChecker.getBaseTypeOfLiteralType(this.typeChecker.getTypeAtLocation(member))) });
+      }
+      return true;
+    };
+    return visit(this.typeChecker.getTypeAtLocation(node)) ? fields : undefined;
+  }
+
+  /** `Array(n)` and `new Array(n)`: an array of a length, rather than of the values given */
+  private isArraySized(node: ts.CallExpression | ts.NewExpression): boolean {
+    const [only] = node.arguments ?? [];
+    return ts.isIdentifier(node.expression) && node.expression.text === 'Array' && node.arguments?.length === 1 &&
+      !!(this.typeChecker.getTypeAtLocation(only).flags & ts.TypeFlags.NumberLike) &&
+      !!this.symbolOf(node.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile);
+  }
+
+  /** The n of `{ length: n }` */
+  private lengthOnly(node: ts.Expression): ts.Expression | undefined {
+    if (!ts.isObjectLiteralExpression(node) || node.properties.length !== 1) return undefined;
+    const [only] = node.properties;
+    if (only.name?.getText() !== 'length') return undefined;
+    return ts.isPropertyAssignment(only) ? only.initializer
+      : ts.isShorthandPropertyAssignment(only) ? only.name : undefined;
+  }
+
+  private newArray(
+    length: ts.Expression, type: IRType, sourceFile: ts.SourceFile, made?: ts.Expression
+  ): IRExpr {
+    if (type.kind !== 'array' || (type.element.kind === 'primitive' && type.element.type === PrimitiveType.Void)) {
+      this.unsupported(made ?? length, sourceFile, 'say what the array holds: new Array<number>(n), or fill() it');
+    }
+    const count = this.lowerExpr(length, sourceFile);
+    const callee = { ...expr.variable('gs_newArray', 0, types.function([count.type], type)), typeArgs: [type.element] };
+    return expr.call(callee as IRExpr, [count], type);
+  }
+
+  /**
+   * What an array made by length holds. TypeScript calls `Array(3).fill(0)` an any[], as it does what
+   * is made from it: the value given to fill() says what is in it
+   */
+  private madeType(node: ts.Node, seen = new Set<ts.Node>()): IRType | undefined {
+    if (seen.has(node)) return undefined;
+    seen.add(node);
+    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) return this.madeType(node.expression, seen);
+    const elementOf = (made: IRType | undefined) => made?.kind === 'array' ? made.element : undefined;
+    const valueType = (value: ts.Expression): IRType | undefined => {
+      const made = this.madeType(value, seen);
+      if (made) return made;
+      const type = this.typeChecker.getTypeAtLocation(value);
+      return isUnknown(type) ? undefined
+        : this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(type));
+    };
+    if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && this.isArraySized(node)) {
+      if (node.typeArguments?.length === 1) {
+        return types.array(this.lowerTypeNode(node.typeArguments[0], node.getSourceFile()));
+      }
+      const access = node.parent;
+      if (ts.isPropertyAccessExpression(access) && access.name.text === 'fill' && ts.isCallExpression(access.parent) &&
+          access.parent.arguments.length > 0) {
+        const element = valueType(access.parent.arguments[0]);
+        return element && types.array(element);
+      }
+      const wanted = this.typeChecker.getContextualType(node);
+      const converted = wanted && this.convertTsTypeToIRType(wanted);
+      return converted?.kind === 'array' && !(converted.element.kind === 'primitive' &&
+        converted.element.type === PrimitiveType.Void) ? converted : undefined;
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const { expression: owner, name } = node.expression;
+      if (ts.isIdentifier(owner) && owner.text === 'Object' && ['values', 'entries'].includes(name.text) &&
+          node.arguments.length === 1) {
+        const fields = this.instanceFields(node.arguments[0]);
+        if (!fields?.length) return undefined;
+        const distinct = fields.map(f => f.type).filter((t, i, all) => all.findIndex(o => typeKey(o) === typeKey(t)) === i);
+        const value = distinct.length === 1 ? distinct[0] : types.union(distinct);
+        return types.array(name.text === 'values' ? value : { kind: 'tuple', elements: [types.string(), value] } as IRType);
+      }
+      if (name.text === 'fill') return this.madeType(owner, seen);
+      if (name.text === 'from' && ts.isIdentifier(owner) && owner.text === 'Array' && node.arguments.length === 2 &&
+          this.lengthOnly(node.arguments[0])) {
+        const mapper = node.arguments[1];
+        if (ts.isArrowFunction(mapper) && !ts.isBlock(mapper.body)) {
+          const element = valueType(mapper.body);
+          return element && types.array(element);
+        }
+      }
+      return undefined;
+    }
+    if (ts.isElementAccessExpression(node)) return elementOf(this.madeType(node.expression, seen));
+    if (ts.isIdentifier(node)) {
+      const declaration = this.typeChecker.getSymbolAtLocation(node)?.valueDeclaration;
+      if (!declaration || !ts.isVariableDeclaration(declaration) || declaration.type) return undefined;
+      if (declaration.initializer) return this.madeType(declaration.initializer, seen);
+      const loop = declaration.parent.parent;
+      return ts.isForOfStatement(loop) ? elementOf(this.madeType(loop.expression, seen)) : undefined;
+    }
+    if (ts.isVariableDeclaration(node) && !node.type) return this.madeType(node.name, seen);
+    return undefined;
+  }
+
   private lowerCallExpr(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr {
     // Object.keys(o), Object.values(o) and Object.entries(o)
     if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
@@ -3073,18 +3356,46 @@ export class IRLowering {
         ['keys', 'values', 'entries'].includes(node.expression.name.text) &&
         this.symbolOf(node.expression.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
       const which = node.expression.name.text;
-      const subject = this.lowerExpr(node.arguments[0], sourceFile);
       const result = this.inferType(node);
+      const members = this.enumMembers(node.arguments[0]);
+      if (members && result.kind === 'array') {
+        // (a number member is there under its value too, those first and in order)
+        const reverse = new Map(members.filter(m => typeof m.value === 'number').map(m => [m.value as number, m.name]));
+        const all: Array<[string, string | number]> = [
+          ...[...reverse].sort((a, b) => a[0] - b[0]).map(([value, name]): [string, string] => [String(value), name]),
+          ...members.map((m): [string, string | number] => [m.name, m.value]),
+        ];
+        const literal = (v: string | number) => expr.literal(v, typeof v === 'string' ? types.string() : types.number());
+        return expr.array(all.map(([key, value]) => which === 'keys' ? literal(key)
+          : which === 'values' ? literal(value) : expr.array([literal(key), literal(value)], result.element)), result);
+      }
+      const subject = this.lowerExpr(node.arguments[0], sourceFile);
       if (subject.type.kind === 'map') {
         return expr.call(expr.fieldAccess(subject, which, types.function([], result), false), [], result);
       }
       // A struct has the fields its type says
-      const fields = subject.type.kind === 'struct' ? subject.type.fields : undefined;
+      const instance = subject.type.kind === 'struct' ? undefined : this.instanceFields(node.arguments[0]);
+      const fields = subject.type.kind === 'struct' ? subject.type.fields : instance;
       if (fields && result.kind === 'array') {
-        const pieces = fields.map(f => which === 'keys' ? expr.literal(f.name, types.string())
-          : which === 'values' ? expr.fieldAccess(subject, f.name, f.type, false)
-          : expr.array([expr.literal(f.name, types.string()), expr.fieldAccess(subject, f.name, f.type, false)], result.element));
-        return expr.array(pieces, result);
+        // (Object.entries takes a {}, which is how `new C()` written there is lowered, and gives any)
+        const held = instance
+          ? { ...subject, type: this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(node.arguments[0])) } as IRExpr
+          : subject;
+        const distinct = fields.map(f => f.type).filter((t, i, all) => all.findIndex(o => typeKey(o) === typeKey(t)) === i);
+        const value = distinct.length === 1 ? distinct[0] : types.union(distinct);
+        const given = !instance || which === 'keys' ? result : types.array(which === 'values'
+          ? value : { kind: 'tuple', elements: [types.string(), value] } as IRType);
+        const element = (given as Extract<IRType, { kind: 'array' }>).element;
+        const listed = (object: IRExpr) => expr.array(fields.map(f => which === 'keys' ? expr.literal(f.name, types.string())
+          : which === 'values' ? this.keyedField(object, f)
+          : expr.array([expr.literal(f.name, types.string()), this.keyedField(object, f)], element)), given);
+        if (isRepeatable(node.arguments[0])) return listed(held);
+        const name = this.freshName();
+        this.declaredVariables.set(name, held.type);
+        return this.immediately([
+          stmts.variableDeclaration(name, held.type, this.convertExprToExpression(held), false),
+          stmts.return(this.convertExprToExpression(listed(expr.variable(name, 0, held.type)))),
+        ], given);
       }
       this.unsupported(node, sourceFile, `Object.${which} needs a map or an object whose fields are known`);
     }
@@ -3102,6 +3413,13 @@ export class IRLowering {
         this.symbolOf(called.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
       const method = called.name.text;
       if (method === 'isArray' && node.arguments.length === 1) {
+        const union = this.asUnion(node.arguments[0], sourceFile);
+        if (union && this.isVariantUnion(union.type)) {
+          const tests = union.type.types.filter(t => t.kind === 'array' || t.kind === 'tuple')
+            .map(t => this.variantCall('gs_is', union, t, types.boolean()));
+          return tests.length === 0 ? expr.literal(false, types.boolean())
+            : tests.reduce((all, one) => expr.binary(BinaryOp.Or, all, one, types.boolean()));
+        }
         const given = this.typeChecker.getTypeAtLocation(node.arguments[0]);
         return expr.literal(this.typeChecker.isArrayType(given) || this.typeChecker.isTupleType(given), types.boolean());
       }
@@ -3110,7 +3428,15 @@ export class IRLowering {
         return expr.array(node.arguments.map(a => this.lowerExpr(a, sourceFile)), arrayType);
       }
       if (method === 'from' && arrayType.kind === 'array' && node.arguments.length >= 1) {
-        const source = this.lowerExpr(node.arguments[0], sourceFile);
+        const length = this.lengthOnly(node.arguments[0]);
+        if (length) {
+          const [, mapper] = node.arguments;
+          if (!mapper) return this.newArray(length, types.array(types.number()), sourceFile);
+          const places = this.newArray(length, types.array(types.number()), sourceFile);
+          const lowered = this.lowerExpr(mapper, sourceFile);
+          return expr.call(expr.fieldAccess(places, 'map', types.function([lowered.type], arrayType), false), [lowered], arrayType);
+        }
+        const source = this.walked(node.arguments[0], this.lowerExpr(node.arguments[0], sourceFile));
         const item = source.type.kind === 'array' ? source.type.element
           : source.type.kind === 'set' || source.type.kind === 'generator' ? source.type.element
           : source.type.kind === 'map' ? { kind: 'tuple', elements: [source.type.key, source.type.value] } as IRType
@@ -3129,6 +3455,10 @@ export class IRLowering {
           return expr.call(expr.fieldAccess(list, 'map', types.function([mapper.type], arrayType), false), [mapper], arrayType);
         }
       }
+    }
+    // Array(n): n elements, which fill() usually gives their values
+    if (ts.isIdentifier(called) && called.text === 'Array' && node.arguments.length === 1 && this.isArraySized(node)) {
+      return this.newArray(node.arguments[0], this.inferType(node), sourceFile, node);
     }
     // m.keys(), m.values() and m.entries() of a Map, and s.values() of a Set, give the array of them
     if (ts.isPropertyAccessExpression(called) && node.arguments.length === 0 &&
@@ -3224,6 +3554,7 @@ export class IRLowering {
       }
 
       let type = this.inferType(node);
+      if (method === 'fill' && object.type.kind === 'array') type = object.type;
       // the matches of matchAll are read one after another, which an array does as well
       if (method === 'matchAll' && object.type.kind === 'primitive') type = types.array(types.array(types.string()));
       let name = method;
@@ -3314,6 +3645,20 @@ export class IRLowering {
 
   private lowerTypeNode(typeNode: ts.TypeNode | undefined, sourceFile: ts.SourceFile): IRType {
     if (!typeNode) return types.void();
+
+    // `this` as a return type: the class the method is written in
+    if (typeNode.kind === ts.SyntaxKind.ThisType) {
+      const owner = ts.findAncestor(typeNode.parent, ts.isClassDeclaration);
+      if (owner?.name) {
+        const typeArgs = owner.typeParameters?.map(p => ({ kind: 'typeParam', name: p.name.text }) as IRType);
+        return { ...types.class(owner.name.text, Ownership.Own), ...(typeArgs && { typeArgs }) } as IRType;
+      }
+    }
+
+    // keyof T is one of the names of T's fields
+    if (ts.isTypeOperatorNode(typeNode) && typeNode.operator === ts.SyntaxKind.KeyOfKeyword) {
+      return types.string();
+    }
 
     // readonly T[] is T[]
     if (ts.isTypeOperatorNode(typeNode) && typeNode.operator === ts.SyntaxKind.ReadonlyKeyword) {
@@ -3664,8 +4009,21 @@ export class IRLowering {
     return types.void();
   }
 
+  private involvesAny(type: ts.Type): boolean {
+    if (type.flags & ts.TypeFlags.Any) return true;
+    if (this.typeChecker.isTupleType(type)) {
+      return this.typeChecker.getTypeArguments(type as ts.TypeReference).some(t => this.involvesAny(t));
+    }
+    return this.typeChecker.isArrayType(type) &&
+      this.involvesAny(this.typeChecker.getTypeArguments(type as ts.TypeReference)[0]);
+  }
+
   private inferType(node: ts.Node): IRType {
     const tsType = this.typeChecker.getTypeAtLocation(node);
+    if (this.involvesAny(tsType)) {
+      const made = this.madeType(node);
+      if (made) return made;
+    }
     // Create a fresh visited set for each top-level type conversion
     const inferred = this.convertTsTypeToIRType(tsType, new Set());
     // The checker erases own<>, share<> and use<>: take them from declarations

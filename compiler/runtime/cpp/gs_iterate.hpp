@@ -10,6 +10,7 @@
  */
 
 #include <cstddef>
+#include <memory>
 #include <utility>
 
 namespace gs {
@@ -111,5 +112,11 @@ SlotRange<Set<T>> iterate(Set<T>&& set) { return SlotRange<Set<T>>(set); }
 /** Anything else is walked as it is. A temporary is kept for the whole loop */
 template<typename C>
 C iterate(C&& other) { return std::forward<C>(other); }
+
+/** A generator method's items, with the object it belongs to kept alive for as long */
+template<typename G>
+G holding(std::shared_ptr<void> keep, G inner) {
+  for (auto&& item : inner) co_yield item;
+}
 
 } // namespace gs

@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { CppHarness } from './helpers/cpp.js';
 
+// (the dates built from parts print as UTC only where that is the time zone)
+process.env.TZ = 'UTC';
 const cpp = new CppHarness();
 const cases: Record<string, [string, string[]]> = {
   'a date from milliseconds': [

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { CppHarness } from './helpers/cpp.js';
+// (the dates built from parts print as UTC only where that is the time zone)
+process.env.TZ = 'UTC';
 const cpp = new CppHarness();
 const t: Record<string,[string,string[]]> = {
   narrowfield: [`class Box { err: Error | null = null; n: string | null = null; }\nconst b = new Box();\nb.err = new Error('q');\nb.n = 'z';\nconsole.log(b.err.message);\nif (b.n !== null) console.log(b.n.length);`, ['q','1']],

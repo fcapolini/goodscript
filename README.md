@@ -74,6 +74,8 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
 * `yield*` inside an expression (as a statement, `yield* items;`, it works: a generator has no return value to give)
 * destructuring with a computed property of an object that is not a map (a map, and a name that is known such as a `const`, do compile), and a tuple whose rest element is not the last
+* `t[k]` in a generic function (`T` and `K extends keyof T`): a field is read by a name only where the object's fields are known
+* a `[Symbol.iterator]` that is not a generator
 * a class declared inside a function that uses the function's variables (one whose name is taken, by the module or by another function's class, is renamed)
 * a method of an object literal that uses `this` (write a class)
 
@@ -469,7 +471,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1677 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1698 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -486,7 +488,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1677 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1698 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -587,7 +589,7 @@ pnpm dev
 - [x] CLI tool (`gsc`: compile, build native binaries, `gsc run`)
 - [x] Runtime library (`compiler/runtime/cpp`): one shared implementation of strings, arrays, maps, sets, JSON, regular expressions and the builtins, with each memory mode supplying only its storage
 - [x] Async/await (C++20 coroutines via cppcoro); object lifetimes across `await` are tested under AddressSanitizer
-- [x] Shared arrays, maps and sets (reference semantics in both memory modes; `new Array(n)` has `n` elements as in JavaScript)
+- [x] Shared arrays, maps and sets (reference semantics in both memory modes; `new Array(n)` has `n` elements, holding their type's default value rather than being empty)
 - [x] UTF-16 strings as in JavaScript, with JavaScript number formatting
 - [x] Closures (capture by reference, escaping closures, self-recursion, cycle detection GS303)
 - [x] Function hoisting optimization
@@ -606,13 +608,13 @@ pnpm dev
 - [x] Unions of several types (`string | number`, `Circle | Square`, `A | B | null`), held as `gs::Union` (a `std::variant`) and narrowed by `typeof`, `instanceof`, `"k" in v`, a literal `kind` (also in a `switch`) and `v === 'a'`; a field or method every member has works on the union itself; literal types (`'circle'`, `42`) are the string and number they stand for
 - [x] A union of subclasses asked with `instanceof` of their base class, and a union narrowed to some of its members (`typeof v !== 'boolean'`)
 - [x] `Error`, `TypeError` and `RangeError` as types, in unions (`Error | string`), fields (`Error | null`) and `instanceof`
-- [x] `Date` as a value: `new Date(ms)`, `new Date(y, m, d, ...)`, `new Date('2024-02-29T12:30:00Z')`, the getters and setters (UTC), `toISOString()`, in unions and fields
+- [x] `Date` as a value: `new Date(ms)`, `new Date(y, m, d, ...)`, `new Date('2024-02-29T12:30:00Z')`, the getters and setters (local time, in the zone of the machine or `TZ`, and the UTC ones), `toISOString()`, in unions and fields
 - [x] Everyday gaps found by running ordinary programs: `Object.keys/values/entries` (of a map, and of an object whose fields are known), `Math.max(...xs)`, `readonly T[]`, private names (`#x`), unions of literals (`'up' | 'down'`), `Number.isInteger` and the other statics of `Number`, `(n).toString(16)`, and errors of the program's own (`class NotFound extends Error`, thrown, caught, with `instanceof` and `message`)
 - [x] `JSON.stringify` of objects: object literals, interfaces, classes (with inherited fields), maps, tuples, optionals, unions and dates, nested to any depth; a field that holds nothing is left out, as `undefined` is. (`JSON.parse` is not implemented in the compiler's runtime: use `@goodscript/json`)
 - [x] Index signatures (`{ [key: string]: T }`, `Record<string, T>`) as maps: `o['a']`, `o.a`, `o['a'] = v`, object literals given where one is wanted, and `m.groups` as a whole
 - [x] Destructuring with a computed property of a map or by a known name (`const { [k]: v } = map`)
 - [x] `as const` arrays, `flatMap`, `at` of an array and of a string, interfaces and type literals with a call signature, arrays that mix types and `null`
-- [ ] Not compiled yet: `keyof` (and reading a field by a name held in a variable), `Symbol.iterator`; unions with other library types; `Date` in local time and `toLocaleString` formatting
+- [ ] Not compiled yet: `toLocaleString` formatting of a `Date`
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index`, `input` and its groups by name, as in `m.groups!.year`; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`
@@ -623,6 +625,7 @@ pnpm dev
 - [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, and interface-typed object literals
 - [x] Generics: functions, classes, interfaces and methods, classes with a base (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
 - [x] Everyday built-ins: `String()`, `Number()`, `Boolean()` and unary `+text`, `Array.from/of/isArray`, `new Map([[k, v]])`, `.keys()/.values()/.entries()` as arrays, `f(...tuple)`, `codePointAt`, interfaces that extend others, optional struct fields with `?.`, and `setTimeout`/`setInterval` with a single-threaded event loop (also a self-clearing interval)
+- [x] `Array(n).fill(v)`, `Array.from({ length: n }, f)`, the index in array callbacks, `*[Symbol.iterator]` on classes, `keyof` with reading and writing a field by a name, `Object.keys/values/entries` of an instance and of an enum, enum reverse mapping (`E[1]`), members of a value of a constrained type (`T extends { length: number }`), and unions holding a `Set`, `Map`, array or `RegExp`
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md))
 - [ ] The standard library in native mode: `@goodscript/core`, `json`, `io` and `http` are TypeScript on Node (`node:fs`, ...) and are not compiled to C++. Native programs get the runtime's own `FileSystem`, `FileSystemAsync` and HTTP classes, with different names and APIs. Make `File`, `Directory`, `Path` and the rest compile natively, by mapping each onto its C++ runtime counterpart or by giving it a C++ implementation
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")

@@ -13,11 +13,17 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | Construct | Notes |
 |---|---|
 | A class in a function that uses the function's variables | Such a class is moved to the module as it is, so what it captures has to be passed in. (A name clash is solved: `rename-locals.ts` renames the class in the text before lowering) |
+| `t[k]` with `T` and `K extends keyof T` | The result type depends on the field, so each struct and class would need a lookup by name that the template can call |
+| A tuple whose rest element is not the last (`[...number[], string]`) | The runtime's tuple is a `std::tuple` with the gathered array at its end |
+| A `[Symbol.iterator]` that is not a generator | A loop calls it as a generator; an iterator with `next()` needs an adapter |
 | Destructuring with a computed property `{ [k]: v }` | A `Map` and a key TypeScript knows (`const k = 'x'`) compile; any other object has no lookup to translate it to |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 
 ## Known approximations (they compile, but differ from JavaScript)
 
+- `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript leaves `undefined`.
+- `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as, not those a subclass adds.
+- `toString()` of a `Date` gives the ISO text, where JavaScript gives a local one.
 - A group of a regular expression that did not take part in a match reads as `""`, not `undefined`.
 - `toUpperCase` and `toLowerCase` map one letter to one letter, so `'ß'.toUpperCase()` stays `ß`.
 - A structural interface (no `extends`) is a plain struct: assigning one copies it, where JavaScript shares the reference.

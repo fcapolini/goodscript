@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <string>
 
 #include "string.hpp"
@@ -11,7 +12,8 @@ namespace gs {
 
 /**
  * A Date: a number of milliseconds since the Unix epoch, held as a value.
- * The getters are the UTC ones, and so are the ones named for local time (the time zone is UTC).
+ * As in JavaScript, getHours() and the like are in the time zone of the machine (TZ), getUTCHours()
+ * and the like are not.
  */
 class Date {
 public:
@@ -25,7 +27,7 @@ public:
   explicit Date(double ms) : ms_(std::trunc(ms)) {}
   Date(double year, double month, double day = 1, double hours = 0, double minutes = 0,
        double seconds = 0, double ms = 0)
-      : ms_(utc(year, month, day, hours, minutes, seconds, ms)) {}
+      : ms_(fromLocal(utc(year, month, day, hours, minutes, seconds, ms))) {}
 
   static double UTC(double year, double month, double day = 1, double hours = 0, double minutes = 0,
                     double seconds = 0, double ms = 0) {
@@ -43,7 +45,16 @@ public:
     if (got == 1) { mo = 1; d = 1; }
     if (got == 2) d = 1;
     size_t at = s.find_first_of("T ");
+    bool local = at != std::string::npos;
+    double offset = 0;
     if (at != std::string::npos) {
+      size_t zone = s.find_first_of("Z+-", at);
+      if (zone != std::string::npos) {
+        local = false;
+        int zh = 0, zm = 0;
+        if (s[zone] != 'Z' && std::sscanf(s.c_str() + zone + 1, "%2d:%2d", &zh, &zm) >= 1)
+          offset = (s[zone] == '+' ? 1 : -1) * (zh * 60 + zm) * 60000.0;
+      }
       int g = std::sscanf(s.c_str() + at + 1, "%d:%d:%d", &h, &mi, &sec);
       if (g < 2) return std::nan("");
       size_t dot = s.find('.', at);
@@ -54,53 +65,50 @@ public:
         while (digits++ < 3) frac *= 10;
       }
     }
-    return utc(y, mo - 1, d, h, mi, sec, frac);
+    double ms = utc(y, mo - 1, d, h, mi, sec, frac);
+    return local ? fromLocal(ms) : ms - offset;
   }
 
-  double setFullYear(double year) { return set(year, getMonth(), getDate()); }
-  double setMonth(double month) { return set(getFullYear(), month, getDate()); }
-  double setDate(double day) { return set(getFullYear(), getMonth(), day); }
-  double setHours(double h) { return setTimeOfDay(h, getMinutes(), getSeconds(), getMilliseconds()); }
-  double setMinutes(double m) { return setTimeOfDay(getHours(), m, getSeconds(), getMilliseconds()); }
-  double setSeconds(double s) { return setTimeOfDay(getHours(), getMinutes(), s, getMilliseconds()); }
-  double setMilliseconds(double ms) { return setTimeOfDay(getHours(), getMinutes(), getSeconds(), ms); }
-  double setUTCFullYear(double v) { return setFullYear(v); }
-  double setUTCMonth(double v) { return setMonth(v); }
-  double setUTCDate(double v) { return setDate(v); }
-  double setUTCHours(double v) { return setHours(v); }
-  double setUTCMinutes(double v) { return setMinutes(v); }
-  double setUTCSeconds(double v) { return setSeconds(v); }
-  double setUTCMilliseconds(double v) { return setMilliseconds(v); }
+  double setFullYear(double year) { return setLocal(year, getMonth(), getDate(), timeOf(local())); }
+  double setMonth(double month) { return setLocal(getFullYear(), month, getDate(), timeOf(local())); }
+  double setDate(double day) { return setLocal(getFullYear(), getMonth(), day, timeOf(local())); }
+  double setHours(double h) { return setLocalTime(h, getMinutes(), getSeconds(), getMilliseconds()); }
+  double setMinutes(double m) { return setLocalTime(getHours(), m, getSeconds(), getMilliseconds()); }
+  double setSeconds(double s) { return setLocalTime(getHours(), getMinutes(), s, getMilliseconds()); }
+  double setMilliseconds(double ms) { return setLocalTime(getHours(), getMinutes(), getSeconds(), ms); }
+  double setUTCFullYear(double v) { return setUTC(v, getUTCMonth(), getUTCDate(), timeOf(ms_)); }
+  double setUTCMonth(double v) { return setUTC(getUTCFullYear(), v, getUTCDate(), timeOf(ms_)); }
+  double setUTCDate(double v) { return setUTC(getUTCFullYear(), getUTCMonth(), v, timeOf(ms_)); }
+  double setUTCHours(double v) { return setUTCTime(v, getUTCMinutes(), getUTCSeconds(), getUTCMilliseconds()); }
+  double setUTCMinutes(double v) { return setUTCTime(getUTCHours(), v, getUTCSeconds(), getUTCMilliseconds()); }
+  double setUTCSeconds(double v) { return setUTCTime(getUTCHours(), getUTCMinutes(), v, getUTCMilliseconds()); }
+  double setUTCMilliseconds(double v) { return setUTCTime(getUTCHours(), getUTCMinutes(), getUTCSeconds(), v); }
 
   double getTime() const { return ms_; }
   double valueOf() const { return ms_; }
-  double getFullYear() const { return civil().year; }
-  double getMonth() const { return civil().month - 1; }
-  double getDate() const { return civil().day; }
-  double getDay() const {
-    double days = std::floor(ms_ / 86400000.0);
-    double d = std::fmod(days + 4, 7);
-    return d < 0 ? d + 7 : d;
-  }
-  double getHours() const { return std::floor(timeOfDay() / 3600000.0); }
-  double getMinutes() const { return std::fmod(std::floor(timeOfDay() / 60000.0), 60); }
-  double getSeconds() const { return std::fmod(std::floor(timeOfDay() / 1000.0), 60); }
-  double getMilliseconds() const { return std::fmod(timeOfDay(), 1000); }
-  double getUTCFullYear() const { return getFullYear(); }
-  double getUTCMonth() const { return getMonth(); }
-  double getUTCDate() const { return getDate(); }
-  double getUTCDay() const { return getDay(); }
-  double getUTCHours() const { return getHours(); }
-  double getUTCMinutes() const { return getMinutes(); }
-  double getUTCSeconds() const { return getSeconds(); }
-  double getUTCMilliseconds() const { return getMilliseconds(); }
-  double getTimezoneOffset() const { return 0; }
+  double getFullYear() const { return civil(local()).year; }
+  double getMonth() const { return civil(local()).month - 1; }
+  double getDate() const { return civil(local()).day; }
+  double getDay() const { return weekday(local()); }
+  double getHours() const { return std::floor(timeOf(local()) / 3600000.0); }
+  double getMinutes() const { return std::fmod(std::floor(timeOf(local()) / 60000.0), 60); }
+  double getSeconds() const { return std::fmod(std::floor(timeOf(local()) / 1000.0), 60); }
+  double getMilliseconds() const { return std::fmod(timeOf(local()), 1000); }
+  double getUTCFullYear() const { return civil(ms_).year; }
+  double getUTCMonth() const { return civil(ms_).month - 1; }
+  double getUTCDate() const { return civil(ms_).day; }
+  double getUTCDay() const { return weekday(ms_); }
+  double getUTCHours() const { return std::floor(timeOf(ms_) / 3600000.0); }
+  double getUTCMinutes() const { return std::fmod(std::floor(timeOf(ms_) / 60000.0), 60); }
+  double getUTCSeconds() const { return std::fmod(std::floor(timeOf(ms_) / 1000.0), 60); }
+  double getUTCMilliseconds() const { return std::fmod(timeOf(ms_), 1000); }
+  double getTimezoneOffset() const { return -offsetAt(ms_) / 60000.0; }
 
   double setTime(double ms) { ms_ = std::trunc(ms); return ms_; }
 
   String toISOString() const {
-    Civil c = civil();
-    double t = timeOfDay();
+    Civil c = civil(ms_);
+    double t = timeOf(ms_);
     char buffer[48];
     std::snprintf(buffer, sizeof buffer, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", (int)c.year, (int)c.month,
                   (int)c.day, (int)(t / 3600000), (int)std::fmod(t / 60000, 60), (int)std::fmod(t / 1000, 60),
@@ -113,25 +121,53 @@ public:
 private:
   double ms_;
 
-  double set(double year, double month, double day) {
-    ms_ = utc(year, month, day, 0, 0, 0, 0) + timeOfDay();
+  struct Civil { double year, month, day; };
+
+  /** How far ahead of UTC the machine's time zone is at an instant, in milliseconds */
+  static double offsetAt(double ms) {
+    if (std::isnan(ms)) return ms;
+    std::time_t seconds = static_cast<std::time_t>(std::floor(ms / 1000.0));
+    std::tm parts{};
+    localtime_r(&seconds, &parts);
+    return static_cast<double>(parts.tm_gmtoff) * 1000.0;
+  }
+  /** The instant at which the machine's clock shows a time (given as if it were UTC) */
+  static double fromLocal(double wall) {
+    double guess = wall - offsetAt(wall);
+    return wall - offsetAt(guess);
+  }
+  double local() const { return ms_ + offsetAt(ms_); }
+
+  double setLocal(double year, double month, double day, double time) {
+    ms_ = fromLocal(utc(year, month, day, 0, 0, 0, 0) + time);
     return ms_;
   }
-  double setTimeOfDay(double h, double m, double s, double ms) {
+  double setUTC(double year, double month, double day, double time) {
+    ms_ = utc(year, month, day, 0, 0, 0, 0) + time;
+    return ms_;
+  }
+  double setLocalTime(double h, double m, double s, double ms) {
+    double day = std::floor(local() / 86400000.0) * 86400000.0;
+    ms_ = fromLocal(day + h * 3600000.0 + m * 60000.0 + s * 1000.0 + ms);
+    return ms_;
+  }
+  double setUTCTime(double h, double m, double s, double ms) {
     ms_ = std::floor(ms_ / 86400000.0) * 86400000.0 + h * 3600000.0 + m * 60000.0 + s * 1000.0 + ms;
     return ms_;
   }
 
-  struct Civil { double year, month, day; };
-
-  double timeOfDay() const {
-    double t = std::fmod(ms_, 86400000.0);
+  static double timeOf(double ms) {
+    double t = std::fmod(ms, 86400000.0);
     return t < 0 ? t + 86400000.0 : t;
+  }
+  static double weekday(double ms) {
+    double d = std::fmod(std::floor(ms / 86400000.0) + 4, 7);
+    return d < 0 ? d + 7 : d;
   }
 
   // Days since the epoch to a civil date (Howard Hinnant's algorithm)
-  Civil civil() const {
-    long long z = (long long)std::floor(ms_ / 86400000.0) + 719468;
+  static Civil civil(double ms) {
+    long long z = (long long)std::floor(ms / 86400000.0) + 719468;
     long long era = (z >= 0 ? z : z - 146096) / 146097;
     long long doe = z - era * 146097;
     long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;

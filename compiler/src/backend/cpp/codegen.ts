@@ -178,7 +178,7 @@ export class CppCodegen {
       program.modules.flatMap(m => m.declarations)
         .filter((d): d is IRClassDecl => d.kind === 'class')
         .filter(d => this.mode === 'ownership' &&
-          this.usesThisAsValue([d.methods, constructorOf(d), d.fields]))
+          this.usesThisAsValue([d.methods, constructorOf(d), d.fields]) || d.methods.some(m => this.holdsItself(m)))
         .map(d => this.hierarchy.rootClass(d).name)
     );
     const files = new Map<string, string>();
@@ -487,7 +487,7 @@ export class CppCodegen {
     // (an Error of the program's own is a gs::Error with more to it)
     if (cls.extends && VALUE_CLASSES.has(cls.extends)) bases.unshift(`public gs::${cls.extends}`);
     if (this.sharedThisRoots.has(cls.name)) {
-      bases.push(`public std::enable_shared_from_this<${this.sanitizeIdentifier(cls.name)}>`);
+      bases.push(`public std::enable_shared_from_this<${this.ownName(cls)}>`);
     }
     const inheritance = bases.length > 0 ? ` : ${bases.join(', ')}` : '';
     const related = this.hierarchy.isRelated(cls);
@@ -509,6 +509,9 @@ export class CppCodegen {
 
     // Methods
     for (const method of cls.methods) {
+      if (this.holdsItself(method)) {
+        this.emit(`${this.generateCppType(method.returnType)} ${this.generatorBody(method.name)}(${this.generateDeclaredParams(method.params)});`);
+      }
       const modifier = method.isStatic ? 'static ' : related ? 'virtual ' : '';
       const returnType = this.generateCppType(method.returnType);
       const params = this.generateDeclaredParams(method.params);
@@ -731,6 +734,12 @@ export class CppCodegen {
     this.currentFunctionReturnType = previousReturnType;
   }
 
+  /** A class as it names itself: with its type parameters, if it has them */
+  private ownName(cls: IRClassDecl): string {
+    const params = cls.typeParams?.length ? `<${cls.typeParams.map(p => p.name).join(', ')}>` : '';
+    return this.sanitizeIdentifier(cls.name) + params;
+  }
+
   private generateSharedThis(): string {
     const cls = this.currentClass;
     if (!cls) return 'this';
@@ -739,8 +748,7 @@ export class CppCodegen {
         `Cannot compile '${cls.name}' in ownership mode: 'this' is stored or passed on in its constructor, before the object can be shared.`
       );
     }
-    const name = this.sanitizeIdentifier(cls.name);
-    return `std::static_pointer_cast<${name}>(this->shared_from_this())`;
+    return `std::static_pointer_cast<${this.ownName(cls)}>(this->shared_from_this())`;
   }
 
   /** Does a class, outside member access, use 'this' as a value? */
@@ -952,6 +960,16 @@ export class CppCodegen {
     }
   }
 
+  /** In ownership mode nothing else keeps an object alive while a generator of its own runs */
+  private holdsItself(method: IRMethod): boolean {
+    return this.mode === 'ownership' && !method.isStatic && !method.typeParams?.length &&
+      method.returnType.kind === 'generator' && !method.returnType.async;
+  }
+
+  private generatorBody(method: string): string {
+    return `gs_body_${this.methodName(method)}`;
+  }
+
   private generateMethodDefinition(cls: IRClassDecl, method: IRMethod): void {
     const savedClass = this.currentClass;
     const savedBase = this.currentBaseClass;
@@ -967,7 +985,18 @@ export class CppCodegen {
 
     if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
     if (method.typeParams?.length) this.emit(this.templateHead(method.typeParams));
-    this.emit(`${returnType} ${staticMod}${this.methodName(method.name)}(${params}) {`);
+    let name = this.methodName(method.name);
+    if (this.holdsItself(method)) {
+      // the method gives the generator that runs its body, which keeps the object it reads
+      const args = method.params.map(p => this.sanitizeIdentifier(p.name)).join(', ');
+      this.emit(`${returnType} ${staticMod}${name}(${params}) {`);
+      this.emit(`  return gs::holding(this->weak_from_this().lock(), this->${this.generatorBody(method.name)}(${args}));`);
+      this.emit('}');
+      this.emit('');
+      if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
+      name = this.generatorBody(method.name);
+    }
+    this.emit(`${returnType} ${staticMod}${name}(${params}) {`);
     this.indent++;
     this.emitCellParams(method.params);
     this.generateFunctionBody(method.body, method.async, method.returnType.kind === 'generator');
@@ -2071,6 +2100,10 @@ export class CppCodegen {
           const args = expr.arguments.slice(2).map(a => this.generateExpression(a)).join(', ');
           return `gs::visit(${this.generateExpression(expr.arguments[0])}, [&](auto& gs_a) { return gs::deref(gs_a).${name}(${args}); })`;
         }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_newArray' && expr.arguments.length === 1) {
+          const element = this.elementCppType(expr.callee.typeArgs![0]);
+          return `gs::Array<${element}>(static_cast<int>(${this.generateExpression(expr.arguments[0])}))`;
+        }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_toArray' && expr.arguments.length === 1) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::toArray<${element}>(${this.generateExpression(expr.arguments[0])})`;
@@ -2300,6 +2333,15 @@ export class CppCodegen {
           return `gs::console::${member}`;
         }
         
+        // x.name of a T: whatever T turns out to be, a class (name_), a struct (name) or a built-in (name())
+        if (expr.object.type.kind === 'typeParam' && (expr.field || expr.type.kind !== 'function')) {
+          const call = member === 'length' || member === 'size'
+            ? `if constexpr (requires { gs::deref(gs_o).${member}(); }) return gs::deref(gs_o).${member}(); else ` : '';
+          return `[](auto&& gs_o) -> decltype(auto) { ${call}` +
+            `if constexpr (requires { gs::deref(gs_o).${member}_; }) return (gs::deref(gs_o).${member}_); ` +
+            `else return (gs::deref(gs_o).${member}); }(${obj})`;
+        }
+
         // In C++, Map.size and Array.length are methods that need ()
         // String.length is also a method in our C++ String class
         // Check the type to determine if this is a Map/Array/String or a struct field
@@ -3132,7 +3174,9 @@ export class CppCodegen {
   private generateParam(param: IRParam): string {
     const name = this.sanitizeIdentifier(param.name);
     // A shared parameter is copied into its cell under its own name
-    return `${this.generateCppType(param.type)} ${param.cell ? `gs_arg_${name}` : name}`;
+    // (a lambda's parameter nothing is known of, such as `_` in Array.from({ length }, (_, i) => i))
+    const type = this.generateCppType(param.type);
+    return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
   }
 
   /** A variable that closures share, and the name the code uses for it */

@@ -34,6 +34,15 @@ template<typename R> struct PromiseWrap {
 
 namespace detail {
 /** What an array of strings that a regular expression made also knows: where the match was, and in what */
+/** A callback of map, filter and the like, given the element and, if it takes one, its index */
+template<typename Fn, typename T>
+decltype(auto) visitElement(Fn& callback, const T& element, std::size_t index) {
+  if constexpr (requires { callback(element, static_cast<int>(index)); }) return callback(element, static_cast<int>(index));
+  else if constexpr (requires { callback(element); }) return callback(element);
+  // () => x: as in JavaScript, what a callback does not name it is not given
+  else return callback();
+}
+
 template<typename T> struct MatchInfo {};
 template<> struct MatchInfo<String> {
   int matchIndex_ = -1;
@@ -249,6 +258,15 @@ public:
     return static_cast<int>(impl_->size());
   }
   
+  /** arr.fill(value, start, end): every element from start up to end becomes value */
+  Array<T> fill(const T& value, std::optional<int> start = std::nullopt, std::optional<int> end = std::nullopt) const {
+    int len = static_cast<int>(impl_->size());
+    int from = !start ? 0 : *start < 0 ? std::max(0, len + *start) : std::min(*start, len);
+    int to = !end ? len : *end < 0 ? std::max(0, len + *end) : std::min(*end, len);
+    for (int i = from; i < to; ++i) (*impl_)[static_cast<size_t>(i)] = value;
+    return *this;
+  }
+
   /**
    * Returns a shallow copy of a portion of the array.
    * Equivalent to TypeScript: arr.slice(start, end)
@@ -310,16 +328,16 @@ public:
    * Equivalent to TypeScript: arr.map(callback)
    */
   template<typename Fn>
-  auto map(Fn&& callback) const -> Array<typename detail::PromiseWrap<decltype(callback(std::declval<T>()))>::type> {
+  auto map(Fn&& callback) const -> Array<typename detail::PromiseWrap<decltype(detail::visitElement(callback, std::declval<const T&>(), 0))>::type> {
     const Array self = *this;
-    using Given = decltype(callback(std::declval<T>()));
+    using Given = decltype(detail::visitElement(callback, std::declval<const T&>(), 0));
     using ResultType = typename detail::PromiseWrap<Given>::type;
     Array<ResultType> result;
     result.impl_->reserve(self.impl_->size());
     
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      result.impl_->push_back(detail::PromiseWrap<Given>::wrap(callback(element)));
+      result.impl_->push_back(detail::PromiseWrap<Given>::wrap(detail::visitElement(callback, element, i)));
     }
     
     return result;
@@ -336,7 +354,7 @@ public:
     
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (callback(element)) {
+      if (detail::visitElement(callback, element, i)) {
         result.impl_->push_back(element);
       }
     }
@@ -376,7 +394,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (!callback(element)) return false;
+      if (!detail::visitElement(callback, element, i)) return false;
     }
     return true;
   }
@@ -390,7 +408,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (callback(element)) return true;
+      if (detail::visitElement(callback, element, i)) return true;
     }
     return false;
   }
@@ -404,7 +422,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (callback(element)) return element;
+      if (detail::visitElement(callback, element, i)) return element;
     }
     return std::nullopt;
   }
@@ -419,7 +437,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (callback(element)) return static_cast<int>(i);
+      if (detail::visitElement(callback, element, i)) return static_cast<int>(i);
     }
     return -1;
   }
@@ -491,7 +509,12 @@ public:
     for (std::size_t i = 0; i < self.impl_->size(); ++i) {
       if (i > 0) result += separator;
       const T& element = (*self.impl_)[i];
-      if constexpr (requires { String::from(element); }) {
+      if constexpr (requires { element.valueless_by_exception(); }) {
+        // a union: whichever it holds
+        std::visit([&](const auto& held) {
+          if constexpr (requires { String::from(held); }) result += String::from(held);
+        }, element);
+      } else if constexpr (requires { String::from(element); }) {
         result += String::from(element);
       } else {
         std::ostringstream out;
@@ -552,7 +575,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      callback(element);
+      detail::visitElement(callback, element, i);
     }
   }
   
@@ -576,10 +599,11 @@ public:
   /** xs.flatMap(f): what f gives for each element, one level flattened */
   template<typename Fn>
   auto flatMap(Fn&& callback) const {
-    using Inner = decltype(callback(std::declval<T>()));
+    using Inner = decltype(detail::visitElement(callback, std::declval<const T&>(), 0));
     Array<typename Inner::value_type> result;
+    std::size_t index = 0;
     for (const auto& element : *impl_) {
-      auto inner = callback(element);
+      auto inner = detail::visitElement(callback, element, index++);
       for (int i = 0; i < static_cast<int>(inner.length()); i++) result.push(inner.get_or_default(i));
     }
     return result;
