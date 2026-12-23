@@ -72,6 +72,62 @@ for (const c of 'a😀') console.log(c, c.length);
 const m = new Map<string, number>(); for (const c of 'abca') m.set(c, (m.get(c) ?? 0) + 1);
 console.log(m.get('a'), m.size);
 `, ['h', 'i', 'O', 'K', '5 3', 'a 1', '😀 2', '2 3']],
+  ['answer whether a variable given an element got one', `
+const xs = [0, 1];
+const x = xs[9];
+console.log(x === undefined, x !== undefined, x ?? 7);
+const y = xs[0];
+console.log(y === undefined, y ?? 7);
+const [p, q, r] = xs;
+console.log(p === undefined, q ?? 5, r === undefined, r ?? 5);
+const s: string = 'ab';
+const c = s[5]; console.log(c ?? '-', undefined === c);
+const rec: { [k: string]: number } = { a: 0 };
+const v = rec['z'], w = rec['a'];
+console.log(v === undefined, w === undefined, w ?? 4);
+function f(list: string[], i: number): string {
+  const item = list[i]
+  if (item === undefined) return 'none';
+  return item.toUpperCase();
+}
+console.log(f(['a', ''], 0), f(['a', ''], 1) === '', f([], 0));
+const typed: number = xs[4]; console.log(typed ?? 'typed');
+`, ['true false 7', 'false 0', 'false 1 true 5', '- true', 'true false 0', 'A true none', 'typed']],
+  ['evaluate what an element is read with only once', `
+let calls = 0;
+function make(): number[] { calls++; return [1, 2]; }
+const a = make()[1];
+const b = make()[5];
+console.log(a === undefined, b ?? 'no', calls);
+let i = 0;
+const xs = [3];
+const c = xs[i++], d = 1;
+console.log(c, i);
+function g(): void {
+  let j = 0;
+  const e = xs[j++];
+  const [h] = make();
+  console.log(e === undefined, j, h ?? 9, calls);
+}
+g();
+class Item { constructor(public n: number) {} }
+const items: Item[] = [new Item(1)];
+const it0 = items[0]; const it1 = items[1];
+console.log(it0 === undefined, it1 === undefined, (it1 ?? new Item(5)).n);
+function h(n: number[]): number { const k = n[2]; const get = () => k ?? -1; return get(); }
+console.log(h([1]), h([1, 2, 0]));
+switch (calls) { default: const z = xs[7]; console.log(z === undefined); }
+for (let k = 0; k < 3; k++) { const e = xs[k]; if (e !== undefined) console.log('got', e); }
+`, ['false no 2', '3 1', 'false 1 1 3', 'false true 5', '-1 0', 'true', 'got 3']],
+  ['answer it for module variables, and along a chain of them', `
+export const xs = [1];
+export const x = xs[9];
+const y = xs[0]
+const z = xs[5];
+function f(): boolean { return x === undefined; }
+class C { m(): number { return x ?? y ?? 3; } n(): number { return z ?? x ?? xs[7] ?? 4; } }
+console.log(f(), new C().m(), new C().n());
+`, ['true 1 4']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Coalescing and characters (%s)', mode => {
@@ -82,8 +138,12 @@ describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Coalescing and 
     expect(cpp.run(source, mode)).toEqual(expected);
   }, 120000);
 
-  it.each(['??', '??='])('should refuse %s on an element kept in a variable', operator => {
-    const source = `const xs = [1]; let x = xs[9]; x ${operator} 2; console.log(x);`;
+  it.each([
+    ['??', 'x = 3; console.log(x ?? 2);'],
+    ['===', 'x = 3; console.log(x === undefined);'],
+    ['??=', 'x ??= 2; console.log(x);'],
+  ])('should refuse %s on an element variable that is given another value', (_, use) => {
+    const source = `const xs = [1]; let x = xs[9]; ${use}`;
     expect(() => cpp.generate(source, mode)).toThrow(/was read from an element/);
   });
 });

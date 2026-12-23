@@ -149,7 +149,7 @@ export function loopOf(declaration: ts.Declaration): ts.ForStatement | undefined
 }
 
 /** Is the name given a new value here? */
-function isAssigned(name: ts.Identifier): boolean {
+export function isAssigned(name: ts.Identifier): boolean {
   let target: ts.Expression = name;
   while (ts.isParenthesizedExpression(target.parent) || ts.isNonNullExpression(target.parent)) {
     target = target.parent;

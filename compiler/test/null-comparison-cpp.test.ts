@@ -108,7 +108,8 @@ console.log(annotated === undefined);
 // an element kept in a variable is the default there, so asking it would answer wrongly
 const kept = `
 const xs = [1];
-const item = xs[5];
+let item = xs[5];
+item = 2;
 console.log(item === undefined);
 `;
 
@@ -120,7 +121,7 @@ describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Comparing with 
     expect(cpp.run(source, mode)).toEqual(expected);
   }, 120000);
 
-  it('should refuse to ask a variable given an element whether there was one', () => {
+  it('should refuse to ask a variable given an element and then another value', () => {
     expect(() => cpp.generate(kept, mode)).toThrow(/test the element itself/);
   });
 });

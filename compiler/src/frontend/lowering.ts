@@ -5,7 +5,8 @@
  */
 
 import ts from 'typescript';
-import { withLocalClassesRenamed } from './rename-locals.js';
+import { withEdits, withLocalClassesRenamed } from './rename-locals.js';
+import { keptElementEdits } from './kept-elements.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
@@ -189,7 +190,8 @@ export class IRLowering {
   }
 
   lower(original: ts.Program): IRProgram {
-    const program = withLocalClassesRenamed(original);
+    const renamed = withLocalClassesRenamed(original);
+    const program = withEdits(renamed, keptElementEdits(renamed));
     this.typeChecker = program.getTypeChecker();
     const options = program.getCompilerOptions();
     this.strictNulls = options.strictNullChecks ?? options.strict ?? false;
@@ -3153,6 +3155,7 @@ export class IRLowering {
     // in a ?? b ?? c, what a ?? b comes to is missing when b is
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
         value.kind === 'binary' && value.op === BinaryOp.Coalesce) {
+      this.checkKeptValue(node.right, value.right, sourceFile);
       const right = this.orMissing(node.right, value.right, sourceFile);
       return right === value.right ? value : { ...value, right, type: right.type };
     }

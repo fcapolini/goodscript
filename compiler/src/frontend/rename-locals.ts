@@ -146,18 +146,23 @@ export function applyRenames(text: string, edits: Array<[number, number, string]
 
 /** The program, or another with the same files where the classes in functions have names that are free */
 export function withLocalClassesRenamed(program: ts.Program): ts.Program {
-  const renames = localClassRenames(program);
-  if (renames.size === 0) return program;
+  return withEdits(program, localClassRenames(program));
+}
+
+/** The program, or another with the edits made in its files */
+export function withEdits(program: ts.Program, edits: Map<string, Array<[number, number, string]>>): ts.Program {
+  if (edits.size === 0) return program;
   const options = program.getCompilerOptions();
   const host = ts.createCompilerHost(options);
   const original = host.getSourceFile.bind(host);
   host.getSourceFile = (fileName, languageVersion, ...rest) => {
     const file = program.getSourceFile(fileName);
-    const edits = renames.get(fileName);
-    if (file && edits) {
-      return ts.createSourceFile(fileName, applyRenames(file.text, edits), languageVersion, true);
+    const changes = edits.get(fileName);
+    if (file && changes) {
+      return ts.createSourceFile(fileName, applyRenames(file.text, changes), languageVersion, true);
     }
-    return original(fileName, languageVersion, ...rest);
+    // A file that was given as text, not read from disk, is taken as it was
+    return file && !file.isDeclarationFile ? file : original(fileName, languageVersion, ...rest);
   };
   return ts.createProgram(program.getRootFileNames(), options, host);
 }
