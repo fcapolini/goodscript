@@ -73,7 +73,6 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
 * `yield*` inside an expression (as a statement, `yield* items;`, it works: a generator has no return value to give)
-* two namespaces that declare the same name (a namespace is only a name for a group of declarations: its members are declared once, in the module)
 * destructuring with a computed property of an object that is not a map (a map, and a name that is known such as a `const`, do compile), and a tuple whose rest element is not the last
 * a class declared inside a function that uses the function's variables (one whose name is taken, by the module or by another function's class, is renamed)
 * a method of an object literal that uses `this` (write a class)
@@ -470,7 +469,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1590 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1597 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -487,7 +486,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1590 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1597 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**

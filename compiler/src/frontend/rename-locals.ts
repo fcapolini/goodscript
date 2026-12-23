@@ -11,38 +11,65 @@ import ts from 'typescript';
 export function localClassRenames(program: ts.Program): Map<string, Array<[number, number, string]>> {
   const checker = program.getTypeChecker();
   const edits = new Map<string, Array<[number, number, string]>>();
+  const symbolNames = new Map<ts.Symbol, string>();
   const files = program.getSourceFiles().filter(f => !f.isDeclarationFile);
 
   // What the modules declare at the top, and every name already in use
   const taken = new Set<string>();
-  const locals: Array<{ node: ts.ClassDeclaration; file: ts.SourceFile }> = [];
-  for (const file of files) {
-    for (const statement of file.statements) {
-      if ((ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement) ||
-           ts.isInterfaceDeclaration(statement) || ts.isEnumDeclaration(statement) ||
-           ts.isTypeAliasDeclaration(statement)) && statement.name) taken.add(statement.name.text);
+  const renamed: Array<{ name: ts.Identifier; file: ts.SourceFile }> = [];
+  const namedDeclaration = (statement: ts.Node): ts.Identifier[] => {
+    if ((ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement) ||
+         ts.isInterfaceDeclaration(statement) || ts.isEnumDeclaration(statement) ||
+         ts.isTypeAliasDeclaration(statement)) && statement.name) return [statement.name];
+    if (ts.isVariableStatement(statement)) {
+      return statement.declarationList.declarations.map(d => d.name).filter(ts.isIdentifier);
     }
+    return [];
+  };
+  for (const file of files) {
+    // The module's own, then those of its namespaces, which the module declares too
+    const visitBlock = (statements: readonly ts.Node[], inNamespace: boolean): void => {
+      for (const statement of statements) {
+        if (ts.isModuleDeclaration(statement) && statement.body && ts.isModuleBlock(statement.body) &&
+            !(ts.getCombinedModifierFlags(statement) & ts.ModifierFlags.Ambient)) {
+          visitBlock(statement.body.statements, true);
+          continue;
+        }
+        for (const name of namedDeclaration(statement)) {
+          if (!inNamespace) taken.add(name.text);
+          else renamed.push({ name, file });
+        }
+      }
+    };
+    visitBlock(file.statements, false);
     const visit = (node: ts.Node, inFunction: boolean): void => {
-      if (ts.isClassDeclaration(node) && node.name && inFunction) locals.push({ node, file });
+      if (ts.isClassDeclaration(node) && node.name && inFunction) renamed.push({ name: node.name, file });
       ts.forEachChild(node, child => visit(child, inFunction || ts.isFunctionLike(node)));
     };
     visit(file, false);
   }
   const everyName = new Set<string>(taken);
-  for (const { node } of locals) everyName.add(node.name!.text);
+  for (const { name } of renamed) everyName.add(name.text);
 
-  const used = new Set<string>();
-  for (const { node, file } of locals) {
-    const name = node.name!.text;
-    if (!taken.has(name) && !used.has(name)) { used.add(name); continue; }
+  const used = new Set<string>(taken);
+  for (const { name: identifier } of renamed) {
+    const name = identifier.text;
+    // (an overload or a merged declaration has the same name and the same symbol: one name)
+    const symbol = checker.getSymbolAtLocation(identifier);
+    if (symbol && symbolNames.has(symbol)) continue;
+    if (!used.has(name)) {
+      used.add(name);
+      if (symbol) symbolNames.set(symbol, name);
+      continue;
+    }
+    if (!symbol) continue;
     let n = 2;
     while (everyName.has(`${name}_${n}`)) n++;
     const fresh = `${name}_${n}`;
     everyName.add(fresh);
     used.add(fresh);
+    symbolNames.set(symbol, fresh);
 
-    const symbol = checker.getSymbolAtLocation(node.name!);
-    if (!symbol) continue;
     for (const other of files) {
       const visit = (child: ts.Node): void => {
         if (ts.isIdentifier(child) && child.text === name && checker.getSymbolAtLocation(child) === symbol) {
@@ -54,7 +81,6 @@ export function localClassRenames(program: ts.Program): Map<string, Array<[numbe
       };
       visit(other);
     }
-    void file;
   }
   return edits;
 }
