@@ -13,7 +13,6 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | Construct | Notes |
 |---|---|
 | A class in a function that uses the function's variables | Such a class is moved to the module as it is, so what it captures has to be passed in. (A name clash is solved: `rename-locals.ts` renames the class in the text before lowering) |
-| `const empty = {}` | An object literal with no properties and no type to say what it is: does not compile |
 | `t[k]` with `T` and `K extends keyof T` | The result type depends on the field, so each struct and class would need a lookup by name that the template can call |
 | A tuple whose rest element is not the last (`[...number[], string]`) | The runtime's tuple is a `std::tuple` with the gathered array at its end |
 | A `[Symbol.iterator]` that is not a generator | A loop calls it as a generator; an iterator with `next()` needs an adapter |

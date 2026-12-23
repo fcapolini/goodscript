@@ -4044,6 +4044,9 @@ export class IRLowering {
     if (ts.isTypeOperatorNode(typeNode) && typeNode.operator === ts.SyntaxKind.ReadonlyKeyword) {
       return this.lowerTypeNode(typeNode.type, sourceFile);
     }
+    // {} is an object with nothing in it
+    if (ts.isTypeLiteralNode(typeNode) && typeNode.members.length === 0) return types.struct([]);
+
     // { [key: string]: T } and Record<string, T> are maps
     if (ts.isTypeLiteralNode(typeNode) && typeNode.members.length === 1 && ts.isIndexSignatureDeclaration(typeNode.members[0])) {
       const signature = typeNode.members[0];
@@ -4666,6 +4669,7 @@ export class IRLowering {
           });
           return types.struct(fields);
         }
+        if (this.isEmptyObjectType(tsType)) return types.struct([]);
       } catch (e) {
         // If we hit a stack overflow or other error during type analysis,
         // just return void rather than crashing
@@ -4674,6 +4678,17 @@ export class IRLowering {
     }
     
     return types.void();
+  }
+
+  /**
+   * `{}` as the program writes it: an object with nothing in it. (What TypeScript
+   * makes of a narrowed unknown is also `{}`, but nothing in the program declares that.)
+   */
+  private isEmptyObjectType(type: ts.Type): boolean {
+    if (type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0 ||
+        this.typeChecker.getIndexInfosOfType(type).length > 0) return false;
+    return !!type.symbol?.declarations?.some(d => !d.getSourceFile().isDeclarationFile &&
+      (ts.isObjectLiteralExpression(d) || ts.isTypeLiteralNode(d) || ts.isInterfaceDeclaration(d)));
   }
 
   private lowerTemplateExpression(node: ts.TemplateExpression | ts.NoSubstitutionTemplateLiteral, sourceFile: ts.SourceFile): IRExpr {

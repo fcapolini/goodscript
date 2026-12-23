@@ -244,6 +244,23 @@ const rec: { [k: string]: number } = { a: 1 }; console.log(\`\${rec}\`);
 const u: (number | [number, number])[] = [1, [2, 3]]; console.log(\`\${u}\`, String(u[1]));
 let v: string | number[] = [1, 2]; console.log(\`\${v}\`); v = 's'; console.log(\`\${v}\`);
 `, ['1,2,3 2,3', '1,2', 's']],
+  ['take {} as an object with nothing in it', `
+const empty = {}; console.log(empty, String(empty), \`\${empty}\`, JSON.stringify(empty), Object.keys(empty).length);
+`, ['{} [object Object] [object Object] {} 0']],
+  ['pass {} around as any other object', `
+let a = {}; a = {}; console.log(a, [a, {}]);
+const list = [{}, {}]; console.log(list.length, list);
+function f(o: {}): string { return String(o); } console.log(f({}));
+interface E {} const e: E = {}; const es: E[] = [e, {}]; console.log(e, es.length);
+function g(): {} { return {}; } console.log(g());
+const n = { inner: {} }; console.log(n, JSON.stringify(n));
+if (empty()) console.log('truthy'); function empty() { return {}; }
+`, ['{} [ {}, {} ]', '2 [ {}, {} ]', '[object Object]', '{} 2', '{}', '{ inner: {} } {"inner":{}}', 'truthy']],
+  ['fill an empty object type from {}', `
+interface O { a?: number; b?: string }
+const o: O = {}; console.log(o.a, o.b, String(o));
+const r: { [k: string]: number } = {}; r['x'] = 1; console.log(r['x'], Object.keys(r).length);
+`, ['undefined undefined [object Object]', '1 1']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Coalescing and characters (%s)', mode => {
