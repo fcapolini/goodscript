@@ -82,6 +82,44 @@ export function localClassRenames(program: ts.Program): Map<string, Array<[numbe
       visit(other);
     }
   }
+  // const id = setInterval(() => clearInterval(id), 5): a function that uses the variable it is
+  // the value of cannot be written in C++, which has no name yet. The variable is declared first,
+  // and then given its value, which is what the function sees.
+  for (const file of files) {
+    const visit = (node: ts.Node): void => {
+      if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Const) && node.declarations.length === 1 &&
+          ts.isVariableStatement(node.parent)) {
+        const [declaration] = node.declarations;
+        if (ts.isIdentifier(declaration.name) && declaration.initializer && !declaration.type) {
+          const symbol = checker.getSymbolAtLocation(declaration.name);
+          // (TypeScript gives such a variable the type any, as it cannot say it: a timer is a number)
+          const initializer = declaration.initializer;
+          const timer = ts.isCallExpression(initializer) && ts.isIdentifier(initializer.expression) &&
+            ['setTimeout', 'setInterval'].includes(initializer.expression.text);
+          const said = checker.typeToString(checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(declaration.name)));
+          const text = timer ? 'number' : said;
+          const start: Record<string, string> = { number: '0', string: '""', boolean: 'false' };
+          let inside = false;
+          const search = (child: ts.Node, nested: boolean): void => {
+            if (ts.isIdentifier(child) && nested && child.text === declaration.name.getText(file) &&
+                checker.getSymbolAtLocation(child) === symbol) inside = true;
+            ts.forEachChild(child, c => search(c, nested || ts.isFunctionLike(c)));
+          };
+          search(declaration.initializer, false);
+          if (inside && symbol && text in start) {
+            const list = edits.get(file.fileName) ?? [];
+            list.push([node.getStart(file), node.getStart(file) + 5, 'let']);
+            list.push([declaration.name.getEnd(), declaration.initializer.getStart(file),
+              `: ${text} = ${start[text]}; ${declaration.name.text} = `]);
+            edits.set(file.fileName, list);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+  }
+
   // A private name (#x) is a name like any other once the # is gone
   for (const file of files) {
     const visit = (node: ts.Node): void => {

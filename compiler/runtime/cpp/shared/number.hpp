@@ -94,4 +94,32 @@ public:
   }
 };
 
+/** Number(text) and +text: the whole text read as a number, NaN when it is not one */
+inline double toNumber(const gs::String& text) {
+  std::string s = text.toUtf8();
+  size_t begin = s.find_first_not_of(" \t\n\r");
+  if (begin == std::string::npos) return 0;
+  size_t end = s.find_last_not_of(" \t\n\r");
+  s = s.substr(begin, end - begin + 1);
+  char* stop = nullptr;
+  double value = (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+    ? static_cast<double>(std::strtoll(s.c_str(), &stop, 16))
+    : std::strtod(s.c_str(), &stop);
+  return stop && *stop == '\0' ? value : std::numeric_limits<double>::quiet_NaN();
+}
+inline double toNumber(double value) { return value; }
+inline double toNumber(bool value) { return value ? 1 : 0; }
+
+/** Boolean(x): false for 0, NaN, the empty text and nothing, true for any other value */
+template<typename T>
+inline bool toBoolean(const T& value) {
+  if constexpr (std::is_same_v<T, bool>) return value;
+  else if constexpr (std::is_arithmetic_v<T>) return value != 0 && value == value;
+  else if constexpr (std::is_same_v<T, gs::String>) return value.length() > 0;
+  else if constexpr (std::is_pointer_v<T>) return value != nullptr;
+  else if constexpr (requires { value.has_value(); }) return value.has_value();
+  else if constexpr (requires { static_cast<bool>(value); }) return static_cast<bool>(value);
+  else return true;
+}
+
 } // namespace gs

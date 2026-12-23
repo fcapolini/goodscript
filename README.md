@@ -469,7 +469,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1653 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1677 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -486,7 +486,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1653 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1677 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -622,7 +622,9 @@ pnpm dev
 - [x] `a[i]++` and `a[f()] += x` as statements and as values, spreading a call result, a `Set`, a `Map`, a string or a generator, classes declared inside functions (when they need nothing of the function), and tuples with optional elements (`[number, string?]`) and a rest element (`[number, ...string[]]`)
 - [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, and interface-typed object literals
 - [x] Generics: functions, classes, interfaces and methods, classes with a base (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
+- [x] Everyday built-ins: `String()`, `Number()`, `Boolean()` and unary `+text`, `Array.from/of/isArray`, `new Map([[k, v]])`, `.keys()/.values()/.entries()` as arrays, `f(...tuple)`, `codePointAt`, interfaces that extend others, optional struct fields with `?.`, and `setTimeout`/`setInterval` with a single-threaded event loop (also a self-clearing interval)
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md))
+- [ ] The standard library in native mode: `@goodscript/core`, `json`, `io` and `http` are TypeScript on Node (`node:fs`, ...) and are not compiled to C++. Native programs get the runtime's own `FileSystem`, `FileSystemAsync` and HTTP classes, with different names and APIs. Make `File`, `Directory`, `Path` and the rest compile natively, by mapping each onto its C++ runtime counterpart or by giving it a C++ implementation
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [ ] Module system integration beyond the current per-file namespaces and imports
 - [ ] VS Code extension (not started)

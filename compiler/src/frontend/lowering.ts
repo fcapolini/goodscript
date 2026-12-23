@@ -23,7 +23,7 @@ function isAmbient(node: ts.Statement): boolean {
 /** The types a std::optional holds: references can be null by themselves */
 function isValueType(type: IRType): boolean {
   // Arrays and regular expressions are handles with no null of their own
-  if (type.kind === 'array' || type.kind === 'regexp' || type.kind === 'bigint') return true;
+  if (type.kind === 'array' || type.kind === 'regexp' || type.kind === 'bigint' || type.kind === 'struct') return true;
   // Error is held as a value of the runtime's
   if (type.kind === 'class' && ['Error', 'TypeError', 'RangeError', 'Date'].includes(type.name)) return true;
   return type.kind === 'primitive' &&
@@ -163,6 +163,8 @@ export class IRLowering {
   private currentFunctionIsAsync = false;
   private ownershipLookup: DeclaredOwnership | undefined;
   private nominalInterfaces = new Set<ts.InterfaceDeclaration>();
+  /** Names of the program's classes (a browser type may share one) */
+  private programClassNames = new Set<string>();
 
   private get declaredOwnership(): DeclaredOwnership {
     return (this.ownershipLookup ??= new DeclaredOwnership(
@@ -177,6 +179,7 @@ export class IRLowering {
     const options = program.getCompilerOptions();
     this.strictNulls = options.strictNullChecks ?? options.strict ?? false;
     this.ownershipLookup = undefined;
+    this.programClassNames = new Set();
     this.findNominalInterfaces(program);
     const modules: IRModule[] = [];
 
@@ -200,6 +203,7 @@ export class IRLowering {
       if (ts.isInterfaceDeclaration(node)) {
         interfaces.push(node);
       } else if (ts.isClassDeclaration(node)) {
+        if (node.name) this.programClassNames.add(node.name.text);
         implemented.push(...this.baseDeclarations(node, ts.SyntaxKind.ImplementsKeyword)
           .filter(ts.isInterfaceDeclaration));
       }
@@ -2285,9 +2289,14 @@ export class IRLowering {
       if ((type.kind === 'class' || type.kind === 'interface') && type.name !== className) {
         type = this.inferType(node);
       }
+      // (a Set given where something iterable is wanted is still a Set)
+      const own: Record<string, string> = { Set: 'set', Map: 'map', Array: 'array' };
+      if (own[className] && type.kind !== own[className]) type = this.inferType(node);
 
       // new Set([]) needs to know what the empty literal holds
-      const expected = type.kind === 'set' ? types.array(type.element) : undefined;
+      const expected = type.kind === 'set' ? types.array(type.element)
+        : type.kind === 'map' ? types.array({ kind: 'tuple', elements: [type.key, type.value] } as IRType)
+        : undefined;
       const nodeArgs = Array.from(node.arguments ?? []);
       const args = this.hasRestParameter(node)
         ? this.lowerCallArguments(node, sourceFile)
@@ -2815,6 +2824,10 @@ export class IRLowering {
 
   private lowerUnaryExpr(node: ts.PrefixUnaryExpression, sourceFile: ts.SourceFile): IRExpr {
     const operand = this.lowerExpr(node.operand, sourceFile);
+    // +'3.5' is the number the text reads as
+    if (node.operator === ts.SyntaxKind.PlusToken && operand.type.kind === 'primitive' && operand.type.type === PrimitiveType.String) {
+      return expr.call(expr.variable('gs::toNumber', 0, types.function([operand.type], types.number())), [operand], types.number());
+    }
     const op = this.getUnaryOp(node, sourceFile);
     const type = this.inferType(node);
 
@@ -2838,7 +2851,14 @@ export class IRLowering {
   private emptyOptional(node: ts.Expression): IRType | undefined {
     if (!this.strictNulls) return undefined;
     const expected = this.typeChecker.getContextualType(node);
+    // (a class of the program is held by a pointer that can be null, even when a browser type has its name)
+    const wanted = expected && this.typeChecker.getNonNullableType(expected);
+    const declared = wanted?.symbol?.declarations;
+    if (declared?.some(d => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) return undefined;
+    // (a type of the browser or Node is never an optional value here)
     const type = expected && this.convertTsTypeToIRType(expected);
+    if (declared?.length && declared.every(d => d.getSourceFile().isDeclarationFile) &&
+        type?.kind === 'union' && type.types.some(t => t.kind === 'struct')) return undefined;
     const variant = type?.kind === 'union' && type.types.some(isAbsentType) &&
       type.types.filter(t => !isAbsentType(t)).length >= 2;
     return type && (isOptionalType(type) || variant) ? type : undefined;
@@ -2896,6 +2916,18 @@ export class IRLowering {
     const rest = params && params.length > 0 ? params[params.length - 1] : undefined;
     const spreads = nodeArgs.some(ts.isSpreadElement);
     if (!rest || !rest.dotDotDotToken || declaration!.getSourceFile().isDeclarationFile) {
+      // f(...pair) of a tuple: its elements, one for each parameter
+      if (spreads && nodeArgs.every((a, i) => !ts.isSpreadElement(a) || i === nodeArgs.length - 1) &&
+          this.typeChecker.isTupleType(this.typeChecker.getTypeAtLocation((nodeArgs[nodeArgs.length - 1] as ts.SpreadElement).expression)) &&
+          isRepeatable((nodeArgs[nodeArgs.length - 1] as ts.SpreadElement).expression)) {
+        const spread = nodeArgs[nodeArgs.length - 1] as ts.SpreadElement;
+        const tuple = this.lowerExpr(spread.expression, sourceFile);
+        if (tuple.type.kind === 'tuple' && !tuple.type.rest) {
+          const fixed = nodeArgs.slice(0, -1).map(lowerArg);
+          const parts = tuple.type.elements.map((element, i) => expr.index(tuple, expr.literal(i, types.number()), element));
+          return [...fixed, ...parts];
+        }
+      }
       if (spreads) {
         this.unsupported(nodeArgs.find(ts.isSpreadElement)!, sourceFile,
           'only the arguments of a rest parameter can be spread');
@@ -2979,7 +3011,8 @@ export class IRLowering {
       if (ts.isSpreadElement(element)) {
         const spread = this.lowerExpr(element.expression, sourceFile);
         flush();
-        if (this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(element.expression))) {
+        if (this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(element.expression)) ||
+            spread.type.kind === 'array') {
           parts.push(spread);
         } else if (spread.type.kind === 'set' || spread.type.kind === 'generator' || spread.type.kind === 'map' ||
                    (spread.type.kind === 'primitive' && spread.type.type === PrimitiveType.String)) {
@@ -3054,6 +3087,65 @@ export class IRLowering {
         return expr.array(pieces, result);
       }
       this.unsupported(node, sourceFile, `Object.${which} needs a map or an object whose fields are known`);
+    }
+    // String(x), Number(x) and Boolean(x), and Array.isArray, Array.of and Array.from
+    const called = node.expression;
+    if (ts.isIdentifier(called) && ['String', 'Number', 'Boolean'].includes(called.text) && node.arguments.length === 1 &&
+        this.symbolOf(called)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+      const value = this.lowerExpr(node.arguments[0], sourceFile);
+      if (called.text === 'String') return this.convertToString(value);
+      const result = called.text === 'Number' ? types.number() : types.boolean();
+      const convert = expr.variable(called.text === 'Number' ? 'gs::toNumber' : 'gs::toBoolean', 0, types.function([value.type], result));
+      return expr.call(convert, [value], result);
+    }
+    if (ts.isPropertyAccessExpression(called) && ts.isIdentifier(called.expression) && called.expression.text === 'Array' &&
+        this.symbolOf(called.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+      const method = called.name.text;
+      if (method === 'isArray' && node.arguments.length === 1) {
+        const given = this.typeChecker.getTypeAtLocation(node.arguments[0]);
+        return expr.literal(this.typeChecker.isArrayType(given) || this.typeChecker.isTupleType(given), types.boolean());
+      }
+      const arrayType = this.inferType(node);
+      if (method === 'of' && arrayType.kind === 'array') {
+        return expr.array(node.arguments.map(a => this.lowerExpr(a, sourceFile)), arrayType);
+      }
+      if (method === 'from' && arrayType.kind === 'array' && node.arguments.length >= 1) {
+        const source = this.lowerExpr(node.arguments[0], sourceFile);
+        const item = source.type.kind === 'array' ? source.type.element
+          : source.type.kind === 'set' || source.type.kind === 'generator' ? source.type.element
+          : source.type.kind === 'map' ? { kind: 'tuple', elements: [source.type.key, source.type.value] } as IRType
+          : source.type.kind === 'primitive' ? types.string() : undefined;
+        if (item) {
+          const listType = types.array(item);
+          let list: IRExpr = source;
+          if (source.type.kind !== 'array') {
+            const toArray = { ...expr.variable('gs_toArray', 0, types.function([source.type], listType)), typeArgs: [item] };
+            list = expr.call(toArray as IRExpr, [source], listType);
+          } else {
+            list = expr.call(expr.fieldAccess(source, 'slice', types.function([], listType), false), [], listType);
+          }
+          if (node.arguments.length === 1) return list;
+          const mapper = this.lowerExpr(node.arguments[1], sourceFile);
+          return expr.call(expr.fieldAccess(list, 'map', types.function([mapper.type], arrayType), false), [mapper], arrayType);
+        }
+      }
+    }
+    // m.keys(), m.values() and m.entries() of a Map, and s.values() of a Set, give the array of them
+    if (ts.isPropertyAccessExpression(called) && node.arguments.length === 0 &&
+        ['keys', 'values', 'entries'].includes(called.name.text) &&
+        ['Map', 'Set'].includes(this.typeChecker.getTypeAtLocation(called.expression).symbol?.name ?? '')) {
+      const owner = this.lowerExpr(called.expression, sourceFile);
+      const which = called.name.text;
+      const item: IRType | undefined = owner.type.kind === 'map'
+        ? (which === 'keys' ? owner.type.key : which === 'values' ? owner.type.value
+          : { kind: 'tuple', elements: [owner.type.key, owner.type.value] } as IRType)
+        : owner.type.kind === 'set'
+          ? (which === 'entries' ? { kind: 'tuple', elements: [owner.type.element, owner.type.element] } as IRType : owner.type.element)
+          : undefined;
+      if (item && !(ts.isForOfStatement(node.parent) && node.parent.expression === node)) {
+        const listType = types.array(item);
+        return expr.call(expr.fieldAccess(owner, which, types.function([], listType), false), [], listType);
+      }
     }
     // Math.max(...xs) and Math.min(...xs): the array is given as it is
     if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
@@ -3298,8 +3390,12 @@ export class IRLowering {
       const named = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
       // An interface no class implements describes the shape of an object: it is that shape
       const shape = named?.declarations?.find(ts.isInterfaceDeclaration);
+      // (an interface that extends others of the program's is the shape of all of them together)
+      const extendsOthersOfTheProgram = !shape?.heritageClauses ||
+        this.baseDeclarations(shape, ts.SyntaxKind.ExtendsKeyword).length ===
+          shape.heritageClauses.reduce((n, c) => n + c.types.length, 0);
       if (shape && !this.nominalInterfaces.has(shape) &&
-          !shape.getSourceFile().isDeclarationFile && !shape.heritageClauses) {
+          !shape.getSourceFile().isDeclarationFile && extendsOthersOfTheProgram) {
         const structural = this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
         if (structural.kind === 'struct' || structural.kind === 'function') return structural;
       }
@@ -3758,7 +3854,12 @@ export class IRLowering {
     if (tsType.symbol) {
       const declarations = tsType.symbol.getDeclarations();
       if (declarations && declarations.length > 0) {
-        const decl = declarations[0];
+        // (a class of the program that has the name of one of the browser's, such as Node, is the program's)
+        const decl = declarations.find(d => !d.getSourceFile().isDeclarationFile) ?? declarations[0];
+        if (decl.getSourceFile().isDeclarationFile && this.programClassNames.has(tsType.symbol.name) &&
+            declarations.every(d => d.getSourceFile().isDeclarationFile)) {
+          return types.class(tsType.symbol.name, Ownership.Own);
+        }
         if (ts.isClassDeclaration(decl) ||
             (ts.isInterfaceDeclaration(decl) && this.nominalInterfaces.has(decl))) {
           const className = tsType.symbol.name;

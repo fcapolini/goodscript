@@ -134,6 +134,18 @@ public:
     return i >= 0 && i < n ? charAt(i) : String("");
   }
 
+  /** s.codePointAt(i): the code point that starts at i (a surrogate pair is one) */
+  double codePointAt(int index) const {
+    int n = length();
+    if (index < 0 || index >= n) return std::numeric_limits<double>::quiet_NaN();
+    char16_t high = view()[index];
+    if (high >= 0xD800 && high < 0xDC00 && index + 1 < n) {
+      char16_t low = view()[index + 1];
+      if (low >= 0xDC00 && low < 0xE000) return 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+    }
+    return high;
+  }
+
   String charAt(int index) const {
     if (index < 0 || index >= length()) return String();
     return String(view().substr(index, 1));

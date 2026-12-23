@@ -177,6 +177,13 @@ public:
       set(k, v);
     }
   }
+  /** new Map([[k, v], ...]): the entries given as an array of pairs */
+  Map(const Array<std::tuple<K, V>>& entries) : Map() {
+    for (int i = 0; i < static_cast<int>(entries.length()); i++) {
+      auto entry = entries.get_or_default(i);
+      set(std::get<0>(entry), std::get<1>(entry));
+    }
+  }
   Map(std::unordered_map<K, V> map) : Map() {
     for (auto& [k, v] : map) {
       set(std::move(k), std::move(v));

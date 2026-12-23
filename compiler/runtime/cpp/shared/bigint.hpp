@@ -332,4 +332,7 @@ inline String String::from(const BigInt& value) { return value.toString(); }
 inline String type_name(const BigInt&) { return String("bigint"); }
 inline void console::log(const BigInt& value) { std::cout << value.str() << "n" << std::endl; }
 
+/** Number(n) of a bigint */
+inline double toNumber(const BigInt& value) { return value.toDouble(); }
+
 }  // namespace gs

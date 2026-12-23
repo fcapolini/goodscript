@@ -672,6 +672,8 @@ export class CppCodegen {
       this.emit('// Execute top-level statements');
       this.generateStatements(module.initStatements);
       this.emit('');
+      // (the timers a program has set run after its last statement)
+      this.emit('gs::runEventLoop();');
       this.emit('return 0;');
       this.indent--;
       this.emit('}');
@@ -1823,6 +1825,10 @@ export class CppCodegen {
         // The C++ 'this' keyword, not a variable that needs renaming
         if (expr.name !== 'this') {
           const typeArgs = expr.typeArgs?.map(t => this.generateCppType(t)).join(', ');
+          // (the timers are the runtime's, which a call with a lambda cannot find by its arguments)
+          if (['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'].includes(expr.name) && !this.variableTypes.has(expr.name)) {
+            return `gs::${expr.name}`;
+          }
           return this.sanitizeIdentifier(expr.name) + (typeArgs ? `<${typeArgs}>` : '');
         }
         // 'this' used as a value (member access handles its own case): in
@@ -2334,6 +2340,10 @@ export class CppCodegen {
           // Simplified: assume non-pointer types for now
           // A number, string or boolean has no null of its own: absent is an empty std::optional
           const held = this.generateCppType(expr.type);
+          // An object held in a std::optional is asked whether it has a value
+          if (this.generateCppType(expr.object.type).startsWith('std::optional<') && held.startsWith('std::optional<')) {
+            return `(${obj}.has_value() ? ${held}(${obj}->${accessExpr}) : ${held}())`;
+          }
           if (expr.type.kind === 'union' && this.isUnionWithNull(expr.type)) {
             return `(${obj} != nullptr ? ${held}(${obj}->${accessExpr}) : ${held}())`;
           }
