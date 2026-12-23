@@ -471,7 +471,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1717 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1743 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -488,7 +488,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1717 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1743 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -588,7 +588,7 @@ pnpm dev
 **Phase 7: Runtime & Standard Library** ✅
 - [x] CLI tool (`gsc`: compile, build native binaries, `gsc run`)
 - [x] Runtime library (`compiler/runtime/cpp`): one shared implementation of strings, arrays, maps, sets, JSON, regular expressions and the builtins, with each memory mode supplying only its storage
-- [x] Async/await (C++20 coroutines via cppcoro); object lifetimes across `await` are tested under AddressSanitizer
+- [x] Async/await (C++20 coroutines on an event loop of the runtime's own); object lifetimes across `await` are tested under AddressSanitizer
 - [x] Shared arrays, maps and sets (reference semantics in both memory modes; `new Array(n)` has `n` elements, holding their type's default value rather than being empty)
 - [x] UTF-16 strings as in JavaScript, with JavaScript number formatting
 - [x] Closures (capture by reference, escaping closures, self-recursion, cycle detection GS303)
@@ -618,7 +618,7 @@ pnpm dev
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index`, `input` and its groups by name, as in `m.groups!.year`; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`
-- [x] Arrays of promises (`Promise<T>[]`, `push`, `map` to promises, `for await`) and `Promise.all` (a list written in the call, giving a tuple, or an array); the promises run one after another as each is awaited
+- [x] Arrays of promises (`Promise<T>[]`, `push`, `map` to promises, `for await`) and `Promise.all` (a list written in the call, giving a tuple, or an array)
 - [x] `switch` on numbers, strings and enums, with fallthrough, and borrow locks that follow an early exit inside a case
 - [x] Static accessors, lists of declarations (`const a = 1, b = 2`, also in a `for` head), function expressions, methods in object literals, labeled blocks, statements in a namespace, `for await` over an array, `f?.()`, and `&`, `|`, `^` and `~` on a `bigint`
 - [x] `a[i]++` and `a[f()] += x` as statements and as values, spreading a call result, a `Set`, a `Map`, a string or a generator, classes declared inside functions (when they need nothing of the function), and tuples with optional elements (`[number, string?]`) and a rest element (`[number, ...string[]]`)
@@ -627,7 +627,8 @@ pnpm dev
 - [x] Everyday built-ins: `String()`, `Number()`, `Boolean()` and unary `+text`, `Array.from/of/isArray`, `new Map([[k, v]])`, `.keys()/.values()/.entries()` as arrays, `f(...tuple)`, `codePointAt`, interfaces that extend others, optional struct fields with `?.`, and `setTimeout`/`setInterval` with a single-threaded event loop (also a self-clearing interval)
 - [x] `Array(n).fill(v)`, `Array.from({ length: n }, f)`, the index in array callbacks, `*[Symbol.iterator]` on classes, `keyof` with reading and writing a field by a name, `Object.keys/values/entries` of an instance and of an enum, enum reverse mapping (`E[1]`), members of a value of a constrained type (`T extends { length: number }`), and unions holding a `Set`, `Map`, array or `RegExp`
 - [x] `console.log` of arrays, objects, maps, sets and instances laid out as Node does (`console.warn` and `error` write to stderr), more array, string and `Math` methods (`findLast`, `reduceRight`, `toSorted`, `flat(n)`, `trimStart`, `localeCompare`, ...), `parseInt`/`parseFloat` with `NaN`, `JSON.stringify` with an indent, `Object.fromEntries`, generic arrows named by a module `const`, patterns in the parameters of expression arrows, `never` in an exhaustive `switch`, `toString()` and `constructor.name`
-- [ ] Not compiled yet: `then`, `catch`, `Promise.allSettled`, `Promise.race` and `new Promise`; a generator's `next()` and return value
+- [x] Promises as in JavaScript: `new Promise`, `then`, `catch`, `finally`, `Promise.resolve/reject/all/allSettled/race/any` and top-level `await`. An async function starts when it is called, continuations run as microtasks before the next timer, and a rejection nothing handles ends the program with an error
+- [ ] Not compiled yet: a generator's `next()` and return value
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md))
 - [ ] The standard library in native mode: `@goodscript/core`, `json`, `io` and `http` are TypeScript on Node (`node:fs`, ...) and are not compiled to C++. Native programs get the runtime's own `FileSystem`, `FileSystemAsync` and HTTP classes, with different names and APIs. Make `File`, `Directory`, `Path` and the rest compile natively, by mapping each onto its C++ runtime counterpart or by giving it a C++ implementation
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")

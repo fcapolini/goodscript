@@ -54,8 +54,7 @@ main();
 `, ['after await', 'destroyed Res', '7', 'main done']],
 
   // The caller dropping its reference must not free what the coroutine holds.
-  // The object is in fact freed late: a task keeps its frame, and so its
-  // parameters, until the task itself is destroyed, here at the end of main
+  // It is freed when the function finishes, before what waits for it goes on
   ['keep an object alive when the caller drops its reference during the call', `
 ${header}
 async function work(r: share<Res>): Promise<number> {
@@ -71,7 +70,7 @@ async function main(): Promise<void> {
   console.log("main done");
 }
 main();
-`, ['dropped', '7', 'main done', 'destroyed Res']],
+`, ['dropped', 'destroyed Res', '7', 'main done']],
 ];
 
 describe.skipIf(!hasCompiler())('Async functions and ownership', () => {

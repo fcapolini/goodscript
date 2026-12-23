@@ -25,14 +25,6 @@ namespace gs {
  * so a moved-from Array still has storage.
  */
 namespace detail {
-/** What an array holds for a value a callback gave: a task becomes a gs::Promise (see promise.hpp), which can be copied */
-template<typename R> struct PromiseWrap {
-  using type = R;
-  static R wrap(R&& value) { return std::move(value); }
-};
-}  // namespace detail
-
-namespace detail {
 /** What an array of strings that a regular expression made also knows: where the match was, and in what */
 /** A callback of map, filter and the like, given the element and, if it takes one, its index */
 template<typename Fn, typename T>
@@ -328,16 +320,15 @@ public:
    * Equivalent to TypeScript: arr.map(callback)
    */
   template<typename Fn>
-  auto map(Fn&& callback) const -> Array<typename detail::PromiseWrap<decltype(detail::visitElement(callback, std::declval<const T&>(), 0))>::type> {
+  auto map(Fn&& callback) const -> Array<std::remove_cvref_t<decltype(detail::visitElement(callback, std::declval<const T&>(), 0))>> {
     const Array self = *this;
-    using Given = decltype(detail::visitElement(callback, std::declval<const T&>(), 0));
-    using ResultType = typename detail::PromiseWrap<Given>::type;
+    using ResultType = std::remove_cvref_t<decltype(detail::visitElement(callback, std::declval<const T&>(), 0))>;
     Array<ResultType> result;
     result.impl_->reserve(self.impl_->size());
     
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      result.impl_->push_back(detail::PromiseWrap<Given>::wrap(detail::visitElement(callback, element, i)));
+      result.impl_->push_back(detail::visitElement(callback, element, i));
     }
     
     return result;

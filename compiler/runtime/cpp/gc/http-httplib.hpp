@@ -34,12 +34,6 @@
 #include <future>
 #include <thread>
 
-#ifdef CPPCORO_TASK_HPP_INCLUDED
-#include <cppcoro/task.hpp>
-#include <cppcoro/sync_wait.hpp>
-#include <cppcoro/static_thread_pool.hpp>
-#include <cppcoro/when_all.hpp>
-#endif
 
 namespace gs {
 namespace http {
@@ -206,27 +200,15 @@ public:
   }
 };
 
-#ifdef CPPCORO_TASK_HPP_INCLUDED
-
-namespace detail {
-  /**
-   * Global thread pool for async HTTP operations
-   * Uses hardware concurrency to determine optimal thread count
-   */
-  inline cppcoro::static_thread_pool& getHttpThreadPool() {
-    static cppcoro::static_thread_pool pool(std::max(2u, std::thread::hardware_concurrency()));
-    return pool;
-  }
-}
 
 /**
  * HTTPAsync - Asynchronous HTTP client
  * 
  * Static class providing asynchronous (non-blocking) HTTP operations.
- * Methods return cppcoro::task<T> for use with co_await.
+ * Methods return gs::Promise<T> for use with co_await.
  * 
- * Implementation: Uses cppcoro::static_thread_pool to execute HTTP requests
- * on background threads, preventing blocking of the main event loop.
+ * Implementation: each request runs on a thread of its own, and the event loop
+ * settles its promise when the thread is done.
  */
 class HTTPAsync {
 public:
@@ -237,19 +219,13 @@ public:
    * coroutine to suspend and resume when the request completes.
    * 
    * @param url - The URL to fetch
-   * @returns cppcoro::task<HttpResponse>
+   * @returns gs::Promise<HttpResponse>
    * 
    * Example:
    *   const response = await HTTPAsync.fetch('http://example.com/api/data');
    */
-  static cppcoro::task<HttpResponse> fetch(const gs::String& url) {
-    // Schedule HTTP request on thread pool to avoid blocking
-    co_await detail::getHttpThreadPool().schedule();
-    
-    // Execute blocking HTTP call on background thread
-    HttpResponse result = HTTP::syncFetch(url);
-    
-    co_return result;
+  static gs::Promise<HttpResponse> fetch(const gs::String& url) {
+    return gs::inBackground<HttpResponse>([url] { return HTTP::syncFetch(url); });
   }
   
   /**
@@ -261,22 +237,15 @@ public:
    * @param url - The URL to post to
    * @param body - Request body
    * @param contentType - Content-Type header
-   * @returns cppcoro::task<HttpResponse>
+   * @returns gs::Promise<HttpResponse>
    * 
    * Example:
    *   const response = await HTTPAsync.post('http://api.com/data', '{"key":"value"}', 'application/json');
    */
-  static cppcoro::task<HttpResponse> post(const gs::String& url, const gs::String& body, const gs::String& contentType) {
-    // Schedule HTTP request on thread pool to avoid blocking
-    co_await detail::getHttpThreadPool().schedule();
-    
-    // Execute blocking HTTP call on background thread
-    HttpResponse result = HTTP::post(url, body, contentType);
-    
-    co_return result;
+  static gs::Promise<HttpResponse> post(const gs::String& url, const gs::String& body, const gs::String& contentType) {
+    return gs::inBackground<HttpResponse>([url, body, contentType] { return HTTP::post(url, body, contentType); });
   }
 };
-#endif
 
 } // namespace http
 } // namespace gs

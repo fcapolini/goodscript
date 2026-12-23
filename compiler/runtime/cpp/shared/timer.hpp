@@ -19,6 +19,8 @@
 #include <chrono>
 #include <optional>
 
+#include "event_loop.hpp"
+
 // Timer support needs a thread to sleep on, which wasm32-wasi does not have
 #if !defined(__wasi__)
 
@@ -86,6 +88,11 @@ public:
     }
 
     static bool hasPending() { return !timers().empty(); }
+
+    static std::optional<Clock::time_point> nextDue() {
+        if (timers().empty()) return std::nullopt;
+        return timers().begin()->first.first;
+    }
 };
 
 inline int setTimeout(std::function<void()> callback, int milliseconds) {
@@ -112,9 +119,20 @@ inline int processTimers(int = 0) {
 
 inline bool hasPendingTimers() { return TimerManager::hasPending(); }
 
-/** Run the timers until none is left: what a program does after its last statement */
+/**
+ * What a program does after its last statement: until nothing is left, run what is queued,
+ * then one thing more, a timer that is due or work another thread has finished
+ */
 inline void runEventLoop() {
-    while (TimerManager::runDue(true)) {}
+    for (;;) {
+        EventLoop::drain();
+        if (TimerManager::runDue(false)) continue;
+        if (EventLoop::hasBackground()) {
+            EventLoop::takeBackground(TimerManager::nextDue());
+            continue;
+        }
+        if (!TimerManager::runDue(true)) return;
+    }
 }
 
 } // namespace gs
@@ -130,7 +148,7 @@ inline void clearTimeout(double) {}
 inline double setInterval(std::function<void()>, double) { return -1.0; }
 inline void clearInterval(double) {}
 inline int processTimers(int = 0) { return 0; }
-inline void runEventLoop() {}
+inline void runEventLoop() { EventLoop::drain(); }
 inline bool hasPendingTimers() { return false; }
 
 // Optional overloads

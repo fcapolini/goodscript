@@ -7,7 +7,7 @@
 The GoodScript compiler is a multi-phase compiler that transforms TypeScript source code into either native C++ code or transpiled JavaScript, with comprehensive static analysis and optimization. It supports ES module syntax for proper code organization and reusability.
 
 **Recent Improvements (v0.13.0)**:
-- **Full async/await support**: Promise<T> with cppcoro integration
+- **Full async/await support**: C++20 coroutines on an event loop
 - **FileSystem API**: Sync and async file I/O operations
 - **Runtime library**: Comprehensive built-in globals (Math, JSON, String, Array, Map, Promise, FileSystem)
 - **Automatic type conversions**: Number-to-string in concatenation operations
@@ -502,10 +502,11 @@ The C++ codegen recognizes several built-in global objects and maps them to C++ 
 **Async/Await Support**:
 
 When async functions are detected, the codegen:
-1. Includes cppcoro headers: `#include "cppcoro/task.hpp"`
-2. Maps `Promise<T>` → `cppcoro::task<T>`
-3. Generates `co_return` for return statements in async functions
-4. Generates `co_await` for await expressions
+1. Maps `Promise<T>` → `gs::Promise<T>` (`runtime/cpp/shared/promise.hpp`), which is also the coroutine type
+2. Generates `co_return` for return statements in async functions
+3. Generates `co_await` for await expressions
+4. Wraps async closures in `gs::asyncClosure`, and async methods in ownership mode in `gs::keeping`, so what they use outlives the call
+5. Ends `main` with `gs::runEventLoop()`: microtasks first, then timers and background work
 
 **Compilation Flags**:
 

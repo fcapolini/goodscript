@@ -27,8 +27,6 @@
 #include "../shared/number.hpp"
 #include "../shared/date.hpp"
 #include "../shared/error.hpp"
-#include <cppcoro/task.hpp>
-#include <cppcoro/sync_wait.hpp>
 #include "../shared/promise.hpp"  // Promise wrapper for async operations
 #include "../shared/iterator.hpp"
 #include "../shared/timer.hpp"

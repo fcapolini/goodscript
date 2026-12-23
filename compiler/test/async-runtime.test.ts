@@ -1,6 +1,6 @@
 /**
  * Async Runtime Tests - Phase 7b.1 Step 4
- * Tests Promise runtime library (gs::Promise<T> with cppcoro)
+ * Tests Promise runtime library (gs::Promise<T> on an event loop)
  */
 
 import { describe, it, expect, beforeAll } from 'vitest';
@@ -29,8 +29,8 @@ function createBlock(id: number, instructions: any[], terminator: any): IRBlock 
 }
 
 describe('Async Runtime', () => {
-  describe('cppcoro::task<T> generation', () => {
-    it('should generate cppcoro::task for async functions', () => {
+  describe('gs::Promise<T> generation', () => {
+    it('should generate gs::Promise for async functions', () => {
       // async function test(): Promise<number> {
       //   return 42;
       // }
@@ -60,46 +60,26 @@ describe('Async Runtime', () => {
       const files = codegen.generate(createProgram(module));
       const code = Array.from(files.values()).join('\n');
       
-      // Should generate cppcoro::task<double> for Promise<number>
-      expect(code).toContain('cppcoro::task<double>');
+      // Should generate gs::Promise<double> for Promise<number>
+      expect(code).toContain('gs::Promise<double>');
       expect(code).toContain('co_return');
     });
   });
 
   describe('Runtime library verification', () => {
-    it('should have Promise static methods in runtime headers', async () => {
-      // Verify gs_promise.hpp contains resolve() and reject()
-      const ownershipPromise = await fs.readFile(
-        'runtime/cpp/shared/promise.hpp',
-        'utf-8'
-      );
-      const gcPromise = await fs.readFile(
-        'runtime/cpp/shared/promise.hpp',
-        'utf-8'
-      );
-      
-      // Check ownership mode
-      expect(ownershipPromise).toContain('static Promise<T> resolve(T value)');
-      expect(ownershipPromise).toContain('static Promise<T> reject(gs::Error error)');
-      expect(ownershipPromise).toContain('static Promise<void> resolve()');
-      
-      // Check GC mode
-      expect(gcPromise).toContain('static Promise<T> resolve(T value)');
-      expect(gcPromise).toContain('static Promise<T> reject(gs::Error error)');
-      expect(gcPromise).toContain('static Promise<void> resolve()');
+    it('should have what Promise.resolve, reject and new Promise become', async () => {
+      const runtime = await fs.readFile('runtime/cpp/shared/promise.hpp', 'utf-8');
+      expect(runtime).toContain('Promise<T> resolved(V&& value)');
+      expect(runtime).toContain('Promise<T> rejected(const X& reason)');
+      expect(runtime).toContain('Promise<T> makePromise(F executor)');
     });
-    
-    it('should have cppcoro integration', async () => {
-      const ownershipPromise = await fs.readFile(
-        'runtime/cpp/shared/promise.hpp',
-        'utf-8'
-      );
-      
-      // Verify cppcoro integration
-      expect(ownershipPromise).toContain('#include <cppcoro/task.hpp>');
-      expect(ownershipPromise).toContain('#include <cppcoro/sync_wait.hpp>');
-      expect(ownershipPromise).toContain('cppcoro::task<T>');
-      expect(ownershipPromise).toContain('cppcoro::sync_wait');
+
+    it('should have coroutines that settle on an event loop', async () => {
+      const runtime = await fs.readFile('runtime/cpp/shared/promise.hpp', 'utf-8');
+      expect(runtime).toContain('#include "event_loop.hpp"');
+      expect(runtime).toContain('using promise_type');
+      expect(runtime).toContain('Awaiter operator co_await() const');
+      expect(runtime).not.toContain('#include <cppcoro');
     });
   });
 });

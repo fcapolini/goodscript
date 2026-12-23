@@ -52,6 +52,7 @@
 #include "../shared/union.hpp"
 #include "../shared/date.hpp"
 #include "../shared/error.hpp"
+#include "../shared/promise.hpp"
 #include "../shared/timer.hpp"
 #include "../shared/process.hpp"
 
@@ -73,11 +74,6 @@
 #include "../shared/http.hpp"
 #endif
 
-// Promise support (requires cppcoro library)
-// Only included when cppcoro headers are available (async/await usage)
-#ifdef CPPCORO_TASK_HPP_INCLUDED
-#include "../shared/promise.hpp"
-#endif
 
 
 // Regular expressions on the vendored PCRE2: link pcre2_all.c when gs::RegExp is used

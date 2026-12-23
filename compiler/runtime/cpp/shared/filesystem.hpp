@@ -28,10 +28,7 @@
 #include <codecvt>
 #include <locale>
 
-#ifdef CPPCORO_TASK_HPP_INCLUDED
-#include <cppcoro/task.hpp>
-#include <cppcoro/sync_wait.hpp>
-#endif
+#include "promise.hpp"
 
 // Forward declarations - actual types provided by gs_runtime.hpp or gs_gc_runtime.hpp
 // // String/Array defined by mode-specific runtime
@@ -608,105 +605,103 @@ public:
   }
 };
 
-#ifdef CPPCORO_TASK_HPP_INCLUDED
 /**
  * FileSystemAsync - Asynchronous filesystem operations
  * 
- * Provides async/await compatible filesystem operations using cppcoro.
- * All operations run synchronously but return cppcoro::task for compatibility.
+ * Provides async/await compatible filesystem operations as promises.
+ * All operations run synchronously but return promises for compatibility.
  * 
  * Note: True async I/O would require platform-specific APIs (io_uring, IOCP, etc.)
- * For now, we provide task-based wrappers around synchronous operations.
+ * For now, we provide promises around synchronous operations.
  */
 class FileSystemAsync {
 public:
-  static cppcoro::task<bool> exists(const gs::String& path) {
+  static gs::Promise<bool> exists(const gs::String& path) {
     co_return FileSystem::exists(path);
   }
 
-  static cppcoro::task<gs::String> readText(const gs::String& path, 
+  static gs::Promise<gs::String> readText(const gs::String& path, 
                                             const std::optional<gs::String>& encoding = std::nullopt) {
     co_return FileSystem::readText(path, encoding);
   }
 
-  static cppcoro::task<void> writeText(const gs::String& path, const gs::String& content,
+  static gs::Promise<void> writeText(const gs::String& path, const gs::String& content,
                                        const std::optional<gs::String>& encoding = std::nullopt,
                                        const std::optional<int>& mode = std::nullopt) {
     FileSystem::writeText(path, content, encoding, mode);
     co_return;
   }
 
-  static cppcoro::task<void> appendText(const gs::String& path, const gs::String& content,
+  static gs::Promise<void> appendText(const gs::String& path, const gs::String& content,
                                         const std::optional<gs::String>& encoding = std::nullopt,
                                         const std::optional<int>& mode = std::nullopt) {
     FileSystem::appendText(path, content, encoding, mode);
     co_return;
   }
 
-  static cppcoro::task<gs::Array<uint8_t>> readBytes(const gs::String& path) {
+  static gs::Promise<gs::Array<uint8_t>> readBytes(const gs::String& path) {
     co_return FileSystem::readBytes(path);
   }
 
-  static cppcoro::task<void> writeBytes(const gs::String& path, const gs::Array<uint8_t>& data,
+  static gs::Promise<void> writeBytes(const gs::String& path, const gs::Array<uint8_t>& data,
                                         const std::optional<int>& mode = std::nullopt) {
     FileSystem::writeBytes(path, data, mode);
     co_return;
   }
 
-  static cppcoro::task<void> remove(const gs::String& path) {
+  static gs::Promise<void> remove(const gs::String& path) {
     FileSystem::remove(path);
     co_return;
   }
 
-  static cppcoro::task<void> removeRecursive(const gs::String& path) {
+  static gs::Promise<void> removeRecursive(const gs::String& path) {
     FileSystem::removeRecursive(path);
     co_return;
   }
 
-  static cppcoro::task<void> mkdir(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
+  static gs::Promise<void> mkdir(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
     FileSystem::mkdir(path, mode);
     co_return;
   }
 
-  static cppcoro::task<void> mkdirRecursive(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
+  static gs::Promise<void> mkdirRecursive(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
     FileSystem::mkdirRecursive(path, mode);
     co_return;
   }
 
-  static cppcoro::task<gs::Array<gs::String>> readDir(const gs::String& path, bool recursive = false) {
+  static gs::Promise<gs::Array<gs::String>> readDir(const gs::String& path, bool recursive = false) {
     co_return FileSystem::readDir(path, recursive);
   }
 
-  static cppcoro::task<FileInfo> stat(const gs::String& path) {
+  static gs::Promise<FileInfo> stat(const gs::String& path) {
     co_return FileSystem::stat(path);
   }
 
-  static cppcoro::task<bool> isFile(const gs::String& path) {
+  static gs::Promise<bool> isFile(const gs::String& path) {
     co_return FileSystem::isFile(path);
   }
 
-  static cppcoro::task<bool> isDirectory(const gs::String& path) {
+  static gs::Promise<bool> isDirectory(const gs::String& path) {
     co_return FileSystem::isDirectory(path);
   }
 
-  static cppcoro::task<void> copy(const gs::String& source, const gs::String& destination) {
+  static gs::Promise<void> copy(const gs::String& source, const gs::String& destination) {
     FileSystem::copy(source, destination);
     co_return;
   }
 
-  static cppcoro::task<void> move(const gs::String& source, const gs::String& destination) {
+  static gs::Promise<void> move(const gs::String& source, const gs::String& destination) {
     FileSystem::move(source, destination);
     co_return;
   }
 
-  static cppcoro::task<gs::String> cwd() {
+  static gs::Promise<gs::String> cwd() {
     co_return FileSystem::cwd();
   }
 
-  static cppcoro::task<gs::String> absolute(const gs::String& path) {
+  static gs::Promise<gs::String> absolute(const gs::String& path) {
     co_return FileSystem::absolute(path);
   }
 };
-#endif // CPPCORO_TASK_HPP_INCLUDED
 
 } // namespace gs

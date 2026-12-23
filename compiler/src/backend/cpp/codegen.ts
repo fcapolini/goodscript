@@ -65,6 +65,26 @@ const CPP_RESERVED_KEYWORDS = new Set([...CPP_KEYWORDS, ...CPP_STDLIB_NAMES]);
  * written as a char16_t literal with each code unit that is not plain ASCII
  * escaped as a hex number, which also keeps a lone surrogate as the program wrote it.
  */
+/** Is there a return, other than inside a function of its own? */
+function returnsSomewhere(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(returnsSomewhere);
+  if (!node || typeof node !== 'object') return false;
+  const { kind } = node as { kind?: string };
+  if (kind === 'lambda') return false;
+  if (kind === 'return') return true;
+  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && returnsSomewhere(child));
+}
+
+/** Do the statements await, other than inside a function of their own? */
+function awaits(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(awaits);
+  if (!node || typeof node !== 'object') return false;
+  const { kind, await: forAwait } = node as { kind?: string; await?: boolean };
+  if (kind === 'lambda') return false;
+  if (kind === 'await' || forAwait === true) return true;
+  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && awaits(child));
+}
+
 /** A number as a C++ literal: one too large for an int is written as a double */
 export function cppNumber(value: number): string {
   if (Number.isInteger(value) && Math.abs(value) > 2147483647) return value.toExponential();
@@ -244,13 +264,6 @@ export class CppCodegen {
     this.emit(`#define ${guard}`);
     this.emit('');
 
-    // cppcoro for async/await support (if module contains async functions): before the runtime,
-    // which defines gs::Promise only when it has seen cppcoro's task
-    if (this.moduleUsesAsync(module)) {
-      this.emit('#include <cppcoro/task.hpp>');
-      this.emit('#include <cppcoro/sync_wait.hpp>');
-    }
-
     // GoodScript runtime
     if (this.mode === 'gc') {
       this.emit('#include "runtime/cpp/gc/gs_gc_runtime.hpp"');
@@ -378,23 +391,6 @@ export class CppCodegen {
     return module.declarations.some(decl =>
       (decl.kind === 'function' && decl.returnType.kind === 'generator') ||
       (decl.kind === 'class' && decl.methods.some(m => m.returnType.kind === 'generator')));
-  }
-
-  private moduleUsesAsync(module: IRModule): boolean {
-    // Check if any function or method is async
-    for (const decl of module.declarations) {
-      if (decl.kind === 'function' && decl.async) {
-        return true;
-      }
-      if (decl.kind === 'class') {
-        for (const method of decl.methods) {
-          if (method.async) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
   }
 
   private generateHeaderDeclaration(decl: IRDeclaration): void {
@@ -671,11 +667,24 @@ export class CppCodegen {
         this.emit('');
       }
       // Naming these outright keeps them clear of C's own, such as y1 or index
-      for (const { name } of module.globals ?? []) {
+      const arrows = module.declarations.filter(d => d.kind === 'const' && d.value.kind === 'lambda');
+      for (const { name } of [...module.globals ?? [], ...arrows as Array<{ name: string }>]) {
         this.emit(`using ${this.currentNamespace.join('::')}::${this.sanitizeIdentifier(name)};`);
       }
       this.emit('// Execute top-level statements');
-      this.generateStatements(module.initStatements);
+      if (awaits(module.initStatements)) {
+        // statements that await are the body of an async function
+        this.emit('gs::runAsync([&]() -> gs::Promise<void> {');
+        this.indent++;
+        this.isAsyncContext = true;
+        this.generateStatements(module.initStatements);
+        this.emit('co_return;');
+        this.isAsyncContext = false;
+        this.indent--;
+        this.emit('});');
+      } else {
+        this.generateStatements(module.initStatements);
+      }
       this.emit('');
       // (the timers a program has set run after its last statement)
       this.emit('gs::runEventLoop();');
@@ -964,10 +973,10 @@ export class CppCodegen {
     }
   }
 
-  /** In ownership mode nothing else keeps an object alive while a generator of its own runs */
+  /** In ownership mode nothing else keeps an object alive while a generator or async method of its own runs */
   private holdsItself(method: IRMethod): boolean {
     return this.mode === 'ownership' && !method.isStatic && !method.typeParams?.length &&
-      method.returnType.kind === 'generator' && !method.returnType.async;
+      (method.returnType.kind === 'generator' ? !method.returnType.async : !!method.async && method.returnType.kind === 'promise');
   }
 
   private generatorBody(method: string): string {
@@ -991,10 +1000,11 @@ export class CppCodegen {
     if (method.typeParams?.length) this.emit(this.templateHead(method.typeParams));
     let name = this.methodName(method.name);
     if (this.holdsItself(method)) {
-      // the method gives the generator that runs its body, which keeps the object it reads
+      // the method gives what runs its body, which keeps the object it reads
       const args = method.params.map(p => this.sanitizeIdentifier(p.name)).join(', ');
       this.emit(`${returnType} ${staticMod}${name}(${params}) {`);
-      this.emit(`  return gs::holding(this->weak_from_this().lock(), this->${this.generatorBody(method.name)}(${args}));`);
+      const keeping = method.async ? 'keeping' : 'holding';
+      this.emit(`  return gs::${keeping}(this->weak_from_this().lock(), this->${this.generatorBody(method.name)}(${args}));`);
       this.emit('}');
       this.emit('');
       if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
@@ -1047,6 +1057,10 @@ export class CppCodegen {
   /**
    * Generate C++ code from AST-level function body
    */
+  private isVoidType(type: IRType): boolean {
+    return type.kind === 'primitive' && type.type === PrimitiveType.Void;
+  }
+
   private generateFunctionBody(body: IRFunctionBody | IRBlock, isAsync?: boolean, isGenerator = false): void {
     // Track if we're in an async function for co_return vs return
     const wasAsync = this.isAsyncContext;
@@ -1061,9 +1075,12 @@ export class CppCodegen {
       // An async function that ends without a co_return, and may have no co_await either,
       // would not be a coroutine at all
       const returns = this.currentFunctionReturnType;
-      if (isAsync && !isGenerator && returns?.kind === 'promise' &&
-          returns.resultType.kind === 'primitive' && returns.resultType.type === PrimitiveType.Void) {
-        this.emit('co_return;');
+      if (isAsync && !isGenerator && returns?.kind === 'promise') {
+        if (this.isVoidType(returns.resultType)) this.emit('co_return;');
+        // (one that only throws has to be a coroutine too, or it throws at its caller)
+        else if (!awaits(body.statements) && !returnsSomewhere(body.statements)) {
+          this.emit(`co_return ${this.generateCppType(returns)}{};`);
+        }
       }
     } else {
       // Old SSA-level format (IRBlock)
@@ -1155,17 +1172,7 @@ export class CppCodegen {
         // Skip void expressions (like console.log) which generate nullptr
         const exprCode = this.generateExpression(stmt.expression);
         if (exprCode !== 'nullptr') {
-          // Check if this is a call to an async function (returns Promise/task)
-          // If so, we need to use cppcoro::sync_wait to execute it
-          const isAsyncCall = stmt.expression.kind === 'call' && 
-                             stmt.expression.type.kind === 'promise';
-          
-          if (isAsyncCall) {
-            // Async function call at statement level needs sync_wait
-            this.emit(`cppcoro::sync_wait(${exprCode});`);
-          } else {
-            this.emit(`${exprCode};`);
-          }
+          this.emit(`${exprCode};`);
         }
         break;
       
@@ -1179,6 +1186,17 @@ export class CppCodegen {
                                       this.currentFunctionReturnType.kind === 'union' && 
                                       this.isUnionWithNull(this.currentFunctionReturnType);
           
+          const returns = this.currentFunctionReturnType;
+          if (this.isAsyncContext && !this.isGeneratorContext && returns?.kind === 'promise' && this.isVoidType(returns.resultType)) {
+            // there is nothing to give: what is returned is done, and waited for if it is a promise
+            const done = this.generateExpression(stmt.value);
+            if (done !== 'nullptr' && done !== 'undefined') {
+              this.emit(`${stmt.value.type.kind === 'promise' ? `co_await ${done}` : done};`);
+            }
+            this.emit('co_return;');
+            break;
+          }
+
           let valueCode: string;
           if (isNullReturn && returnTypeIsOptional) {
             valueCode = 'std::nullopt';
@@ -2067,7 +2085,7 @@ export class CppCodegen {
         const expression = this.generateExpression(expr.expression);
         // A test holds until the next await: after it the target is tested again
         this.locks.forEach(lock => { lock.dead = true; });
-        return `co_await ${expression}`;
+        return `(co_await ${expression})`;
       }
       
       case 'call': {
@@ -2973,7 +2991,9 @@ export class CppCodegen {
     const code = lines.length === 1
       ? `${head} { ${lines[0]} }`
       : `${head} {\n${lines.map(line => '  ' + line).join('\n')}\n}`;
-    return lambda.selfName ? `gs::Recursive(${code})` : code;
+    const closure = lambda.selfName ? `gs::Recursive(${code})` : code;
+    // (a coroutine reads its captures from the closure, which has to outlive the call)
+    return lambda.async ? `gs::asyncClosure(${closure})` : closure;
   }
 
   private generateTypeof(operand: IRExpr): string {
@@ -3029,11 +3049,12 @@ export class CppCodegen {
       case 'typeParam':
         return type.name;
       case 'tuple':
-        return `std::tuple<${type.elements.map(e => this.generateCppType(e)).join(', ')}>`;
+        // (C++ has no tuple of nothing: a void element, as of Promise.all, is an empty value)
+        return `std::tuple<${type.elements.map(e => this.isVoidType(e) ? 'std::monostate' : this.generateCppType(e)).join(', ')}>`;
       case 'struct':
+        if (type.settled) return `gs::Settled<${this.generateCppType(type.settled)}>`;
         return this.getOrCreateStructType(type.fields);
       case 'array':
-        // (a promise in an array is a gs::Promise: it can be copied, which a cppcoro::task cannot)
         return `gs::Array<${this.elementCppType(type.element)}>`;
       case 'map':
         return `gs::Map<${this.generateCppType(type.key)}, ${this.generateCppType(type.value)}>`;
@@ -3047,8 +3068,7 @@ export class CppCodegen {
         if (type.async) return `cppcoro::async_generator<${this.generateCppType(type.element)}>`;
         return `cppcoro::generator<${this.generateCppType(type.element)}>`;
       case 'promise':
-        // Promise<T> → cppcoro::task<T>
-        return `cppcoro::task<${this.generateCppType(type.resultType)}>`;
+        return `gs::Promise<${this.generateCppType(type.resultType)}>`;
       case 'function': {
         const params = type.params.map(p => this.generateCppType(p)).join(', ');
         return `std::function<${this.generateCppType(type.returnType)}(${params})>`;
@@ -3086,13 +3106,10 @@ export class CppCodegen {
     }
   }
 
-  /** What an array holds: a promise is a gs::Promise, which can be copied, where a cppcoro::task cannot */
+  /** What an array holds */
   private elementCppType(element: IRType): string {
-    return element.kind === 'promise'
-      ? `gs::Promise<${this.generateCppType(element.resultType)}>`
-      // ([] with nothing said of it, which TypeScript calls never[])
-      : element.kind === 'primitive' && element.type === PrimitiveType.Void ? 'double'
-      : this.generateCppType(element);
+    // ([] with nothing said of it, which TypeScript calls never[])
+    return element.kind === 'primitive' && element.type === PrimitiveType.Void ? 'double' : this.generateCppType(element);
   }
 
   private generatePrimitiveType(type: string): string {

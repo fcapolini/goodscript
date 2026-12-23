@@ -25,10 +25,6 @@
 #include <memory>
 #include <cstdint>
 
-#ifdef CPPCORO_TASK_HPP_INCLUDED
-#include <cppcoro/task.hpp>
-#include <cppcoro/sync_wait.hpp>
-#endif
 
 // Forward declarations - actual types provided by gs_runtime.hpp or gs_gc_runtime.hpp
 // // String/Array defined by mode-specific runtime
@@ -291,12 +287,11 @@ public:
   }
 };
 
-#ifdef CPPCORO_TASK_HPP_INCLUDED
 /**
  * HTTPAsync - Asynchronous HTTP client
  * 
  * Static class providing asynchronous (non-blocking) HTTP operations.
- * Methods return cppcoro::task<T> for use with co_await.
+ * Methods return gs::Promise<T> for use with co_await.
  */
 class HTTPAsync {
 public:
@@ -304,9 +299,9 @@ public:
    * Perform asynchronous HTTP GET request
    * 
    * @param url - The URL to fetch
-   * @returns cppcoro::task<HttpResponse>
+   * @returns gs::Promise<HttpResponse>
    */
-  static cppcoro::task<HttpResponse> fetch(const gs::String& url) {
+  static gs::Promise<HttpResponse> fetch(const gs::String& url) {
     HttpOptions options;
     co_return co_await fetch(url, options);
   }
@@ -316,16 +311,15 @@ public:
    * 
    * @param url - The URL to fetch
    * @param options - Request options (method, headers, body, timeout)
-   * @returns cppcoro::task<HttpResponse>
+   * @returns gs::Promise<HttpResponse>
    */
-  static cppcoro::task<HttpResponse> fetch(const gs::String& url, const HttpOptions& options) {
+  static gs::Promise<HttpResponse> fetch(const gs::String& url, const HttpOptions& options) {
     // For now, async version just wraps the sync version
     // TODO: Implement true async using libcurl multi interface
     std::string url_str = GS_STRING_TO_STD(url);
     co_return perform_http_request(url_str, options);
   }
 };
-#endif
 
 // Initialize curl at program start
 static struct CurlInitializer {

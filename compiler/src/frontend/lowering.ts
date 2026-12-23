@@ -1772,6 +1772,25 @@ export class IRLowering {
    * A variable or property held as std::optional gives its value where
    * TypeScript has established that there is one
    */
+  /** Is it what a catch clause holds, or what a handler of a rejected promise is given? */
+  private isCaught(declaration: ts.Declaration | undefined): boolean {
+    if (!declaration) return false;
+    if (ts.isVariableDeclaration(declaration)) return ts.isCatchClause(declaration.parent);
+    return ts.isParameter(declaration) && this.isRejectionReason(declaration);
+  }
+
+  /** The `e` of `promise.catch(e => ...)` or `promise.then(..., e => ...)`, with nothing said of its type */
+  private isRejectionReason(param: ts.ParameterDeclaration): boolean {
+    const handler = param.parent;
+    if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) return false;
+    const call = handler.parent;
+    if (handler.parameters[0] !== param || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) return false;
+    const method = call.expression.name.text;
+    if (!(method === 'catch' && call.arguments[0] === handler || method === 'then' && call.arguments[1] === handler)) return false;
+    if (param.type && param.type.kind !== ts.SyntaxKind.AnyKeyword && param.type.kind !== ts.SyntaxKind.UnknownKeyword) return false;
+    return this.typeChecker.getTypeAtLocation(call.expression.expression).symbol?.name === 'Promise';
+  }
+
   private narrowed(node: ts.Expression, value: IRExpr): IRExpr {
     const isRead = (ts.isIdentifier(node) && node.text !== 'undefined') ||
       ts.isPropertyAccessExpression(node);
@@ -1779,8 +1798,7 @@ export class IRLowering {
     if (isRead && ts.isIdentifier(node) && value.type.kind === 'class') {
       const symbol = this.typeChecker.getSymbolAtLocation(node);
       const declared = symbol && this.typeChecker.getTypeOfSymbol(symbol);
-      const caught = symbol?.valueDeclaration && ts.isVariableDeclaration(symbol.valueDeclaration) &&
-        ts.isCatchClause(symbol.valueDeclaration.parent);
+      const caught = this.isCaught(symbol?.valueDeclaration);
       // (what a catch clause holds is an Error, which may be one of the program's own)
       const held: IRType | undefined = caught ? types.class('Error', Ownership.Own)
         : declared && this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(declared));
@@ -2331,6 +2349,12 @@ export class IRLowering {
       if (this.isArraySized(node)) {
         return this.newArray(node.arguments![0], this.inferType(node), sourceFile, node);
       }
+      if (className === 'Promise') {
+        const type = this.inferType(node);
+        if (type.kind !== 'promise' || node.arguments?.length !== 1) this.unsupported(node, sourceFile, 'new Promise takes one executor');
+        // (nothing said of what it gives, which TypeScript calls unknown, is nothing)
+        return this.runtimeCall('gs::makePromise', type.resultType, [this.lowerExpr(node.arguments[0], sourceFile)], type);
+      }
       if (className === 'RegExp') {
         return expr.new('RegExp', Array.from(node.arguments ?? []).map(a => this.lowerExpr(a, sourceFile)), { kind: 'regexp' });
       }
@@ -2795,7 +2819,9 @@ export class IRLowering {
       let paramType = this.lowerTypeNode(p.type, sourceFile);
       
       // If no explicit type annotation, try to infer from contextual type
-      if (!p.type && paramType.kind === 'primitive' && paramType.type === PrimitiveType.Void) {
+      // (resolve and reject are left to C++, as resolve takes a value or a promise of one)
+      const executor = ts.isNewExpression(node.parent) && node.parent.expression.getText(sourceFile) === 'Promise';
+      if (!executor && !p.type && paramType.kind === 'primitive' && paramType.type === PrimitiveType.Void) {
         // If we have a contextual type from the parent call expression
         if (contextualType) {
           // An optional callback, such as sort's, is a function or undefined
@@ -2814,6 +2840,8 @@ export class IRLowering {
         }
       }
       
+      if (this.isRejectionReason(p)) paramType = types.class('Error', Ownership.Own);
+
       if (!ts.isIdentifier(p.name)) {
         if (p.initializer || p.dotDotDotToken) {
           this.unsupported(p, sourceFile, 'a pattern with a default value or as a rest parameter is not supported yet');
@@ -2850,7 +2878,7 @@ export class IRLowering {
 
     // C++ cannot work out the type of a closure that calls itself
     const self = selfReference(node, this.typeChecker);
-    const returnType = self
+    const returnType = self || isAsync
       ? this.lowerReturnType(node, sourceFile)
       : this.lowerTypeNode(node.type, sourceFile);
 
@@ -2864,6 +2892,7 @@ export class IRLowering {
       // Expression body: x => x * 2. Nothing is returned from a void arrow.
       const value = this.lowerExpression(node.body, sourceFile);
       const isVoid = node.type?.kind === ts.SyntaxKind.VoidKeyword;
+      // (an async one that gives nothing still waits for what it returns, which codegen sees to)
       body = this.builder.functionBody([
         ...this.parameterPrologue(node, sourceFile),
         isVoid ? stmts.expressionStatement(value) : stmts.return(value),
@@ -2878,7 +2907,7 @@ export class IRLowering {
     const functionType = types.function(paramTypes, returnType);
 
     const lambda = expr.lambda(
-      params, body, captures, functionType, node.type || self ? returnType : undefined, isAsync,
+      params, body, captures, functionType, node.type || self || isAsync ? returnType : undefined, isAsync,
       byReference
     );
     return {
@@ -3029,7 +3058,7 @@ export class IRLowering {
     // (what a catch clause holds is an Error: asking it which one is a check on that)
     if (node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.left)) {
       const declaration = this.typeChecker.getSymbolAtLocation(node.left)?.valueDeclaration;
-      if (declaration && ts.isVariableDeclaration(declaration) && ts.isCatchClause(declaration.parent)) {
+      if (this.isCaught(declaration)) {
         left = { ...left, type: types.class('Error', Ownership.Own) } as IRExpr;
       }
     }
@@ -3056,6 +3085,68 @@ export class IRLowering {
     return !!this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.some(d =>
       !d.getSourceFile().isDeclarationFile &&
       (ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || ts.isParameter(d)));
+  }
+
+  /** A call of one of the runtime's generic functions */
+  private runtimeCall(name: string, typeArg: IRType, args: IRExpr[], type: IRType): IRExpr {
+    const callee = { ...expr.variable(name, 0, types.function(args.map(a => a.type), type)), typeArgs: [typeArg] };
+    return expr.call(callee as IRExpr, args, type);
+  }
+
+  private lowerPromiseStatic(node: ts.CallExpression, method: string, sourceFile: ts.SourceFile): IRExpr {
+    const args = () => node.arguments.map(a => this.lowerExpr(a, sourceFile));
+    const resultOf = (type: IRType) => type.kind === 'promise' ? type.resultType : types.void();
+    if (method === 'resolve' || method === 'reject') {
+      const type = this.inferType(node);
+      return this.runtimeCall(method === 'resolve' ? 'gs::resolved' : 'gs::rejected',
+        resultOf(type), args(), types.promise(resultOf(type)));
+    }
+    if (!['all', 'allSettled', 'race', 'any'].includes(method)) {
+      this.unsupported(node, sourceFile, `Promise.${method} is not supported`);
+    }
+    const given = node.arguments.length === 1 ? this.typeChecker.getTypeAtLocation(node.arguments[0]) : undefined;
+    if (!given || !(this.typeChecker.isArrayType(given) || this.typeChecker.isTupleType(given))) {
+      this.unsupported(node, sourceFile, `Promise.${method} takes one array of promises`);
+    }
+    const list = node.arguments[0];
+    // A list written in the call is a tuple to TypeScript, and the values of all come as one
+    if (method === 'all' && ts.isArrayLiteralExpression(list) && this.typeChecker.isTupleType(given)) {
+      if (list.elements.some(ts.isSpreadElement)) this.unsupported(node, sourceFile, 'Promise.all of a list with a spread');
+      const items = list.elements.map(e => this.lowerExpr(e, sourceFile));
+      const result = this.inferType(node);
+      return this.runtimeCall('gs::promiseAllOf', resultOf(result), items, result);
+    }
+    // (a list written in the call is a tuple to TypeScript: its promises have to be of one type)
+    const isTuple = this.typeChecker.isTupleType(given);
+    // (one that can only be rejected, a Promise<never>, goes with any)
+    const parts = this.typeChecker.getTypeArguments(given as ts.TypeReference)
+      .filter(t => !isTuple || !this.typeChecker.getTypeArguments(t as ts.TypeReference)?.every(a => a.flags & ts.TypeFlags.Never))
+      .map(t => this.convertTsTypeToIRType(t));
+    // What the first of a race or any gives, TypeScript has worked out: it may be of several types
+    const one = method === 'race' || method === 'any';
+    const first = one ? types.promise(resultOf(this.inferType(node))) : parts[0];
+    if (!first || first.kind !== 'promise' || (!one && parts.some(p => typeKey(p) !== typeKey(first)))) {
+      this.unsupported(node, sourceFile, `Promise.${method} needs promises that all give the same type`);
+    }
+    const listType = types.array(first, Ownership.Value);
+    const lowered = this.lowerExpr(list, sourceFile);
+    const items = lowered.kind === 'array' ? { ...lowered, type: listType } as IRExpr : lowered;
+    const element = first.resultType;
+    const isVoid = element.kind === 'primitive' && element.type === PrimitiveType.Void;
+    const result = method === 'all' ? (isVoid ? element : types.array(element, Ownership.Value))
+      : method === 'allSettled' ? types.array(this.settledOf(element), Ownership.Value)
+      : element;
+    return this.runtimeCall(method === 'all' ? 'gs::promiseAll' : `gs::${method}`, element, [items], types.promise(result));
+  }
+
+  private settledOf(value: IRType): IRType {
+    return {
+      kind: 'struct',
+      fields: [{ name: 'status', type: types.string() }, { name: 'value', type: value },
+        { name: 'reason', type: types.class('Error', Ownership.Value) }],
+      ownership: Ownership.Value,
+      settled: value,
+    };
   }
 
   /** Is the method one of TypeScript's own, rather than the program's? */
@@ -3570,36 +3661,10 @@ export class IRLowering {
         expr.literal(null, nothing ? types.void() : whole), whole
       );
     }
-    // Promise.all(promises): the values of all of them, in order
+    // Promise.resolve, reject, all and the rest are functions of the runtime's
     if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
-        node.expression.expression.text === 'Promise' && node.expression.name.text === 'all' &&
-        this.isLibraryCall(node)) {
-      const given = node.arguments.length === 1 ? this.typeChecker.getTypeAtLocation(node.arguments[0]) : undefined;
-      if (!given || !(this.typeChecker.isArrayType(given) || this.typeChecker.isTupleType(given))) {
-        this.unsupported(node, sourceFile, 'Promise.all takes one array of promises');
-      }
-      // A list written in the call is a tuple to TypeScript, and the values come as one
-      if (ts.isArrayLiteralExpression(node.arguments[0]) && this.typeChecker.isTupleType(given)) {
-        if (node.arguments[0].elements.some(ts.isSpreadElement)) this.unsupported(node, sourceFile, 'Promise.all of a list with a spread');
-        const items = node.arguments[0].elements.map(e => this.lowerExpr(e, sourceFile));
-        const result = this.inferType(node);
-        const callee = { ...expr.variable('gs_promiseAllOf', 0, types.function(items.map(i => i.type), result)),
-          typeArgs: [result.kind === 'promise' ? result.resultType : result] };
-        return expr.call(callee as IRExpr, items, result);
-      }
-      // (a list written in the call is a tuple to TypeScript: its promises have to be of one type)
-      const parts = this.typeChecker.getTypeArguments(given as ts.TypeReference).map(t => this.convertTsTypeToIRType(t));
-      const first = parts[0];
-      if (!first || first.kind !== 'promise' || parts.some(p => typeKey(p) !== typeKey(first))) {
-        this.unsupported(node, sourceFile, 'Promise.all needs promises that all give the same type');
-      }
-      const listType = types.array(first, Ownership.Value);
-      const lowered = this.lowerExpr(node.arguments[0], sourceFile);
-      const list = lowered.kind === 'array' ? { ...lowered, type: listType } as IRExpr : lowered;
-      const type = types.promise(first.resultType.kind === 'primitive' && first.resultType.type === PrimitiveType.Void
-        ? first.resultType : types.array(first.resultType, Ownership.Value));
-      const callee = expr.variable('gs_promiseAll', 0, types.function([listType], type));
-      return expr.call(callee, [list], type);
+        node.expression.expression.text === 'Promise' && this.isLibraryCall(node)) {
+      return this.lowerPromiseStatic(node, node.expression.name.text, sourceFile);
     }
     // Check if this is a method call (obj.method(args) or obj?.method(args))
     if (ts.isPropertyAccessExpression(node.expression) && !this.namespaceMember(node.expression)) {
@@ -4129,7 +4194,34 @@ export class IRLowering {
   }
 
   
+  /** What Promise.allSettled gives: an entry of it, or all of them, which TypeScript may call a tuple */
+  private settledResult(tsType: ts.Type, visited: Set<ts.Type>): IRType | undefined {
+    const isEntry = (t: ts.Type) => ['PromiseFulfilledResult', 'PromiseRejectedResult'].includes(t.symbol?.name ?? '') &&
+      !!t.symbol.declarations?.some(d => d.getSourceFile().isDeclarationFile);
+    const members = tsType.isUnion() ? tsType.types : [tsType];
+    if (members.every(isEntry)) {
+      const fulfilled = members.find(m => m.symbol.name === 'PromiseFulfilledResult');
+      const [given] = fulfilled ? this.typeChecker.getTypeArguments(fulfilled as ts.TypeReference) : [];
+      const value = given ? this.convertTsTypeToIRType(given, visited) : types.void();
+      return this.settledOf(value);
+    }
+    if (this.typeChecker.isTupleType(tsType)) {
+      const parts = this.typeChecker.getTypeArguments(tsType as ts.TypeReference);
+      if (parts.length && parts.every(p => (p.isUnion() ? p.types : [p]).every(isEntry))) {
+        return types.array(this.settledResult(parts[0], visited)!, Ownership.Value);
+      }
+    }
+    return undefined;
+  }
+
   private convertTsTypeToIRType(tsType: ts.Type, visited: Set<ts.Type> = new Set()): IRType {
+    // (what awaiting a T gives, in a generic function, is the T)
+    if (tsType.aliasSymbol?.name === 'Awaited' && tsType.aliasTypeArguments?.length === 1) {
+      return this.convertTsTypeToIRType(tsType.aliasTypeArguments[0], visited);
+    }
+    const settled = this.settledResult(tsType, visited);
+    if (settled) return settled;
+
     // Check for custom GoodScript types by name FIRST
     const typeName = this.typeChecker.typeToString(tsType);
     if (typeName === 'integer') {

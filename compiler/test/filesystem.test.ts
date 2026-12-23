@@ -144,7 +144,7 @@ describe('FileSystem Built-in', () => {
       expect(code).toContain('gs::FileSystemAsync::readText');
       expect(code).toContain('co_await');
       expect(code).toContain('gs::String(u"config.json", 11)');
-      expect(code).toContain('cppcoro::task');
+      expect(code).toContain('gs::Promise');
     });
 
     it('should generate code for FileSystemAsync.writeText()', () => {
@@ -164,7 +164,7 @@ describe('FileSystem Built-in', () => {
 
       expect(code).toContain('gs::FileSystemAsync::writeText');
       expect(code).toContain('co_await');
-      expect(code).toContain('cppcoro::task');
+      expect(code).toContain('gs::Promise');
     });
 
     it('should generate code for FileSystemAsync.exists()', () => {
@@ -184,7 +184,7 @@ describe('FileSystem Built-in', () => {
 
       expect(code).toContain('gs::FileSystemAsync::exists');
       expect(code).toContain('co_await');
-      expect(code).toContain('cppcoro::task<bool>');
+      expect(code).toContain('gs::Promise<bool>');
     });
   });
 

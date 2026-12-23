@@ -69,9 +69,9 @@ describe('Async/Await Integration', () => {
       const code = Array.from(files.values()).join('\n');
       
       // Verify C++ output
-      expect(code).toContain('cppcoro::task<double>');
+      expect(code).toContain('gs::Promise<double>');
       expect(code).toContain('co_return 42');
-      expect(code).toContain('#include <cppcoro/task.hpp>');
+      expect(code).not.toContain('#include <cppcoro');
     });
 
     it('should compile async function with await', () => {
@@ -106,8 +106,8 @@ describe('Async/Await Integration', () => {
       const code = Array.from(files.values()).join('\n');
       
       // Verify both functions are coroutines
-      expect(code).toContain('cppcoro::task<gs::String> getData()');
-      expect(code).toContain('cppcoro::task<gs::String> processData()');
+      expect(code).toContain('gs::Promise<gs::String> getData()');
+      expect(code).toContain('gs::Promise<gs::String> processData()');
       expect(code).toContain('co_await');
     });
 
@@ -200,7 +200,7 @@ describe('Async/Await Integration', () => {
       const code = Array.from(files.values()).join('\n');
       
       // Should generate coroutine methods
-      expect(code).toContain('cppcoro::task');
+      expect(code).toContain('gs::Promise');
       expect(code).toContain('co_return');
     });
 
@@ -226,8 +226,8 @@ describe('Async/Await Integration', () => {
       const files = codegen.generate(createProgram(module));
       const code = Array.from(files.values()).join('\n');
       
-      // Should generate cppcoro::task<void>
-      expect(code).toContain('cppcoro::task<void>');
+      // Should generate gs::Promise<void>
+      expect(code).toContain('gs::Promise<void>');
       expect(code).toContain('co_await');
     });
 
@@ -252,7 +252,7 @@ describe('Async/Await Integration', () => {
       const code = Array.from(files.values()).join('\n');
       
       // Both functions should be coroutines
-      expect(code).toContain('cppcoro::task<double>');
+      expect(code).toContain('gs::Promise<double>');
       expect(code).toContain('co_await');
       expect(code).toContain('co_return');
     });
@@ -280,7 +280,7 @@ describe('Async/Await Integration', () => {
       const code = Array.from(files.values()).join('\n');
       
       // Should still use co_return even without awaits
-      expect(code).toContain('cppcoro::task<double>');
+      expect(code).toContain('gs::Promise<double>');
       expect(code).toContain('co_return 42');
     });
 
@@ -359,7 +359,7 @@ describe('Async/Await Integration', () => {
       
       // Should not have unnecessary complexity
       expect(code).not.toContain('std::function');  // No function wrappers
-      expect(code).toContain('cppcoro::task<double> simple()');  // Direct coroutine
+      expect(code).toContain('gs::Promise<double> simple()');  // Direct coroutine
     });
   });
 });

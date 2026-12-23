@@ -16,8 +16,9 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | `t[k]` with `T` and `K extends keyof T` | The result type depends on the field, so each struct and class would need a lookup by name that the template can call |
 | A tuple whose rest element is not the last (`[...number[], string]`) | The runtime's tuple is a `std::tuple` with the gathered array at its end |
 | A `[Symbol.iterator]` that is not a generator | A loop calls it as a generator; an iterator with `next()` needs an adapter |
-| `then`, `catch`, `Promise.allSettled`, `Promise.race`, `new Promise` | A promise is a lazy task with no event loop behind it: these need one that starts and settles promises |
 | Destructuring with a computed property `{ [k]: v }` | A `Map` and a key TypeScript knows (`const k = 'x'`) compile; any other object has no lookup to translate it to |
+| `const v = map.get(k); if (v)` where the values are arrays or promises | A missing key gives an empty value of the type, not `undefined`: an array reads as present, and a promise does not compile. `map.has(k)` works |
+| A generic arrow inside a function | Only one that is a module constant compiles |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 
 ## Known approximations (they compile, but differ from JavaScript)
@@ -31,6 +32,9 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 - `toUpperCase` and `toLowerCase` map one letter to one letter, so `'ß'.toUpperCase()` stays `ß`.
 - A structural interface (no `extends`) is a plain struct: assigning one copies it, where JavaScript shares the reference.
 - `console.log(42n)` prints `42n` as Node does, but `console.log([1n, 2n])` prints `[ 1, 2 ]` where Node prints `[ 1n, 2n ]`.
+- An async function that returns a promise settles one microtask sooner than in JavaScript, so the order of two chains running side by side can differ by a step.
+- What `reject` is given, or `throw`, arrives as an `Error`: a string becomes its message.
+- A rejection nothing handles prints `Uncaught (in promise)` and the error on one line, without Node's stack.
 - `watch` mode of `gsc` is a stub.
 
 ## Done in the last round (for the record)

@@ -92,7 +92,7 @@ describe('HTTP Integration', () => {
     expect(cppSource).toBeDefined();
     expect(cppSource).toContain('gs::http::HTTPAsync::fetch');
     expect(cppSource).toContain('co_await');
-    expect(cppSource).toContain('cppcoro::task');
+    expect(cppSource).toContain('gs::Promise');
   });
 
   it('should compile concurrent async HTTP requests', async () => {

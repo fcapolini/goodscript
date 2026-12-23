@@ -1,331 +1,578 @@
-///////////////////////////////////////////////////////////////////////////////
-// gs::Promise<T> - Promise wrapper around cppcoro::task<T>
-// 
-// Provides storage semantics and Promise API for async operations.
-// This is a lightweight wrapper that enables:
-// - Storing promises as member variables
-// - Deferred completion patterns (Completer, Future)
-// - Promise combinators (all, race, etc. - to be added)
-//
-// Shared by both memory modes. Only defined when cppcoro's task.hpp has been
-// included: the GC runtime always includes it, and the generated code of an
-// ownership program includes it when async/await is used.
-///////////////////////////////////////////////////////////////////////////////
-
 #pragma once
 
-// Only define if cppcoro is available (included by generated code for async functions)
-#ifdef CPPCORO_TASK_HPP_INCLUDED
+/**
+ * gs::Promise<T>: a JavaScript promise, and what an async function returns.
+ *
+ * An async function starts as soon as it is called and runs until it first waits. What waits
+ * for a promise is queued on the event loop when the promise settles, never run in the middle
+ * of whatever settled it, so things happen in the order they do in JavaScript.
+ *
+ * Shared by both memory modes. Include after the mode's String and Array, and error.hpp.
+ */
 
-#include <cppcoro/task.hpp>
-#include <cppcoro/sync_wait.hpp>
+#include <coroutine>
+#include <exception>
 #include <memory>
-#include <functional>
 #include <optional>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "event_loop.hpp"
+#include "inspect.hpp"
 
 namespace gs {
 
-// Forward declaration
-template<typename T>
-class Promise;
+template<typename T> class Promise;
 
 namespace detail {
-    // Promise controller - allows external completion of a promise
-    template<typename T>
-    struct PromiseController {
-        std::optional<T> value;
-        std::optional<gs::Error> error;
-        bool completed = false;
-        
-        void resolve(T val) {
-            if (completed) return;
-            value = std::move(val);
-            completed = true;
-        }
-        
-        void reject(gs::Error err) {
-            if (completed) return;
-            error = std::move(err);
-            completed = true;
-        }
-    };
-    
-    // Specialization for void
-    template<>
-    struct PromiseController<void> {
-        std::optional<gs::Error> error;
-        bool completed = false;
-        
-        void resolve() {
-            if (completed) return;
-            completed = true;
-        }
-        
-        void reject(gs::Error err) {
-            if (completed) return;
-            error = std::move(err);
-            completed = true;
-        }
-    };
-    
-    // Promise state - holds the task and allows deferred completion
-    template<typename T>
-    class PromiseState {
-    public:
-        std::optional<cppcoro::task<T>> task;
-        std::shared_ptr<PromiseController<T>> controller;
-        
-        PromiseState() = default;
-        PromiseState(cppcoro::task<T>&& t) : task(std::move(t)) {}
-        PromiseState(std::shared_ptr<PromiseController<T>> ctrl) : controller(ctrl) {}
-    };
+
+template<typename T> using Stored = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
+
+template<typename R> struct Unwrapped { using type = R; };
+template<typename U> struct Unwrapped<Promise<U>> { using type = U; };
+
+template<typename T> struct IsPromise : std::false_type {};
+template<typename U> struct IsPromise<Promise<U>> : std::true_type {};
+
+template<typename T>
+struct PromiseState {
+  enum class Status { Pending, Fulfilled, Rejected };
+
+  Status status = Status::Pending;
+  std::optional<Stored<T>> value;
+  std::exception_ptr reason;
+  std::vector<std::function<void()>> waiting;
+  std::vector<std::shared_ptr<void>> held; // what has to live until this settles
+  bool handled = false;
+  bool locked = false; // resolved with another promise, which alone settles it now
+
+  void fulfill(Stored<T> result) {
+    if (status != Status::Pending) return;
+    status = Status::Fulfilled;
+    value.emplace(std::move(result));
+    settled();
+  }
+
+  static void reject(const std::shared_ptr<PromiseState>& state, std::exception_ptr why) {
+    if (state->status != Status::Pending) return;
+    state->status = Status::Rejected;
+    state->reason = why;
+    if (!state->handled) EventLoop::rejected([state] { return state->handled; }, why);
+    state->settled();
+  }
+
+  /** Queue a reaction for when this settles, or now if it has */
+  void subscribe(std::function<void()> reaction) {
+    handled = true;
+    if (status == Status::Pending) waiting.push_back(std::move(reaction));
+    else EventLoop::queueMicrotask(std::move(reaction));
+  }
+
+private:
+  void settled() {
+    for (auto& reaction : waiting) EventLoop::queueMicrotask(std::move(reaction));
+    waiting.clear();
+    held.clear();
+  }
+};
+
+/** What was thrown, as the Error a catch is given */
+inline Error asError(const std::exception_ptr& reason) {
+  try {
+    std::rethrow_exception(reason);
+  } catch (const Error& error) {
+    return error;
+  } catch (const std::exception& error) {
+    return Error(String(error.what()));
+  }
 }
+
+/** What reject() was given, as something to throw */
+template<typename X>
+std::exception_ptr asReason(const X& given) {
+  if constexpr (std::is_same_v<X, std::exception_ptr>) return given;
+  else if constexpr (std::is_base_of_v<std::exception, X>) return std::make_exception_ptr(given);
+  else if constexpr (requires { *given; requires std::is_base_of_v<std::exception, std::remove_cvref_t<decltype(*given)>>; })
+    return std::make_exception_ptr(*given);
+  else return std::make_exception_ptr(Error(String::from(given)));
+}
+
+/** A callback is given the value if it takes one */
+template<typename F, typename V>
+decltype(auto) react(F& callback, const V& value) {
+  if constexpr (std::is_same_v<V, std::monostate>) return callback();
+  else if constexpr (requires { callback(value); }) return callback(value);
+  else return callback();
+}
+
+template<typename F, typename V>
+using Reaction = typename Unwrapped<std::remove_cvref_t<decltype(react(std::declval<F&>(), std::declval<const V&>()))>>::type;
+
+} // namespace detail
 
 template<typename T>
 class Promise {
-private:
-    std::shared_ptr<detail::PromiseState<T>> state_;
-    
-    // Helper coroutine for executor-based promise
-    static cppcoro::task<T> executor_task(
-        std::function<void(std::function<void(T)>, std::function<void(gs::Error)>)> executor,
-        std::shared_ptr<detail::PromiseController<T>> controller
-    ) {
-        // Call the executor with resolve/reject functions
-        executor(
-            [controller](T value) { controller->resolve(std::move(value)); },
-            [controller](gs::Error error) { controller->reject(std::move(error)); }
-        );
-        
-        // Wait for completion (polling for now - could use condition variable)
-        while (!controller->completed) {
-            // Yield to allow other coroutines to run
-            co_await cppcoro::suspend_always{};
-        }
-        
-        // Check if rejected
-        if (controller->error.has_value()) {
-            throw controller->error.value();
-        }
-        
-        // Return the value
-        co_return std::move(controller->value.value());
-    }
-    
 public:
-    // Default constructor - creates empty promise
-    Promise() : state_(std::make_shared<detail::PromiseState<T>>()) {}
-    
-    // Construct from cppcoro::task
-    Promise(cppcoro::task<T>&& task) 
-        : state_(std::make_shared<detail::PromiseState<T>>(std::move(task))) {}
-    
-    // Construct with executor function: new Promise((resolve, reject) => {...})
-    Promise(std::function<void(std::function<void(T)>, std::function<void(gs::Error)>)> executor) {
-        auto controller = std::make_shared<detail::PromiseController<T>>();
-        state_ = std::make_shared<detail::PromiseState<T>>(controller);
-        state_->task = executor_task(std::move(executor), controller);
-    }
-    
-    // Move semantics
-    Promise(Promise&&) = default;
-    Promise& operator=(Promise&&) = default;
-    
-    // Copy semantics (shares the underlying state)
-    Promise(const Promise&) = default;
-    Promise& operator=(const Promise&) = default;
-    
-    // Check if promise has a task
-    bool has_value() const {
-        return state_ && state_->task.has_value();
-    }
-    
-    // Set the task (for deferred completion)
-    void set_task(cppcoro::task<T>&& task) {
-        if (!state_) {
-            state_ = std::make_shared<detail::PromiseState<T>>();
-        }
-        state_->task = std::move(task);
-    }
-    
-    // Get the underlying task (consumes it)
-    cppcoro::task<T> take_task() {
-        if (!state_ || !state_->task.has_value()) {
-            throw std::runtime_error("Promise has no task");
-        }
-        auto task = std::move(*state_->task);
-        state_->task.reset();
-        return task;
-    }
-    
-    // Awaitable - allows co_await promise
-    auto operator co_await() {
-        if (!has_value()) {
-            throw std::runtime_error("Cannot await empty promise");
-        }
-        return state_->task->operator co_await();
-    }
-    
-    // Sync wait (for testing/compatibility)
-    T sync_wait() {
-        return cppcoro::sync_wait(take_task());
-    }
-    
-    // Static helper: Promise.resolve(value)
-    static Promise<T> resolve(T value) {
-        return Promise<T>([value](auto resolve, auto reject) {
-            resolve(value);
-        });
-    }
-    
-    // Static helper: Promise.reject(error)
-    static Promise<T> reject(gs::Error error) {
-        return Promise<T>([error](auto resolve, auto reject) {
-            reject(error);
-        });
-    }
-};
+  using State = detail::PromiseState<T>;
+  using Value = detail::Stored<T>;
 
-// Specialization for void
-template<>
-class Promise<void> {
-private:
-    std::shared_ptr<detail::PromiseState<void>> state_;
-    
-    // Helper coroutine for executor-based promise
-    static cppcoro::task<void> executor_task(
-        std::function<void(std::function<void()>, std::function<void(gs::Error)>)> executor,
-        std::shared_ptr<detail::PromiseController<void>> controller
-    ) {
-        // Call the executor with resolve/reject functions
-        executor(
-            [controller]() { controller->resolve(); },
-            [controller](gs::Error error) { controller->reject(std::move(error)); }
-        );
-        
-        // Wait for completion
-        while (!controller->completed) {
-            co_await cppcoro::suspend_always{};
-        }
-        
-        // Check if rejected
-        if (controller->error.has_value()) {
-            throw controller->error.value();
-        }
-        
-        co_return;
-    }
-    
-public:
-    Promise() : state_(std::make_shared<detail::PromiseState<void>>()) {}
-    
-    Promise(cppcoro::task<void>&& task) 
-        : state_(std::make_shared<detail::PromiseState<void>>(std::move(task))) {}
-    
-    // Construct with executor function
-    Promise(std::function<void(std::function<void()>, std::function<void(gs::Error)>)> executor) {
-        auto controller = std::make_shared<detail::PromiseController<void>>();
-        state_ = std::make_shared<detail::PromiseState<void>>(controller);
-        state_->task = executor_task(std::move(executor), controller);
-    }
-    
-    Promise(Promise&&) = default;
-    Promise& operator=(Promise&&) = default;
-    
-    Promise(const Promise&) = default;
-    Promise& operator=(const Promise&) = default;
-    
-    bool has_value() const {
-        return state_ && state_->task.has_value();
-    }
-    
-    void set_task(cppcoro::task<void>&& task) {
-        if (!state_) {
-            state_ = std::make_shared<detail::PromiseState<void>>();
-        }
-        state_->task = std::move(task);
-    }
-    
-    cppcoro::task<void> take_task() {
-        if (!state_ || !state_->task.has_value()) {
-            throw std::runtime_error("Promise has no task");
-        }
-        auto task = std::move(*state_->task);
-        state_->task.reset();
-        return task;
-    }
-    
-    auto operator co_await() {
-        if (!has_value()) {
-            throw std::runtime_error("Cannot await empty promise");
-        }
-        return state_->task->operator co_await();
-    }
-    
-    void sync_wait() {
-        cppcoro::sync_wait(take_task());
-    }
-    
-    // Static helper: Promise.resolve()
-    static Promise<void> resolve() {
-        return Promise<void>([](auto resolve, auto reject) {
-            resolve();
-        });
-    }
-    
-    // Static helper: Promise.reject(error)
-    static Promise<void> reject(gs::Error error) {
-        return Promise<void>([error](auto resolve, auto reject) {
-            reject(error);
-        });
-    }
-};
+  Promise() : state_(std::make_shared<State>()) {}
+  Promise(const Promise&) = default;
+  Promise& operator=(const Promise&) = default;
 
-namespace detail {
-template<typename T>
-struct PromiseWrap<cppcoro::task<T>> {
-  using type = Promise<T>;
-  static Promise<T> wrap(cppcoro::task<T>&& task) { return Promise<T>(std::move(task)); }
-};
-}  // namespace detail
-
-/**
- * Promise.all(promises): the values of all of them, in order. A promise here is a lazy task, so they
- * run one after another as each is awaited; a rejected one throws, as in JavaScript.
- */
-template<typename T>
-cppcoro::task<Array<T>> promiseAll(Array<Promise<T>> promises) {
-  Array<T> results;
-  for (int i = 0; i < promises.length(); i++) {
-    Promise<T> next = promises.get_or_default(i);
-    results.push(co_await next);
+  /** A promise of something narrower, or of nothing but a rejection, as one of this */
+  template<typename U>
+    requires (!std::is_same_v<U, T> && (std::is_void_v<T> || std::is_void_v<U> || std::is_constructible_v<Value, U>))
+  Promise(const Promise<U>& other) : Promise() {
+    auto state = state_;
+    auto from = other.state();
+    from->subscribe([state, from] {
+      if (from->status == detail::PromiseState<U>::Status::Rejected) return State::reject(state, from->reason);
+      if constexpr (std::is_void_v<T>) state->fulfill({});
+      else if constexpr (std::is_void_v<U>) state->fulfill(Value{});
+      else state->fulfill(Value(*from->value));
+    });
   }
-  co_return results;
+
+  const std::shared_ptr<State>& state() const { return state_; }
+
+  /** Keep something alive until this settles: a closure's captures, an object a method runs on */
+  Promise& keep(std::shared_ptr<void> what) {
+    if (state_->status == State::Status::Pending) state_->held.push_back(std::move(what));
+    return *this;
+  }
+
+  /** Settle as a value says: with it, or, if it is a promise, as that one settles */
+  static void resolveWith(const std::shared_ptr<State>& state, const Promise& other) {
+    auto from = other.state_;
+    state->locked = true;
+    from->subscribe([state, from] {
+      if (from->status == State::Status::Rejected) State::reject(state, from->reason);
+      else state->fulfill(*from->value);
+    });
+  }
+
+  template<typename F>
+  auto then(F onFulfilled) const -> Promise<detail::Reaction<F, Value>> {
+    using R = detail::Reaction<F, Value>;
+    return chain<R>([onFulfilled](const auto& from, const auto& to) mutable {
+      if (from->status == State::Status::Rejected) return detail::PromiseState<R>::reject(to, from->reason);
+      Promise<R>::settle(to, [&]() -> decltype(auto) { return detail::react(onFulfilled, *from->value); });
+    });
+  }
+
+  template<typename F, typename G>
+  auto then(F onFulfilled, G onRejected) const -> Promise<detail::Reaction<F, Value>> {
+    using R = detail::Reaction<F, Value>;
+    return chain<R>([onFulfilled, onRejected](const auto& from, const auto& to) mutable {
+      if (from->status == State::Status::Rejected) {
+        Error error = detail::asError(from->reason);
+        Promise<R>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
+      } else {
+        Promise<R>::settle(to, [&]() -> decltype(auto) { return detail::react(onFulfilled, *from->value); });
+      }
+    });
+  }
+
+  template<typename G>
+  Promise<T> catch_(G onRejected) const {
+    return chain<T>([onRejected](const auto& from, const auto& to) mutable {
+      if (from->status == State::Status::Fulfilled) return to->fulfill(*from->value);
+      Error error = detail::asError(from->reason);
+      Promise<T>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
+    });
+  }
+
+  template<typename F>
+  Promise<T> finally(F onSettled) const {
+    return chain<T>([onSettled](const auto& from, const auto& to) mutable {
+      auto pass = [from, to] {
+        if (from->status == State::Status::Rejected) State::reject(to, from->reason);
+        else to->fulfill(*from->value);
+      };
+      try {
+        if constexpr (detail::IsPromise<std::remove_cvref_t<decltype(onSettled())>>::value) {
+          // what it returns is waited for, and only its failure changes anything
+          auto first = onSettled().state();
+          first->subscribe([first, to, pass] {
+            if (first->status == decltype(first->status)::Rejected) State::reject(to, first->reason);
+            else pass();
+          });
+        } else {
+          onSettled();
+          pass();
+        }
+      } catch (...) {
+        State::reject(to, std::current_exception());
+      }
+    });
+  }
+
+  /** Settle with what a callback gives, or with what it throws */
+  template<typename F>
+  static void settle(const std::shared_ptr<State>& state, F&& produce) {
+    using Given = std::remove_cvref_t<decltype(produce())>;
+    try {
+      if constexpr (detail::IsPromise<Given>::value) {
+        resolveWith(state, Promise(produce()));
+      } else if constexpr (std::is_void_v<Given>) {
+        produce();
+        state->fulfill(Value{});
+      } else if constexpr (std::is_void_v<T>) {
+        produce();
+        state->fulfill({});
+      } else {
+        state->fulfill(Value(produce()));
+      }
+    } catch (...) {
+      State::reject(state, std::current_exception());
+    }
+  }
+
+  struct Awaiter {
+    std::shared_ptr<State> state;
+
+    bool await_ready() const noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> waiting) {
+      state->subscribe([waiting] { waiting.resume(); });
+    }
+    auto await_resume() {
+      if (state->status == State::Status::Rejected) std::rethrow_exception(state->reason);
+      if constexpr (!std::is_void_v<T>) return Value(*state->value);
+    }
+  };
+
+  Awaiter operator co_await() const { return Awaiter{state_}; }
+
+  std::string gs_inspect(Inspector& in, int depth) const {
+    if (state_->status == State::Status::Pending) return "Promise { <pending> }";
+    if (state_->status == State::Status::Rejected) return "Promise { <rejected> " + in.value(detail::asError(state_->reason), depth + 1) + " }";
+    if constexpr (std::is_void_v<T>) return "Promise { undefined }";
+    else return "Promise { " + in.value(*state_->value, depth + 1) + " }";
+  }
+
+  // --- What makes an async function: its coroutine's promise ---
+
+  template<typename P>
+  struct Coroutine {
+    std::shared_ptr<State> state = std::make_shared<State>();
+
+    std::suspend_never initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void unhandled_exception() { State::reject(state, std::current_exception()); }
+
+    template<typename U>
+    auto await_transform(const Promise<U>& promise) { return promise.operator co_await(); }
+
+    /** The other things that are waited for (a step of an async generator) go as they are */
+    template<typename A>
+      requires (!detail::IsPromise<std::remove_cvref_t<A>>::value &&
+                (requires(A a) { a.await_ready(); } || requires(A a) { std::forward<A>(a).operator co_await(); }))
+    decltype(auto) await_transform(A&& awaitable) { return std::forward<A>(awaitable); }
+
+    /** await of a value that is no promise still waits a turn */
+    template<typename V>
+      requires (!detail::IsPromise<std::remove_cvref_t<V>>::value &&
+                !requires(V v) { v.await_ready(); } && !requires(V v) { std::forward<V>(v).operator co_await(); })
+    auto await_transform(V&& value) {
+      Promise<std::remove_cvref_t<V>> promise;
+      promise.state()->fulfill(std::forward<V>(value));
+      return promise.operator co_await();
+    }
+  };
+
+  struct ValueCoroutine : Coroutine<ValueCoroutine> {
+    Promise get_return_object() { return Promise(this->state); }
+    void return_value(Value value) { this->state->fulfill(std::move(value)); }
+    void return_value(const Promise& other) { resolveWith(this->state, other); }
+  };
+
+  struct VoidCoroutine : Coroutine<VoidCoroutine> {
+    Promise get_return_object() { return Promise(this->state); }
+    void return_void() { this->state->fulfill({}); }
+  };
+
+  using promise_type = std::conditional_t<std::is_void_v<T>, VoidCoroutine, ValueCoroutine>;
+
+  explicit Promise(std::shared_ptr<State> state) : state_(std::move(state)) {}
+
+private:
+  std::shared_ptr<State> state_;
+
+  template<typename R, typename F>
+  Promise<R> chain(F react) const {
+    Promise<R> next;
+    auto from = state_;
+    auto to = next.state();
+    from->subscribe([from, to, react]() mutable { react(from, to); });
+    return next;
+  }
+};
+
+/** An async closure: the closure lives as long as a call of it is under way, as its captures must */
+template<typename F>
+class AsyncClosure {
+public:
+  explicit AsyncClosure(F body) : body_(std::make_shared<F>(std::move(body))) {}
+
+  template<typename... A>
+  auto operator()(A&&... args) const -> decltype(std::declval<F&>()(std::forward<A>(args)...)) {
+    auto promise = (*body_)(std::forward<A>(args)...);
+    promise.keep(body_);
+    return promise;
+  }
+
+private:
+  std::shared_ptr<F> body_;
+};
+
+template<typename F>
+AsyncClosure<F> asyncClosure(F body) { return AsyncClosure<F>(std::move(body)); }
+
+/** An async method's promise, with the object it runs on kept alive for as long */
+template<typename T>
+Promise<T> keeping(std::shared_ptr<void> object, Promise<T> promise) {
+  promise.keep(std::move(object));
+  return promise;
 }
+
+// --- Promise.resolve, reject, and new Promise ---
+
+template<typename T, typename V>
+Promise<T> resolved(V&& value) {
+  if constexpr (detail::IsPromise<std::remove_cvref_t<V>>::value) return value;
+  else {
+    Promise<T> promise;
+    if constexpr (std::is_void_v<T>) promise.state()->fulfill({});
+    else promise.state()->fulfill(detail::Stored<T>(std::forward<V>(value)));
+    return promise;
+  }
+}
+
+template<typename T>
+Promise<T> resolved() {
+  Promise<T> promise;
+  promise.state()->fulfill({});
+  return promise;
+}
+
+template<typename T, typename X>
+Promise<T> rejected(const X& reason) {
+  Promise<T> promise;
+  detail::PromiseState<T>::reject(promise.state(), detail::asReason(reason));
+  return promise;
+}
+
+/** The resolve a new Promise hands its executor. Only the first of resolve and reject counts */
+template<typename T>
+struct Resolver {
+  std::shared_ptr<detail::PromiseState<T>> state;
+
+  void operator()() const {
+    if (!state->locked) state->fulfill(detail::Stored<T>{});
+  }
+  template<typename V>
+  void operator()(V&& value) const {
+    if (state->locked) return;
+    if constexpr (detail::IsPromise<std::remove_cvref_t<V>>::value) Promise<T>::resolveWith(state, value);
+    else if constexpr (std::is_void_v<T>) state->fulfill({});
+    else state->fulfill(detail::Stored<T>(std::forward<V>(value)));
+  }
+};
+
+template<typename T>
+struct Rejecter {
+  std::shared_ptr<detail::PromiseState<T>> state;
+
+  void operator()() const { (*this)(Error(String("undefined"))); }
+  template<typename X>
+  void operator()(const X& reason) const {
+    if (!state->locked) detail::PromiseState<T>::reject(state, detail::asReason(reason));
+  }
+};
+
+template<typename T, typename F>
+Promise<T> makePromise(F executor) {
+  Promise<T> promise;
+  Resolver<T> resolve{promise.state()};
+  Rejecter<T> reject{promise.state()};
+  try {
+    if constexpr (requires { executor(resolve, reject); }) executor(resolve, reject);
+    else if constexpr (requires { executor(resolve); }) executor(resolve);
+    else executor();
+  } catch (...) {
+    reject(std::current_exception());
+  }
+  return promise;
+}
+
+#if !defined(__wasi__)
+/** Work done on a thread of its own, whose result settles a promise on the loop's */
+template<typename T, typename F>
+Promise<T> inBackground(F work) {
+  Promise<T> promise;
+  auto state = promise.state();
+  EventLoop::inBackground([state, work]() -> EventLoop::Task {
+    try {
+      auto result = std::make_shared<T>(work());
+      return [state, result] { state->fulfill(std::move(*result)); };
+    } catch (...) {
+      auto reason = std::current_exception();
+      return [state, reason] { detail::PromiseState<T>::reject(state, reason); };
+    }
+  });
+  return promise;
+}
+#endif
+
+// --- The combinators: the promises are all under way, and are waited for together ---
 
 namespace detail {
-template<size_t I, typename Tuple, typename First, typename... Rest>
-cppcoro::task<void> fillTuple(Tuple& out, First first, Rest... rest) {
-  std::get<I>(out) = co_await first;
-  if constexpr (sizeof...(Rest) > 0) co_await fillTuple<I + 1>(out, std::move(rest)...);
+/** Call back with each promise's state as it settles */
+template<typename T, typename F>
+void whenSettled(const Promise<T>& promise, F then) {
+  auto state = promise.state();
+  state->subscribe([state, then]() mutable { then(*state); });
 }
-}  // namespace detail
 
-/** Promise.all([a, b, c]): a tuple of what each gives, the promises awaited one after another */
+template<typename T, typename F>
+void eachSettled(const Array<Promise<T>>& promises, F then) {
+  for (int i = 0; i < promises.length(); i++) {
+    whenSettled(promises.get_or_default(i), [then, i](auto& state) mutable { then(state, i); });
+  }
+}
+} // namespace detail
+
+template<typename T>
+auto promiseAll(const Array<Promise<T>>& promises) {
+  using Result = std::conditional_t<std::is_void_v<T>, void, Array<detail::Stored<T>>>;
+  Promise<Result> all;
+  auto to = all.state();
+  int count = static_cast<int>(promises.length());
+  auto values = std::make_shared<std::vector<std::optional<detail::Stored<T>>>>(count);
+  auto left = std::make_shared<int>(count);
+  auto finish = [to, values] {
+    if constexpr (std::is_void_v<T>) to->fulfill({});
+    else {
+      Array<T> results;
+      for (auto& value : *values) results.push(std::move(*value));
+      to->fulfill(std::move(results));
+    }
+  };
+  if (count == 0) finish();
+  detail::eachSettled(promises, [to, values, left, finish](auto& state, int i) {
+    using State = std::remove_cvref_t<decltype(state)>;
+    if (state.status == State::Status::Rejected) return detail::PromiseState<Result>::reject(to, state.reason);
+    (*values)[i] = *state.value;
+    if (--*left == 0) finish();
+  });
+  return all;
+}
+
+/** Promise.all([a, b, c]): a tuple of what each gives */
 template<typename Tuple, typename... P>
-cppcoro::task<Tuple> promiseAllOf(P... promises) {
-  Tuple results;
-  if constexpr (sizeof...(P) > 0) co_await detail::fillTuple<0>(results, std::move(promises)...);
-  co_return results;
+Promise<Tuple> promiseAllOf(P... promises) {
+  Promise<Tuple> all;
+  auto to = all.state();
+  auto results = std::make_shared<Tuple>();
+  auto left = std::make_shared<int>(sizeof...(P));
+  [&]<size_t... I>(std::index_sequence<I...>) {
+    (detail::whenSettled(promises, [to, results, left](auto& state) {
+      using State = std::remove_cvref_t<decltype(state)>;
+      if (state.status == State::Status::Rejected) return detail::PromiseState<Tuple>::reject(to, state.reason);
+      std::get<I>(*results) = *state.value;
+      if (--*left == 0) to->fulfill(std::move(*results));
+    }), ...);
+  }(std::index_sequence_for<P...>{});
+  return all;
 }
 
-inline cppcoro::task<void> promiseAll(Array<Promise<void>> promises) {
-  for (int i = 0; i < promises.length(); i++) {
-    Promise<void> next = promises.get_or_default(i);
-    co_await next;
+/** One entry of what Promise.allSettled gives */
+template<typename T>
+struct Settled {
+  String status;
+  detail::Stored<T> value{};
+  Error reason;
+
+  std::string gs_inspect(Inspector& in, int depth) const {
+    bool fulfilled = status == String("fulfilled");
+    return in.object("", depth, [&](Inspector::Entries& out) {
+      in.field(out, "status", status, depth);
+      if (!fulfilled) in.field(out, "reason", reason, depth);
+      else if constexpr (std::is_void_v<T>) out.push_back("value: undefined");
+      else in.field(out, "value", value, depth);
+    });
   }
+};
+
+template<typename T>
+Promise<Array<Settled<T>>> allSettled(const Array<Promise<T>>& promises) {
+  Promise<Array<Settled<T>>> all;
+  auto to = all.state();
+  int count = static_cast<int>(promises.length());
+  auto entries = std::make_shared<std::vector<Settled<T>>>(count);
+  auto left = std::make_shared<int>(count);
+  if (count == 0) to->fulfill(Array<Settled<T>>());
+  detail::eachSettled(promises, [to, entries, left](auto& state, int i) {
+    using State = std::remove_cvref_t<decltype(state)>;
+    Settled<T>& entry = (*entries)[i];
+    if (state.status == State::Status::Rejected) {
+      entry.status = String("rejected");
+      entry.reason = detail::asError(state.reason);
+    } else {
+      entry.status = String("fulfilled");
+      entry.value = *state.value;
+    }
+    if (--*left == 0) {
+      Array<Settled<T>> results;
+      for (auto& each : *entries) results.push(std::move(each));
+      to->fulfill(std::move(results));
+    }
+  });
+  return all;
+}
+
+/** Promise.race: as the first to settle does */
+template<typename T>
+Promise<T> race(const Array<Promise<T>>& promises) {
+  Promise<T> first;
+  auto to = first.state();
+  detail::eachSettled(promises, [to](auto& state, int) {
+    using State = std::remove_cvref_t<decltype(state)>;
+    if (state.status == State::Status::Rejected) detail::PromiseState<T>::reject(to, state.reason);
+    else to->fulfill(*state.value);
+  });
+  return first;
+}
+
+/** Promise.any: the first to be fulfilled, or a rejection when every one has been rejected */
+template<typename T>
+Promise<T> any(const Array<Promise<T>>& promises) {
+  Promise<T> first;
+  auto to = first.state();
+  auto left = std::make_shared<int>(static_cast<int>(promises.length()));
+  auto none = [to] {
+    detail::PromiseState<T>::reject(to, std::make_exception_ptr(
+      Error(String("All promises were rejected"), String("AggregateError"))));
+  };
+  if (*left == 0) none();
+  detail::eachSettled(promises, [to, left, none](auto& state, int) {
+    using State = std::remove_cvref_t<decltype(state)>;
+    if (state.status == State::Status::Fulfilled) to->fulfill(*state.value);
+    else if (--*left == 0) none();
+  });
+  return first;
+}
+
+/** The statements of a module that awaits: an async function that main() calls */
+template<typename F>
+void runAsync(F body) {
+  auto promise = body();
+  promise.state()->handled = false;
 }
 
 } // namespace gs
-
-#endif // CPPCORO_TASK_HPP_INCLUDED

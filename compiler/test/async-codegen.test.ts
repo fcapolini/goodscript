@@ -35,7 +35,7 @@ function createProgram(source: string): ts.Program {
 
 describe('Async/Await C++ Codegen', () => {
   describe('Promise<T> type generation', () => {
-    it('should generate cppcoro::task<T> for Promise<number>', () => {
+    it('should generate gs::Promise<T> for Promise<number>', () => {
       const source = `
         async function getNumber(): Promise<number> {
           return 42;
@@ -51,12 +51,12 @@ describe('Async/Await C++ Codegen', () => {
       
       const cppCode = Array.from(files.values()).join('\n');
       
-      // Should generate cppcoro::task<double> (number → double)
-      expect(cppCode).toContain('cppcoro::task<double>');
+      // Should generate gs::Promise<double> (number → double)
+      expect(cppCode).toContain('gs::Promise<double>');
       expect(cppCode).toContain('getNumber()');
     });
 
-    it('should generate cppcoro::task<gs::String> for Promise<string>', () => {
+    it('should generate gs::Promise<gs::String> for Promise<string>', () => {
       const source = `
         async function getText(): Promise<string> {
           return "hello";
@@ -72,10 +72,10 @@ describe('Async/Await C++ Codegen', () => {
       
       const cppCode = Array.from(files.values()).join('\n');
       
-      expect(cppCode).toContain('cppcoro::task<gs::String>');
+      expect(cppCode).toContain('gs::Promise<gs::String>');
     });
 
-    it('should generate cppcoro::task<void> for Promise<void>', () => {
+    it('should generate gs::Promise<void> for Promise<void>', () => {
       const source = `
         async function doSomething(): Promise<void> {
           console.log("done");
@@ -91,7 +91,7 @@ describe('Async/Await C++ Codegen', () => {
       
       const cppCode = Array.from(files.values()).join('\n');
       
-      expect(cppCode).toContain('cppcoro::task<void>');
+      expect(cppCode).toContain('gs::Promise<void>');
     });
   });
 
@@ -202,7 +202,7 @@ describe('Async/Await C++ Codegen', () => {
       
       // Implicit co_return for void functions (may not appear if no explicit return)
       // But the function should compile as a coroutine
-      expect(cppCode).toContain('cppcoro::task<void>');
+      expect(cppCode).toContain('gs::Promise<void>');
     });
 
     it('should use plain return in non-async functions', () => {
@@ -226,8 +226,8 @@ describe('Async/Await C++ Codegen', () => {
     });
   });
 
-  describe('cppcoro header inclusion', () => {
-    it('should include cppcoro/task.hpp header', () => {
+  describe('headers', () => {
+    it('should need no header beyond the runtime for async functions', () => {
       const source = `
         async function test(): Promise<number> {
           return 42;
@@ -243,12 +243,13 @@ describe('Async/Await C++ Codegen', () => {
       
       const headerCode = Array.from(files.values()).join('\n');
       
-      expect(headerCode).toContain('#include <cppcoro/task.hpp>');
+      expect(headerCode).toContain('gs::Promise<double>');
+      expect(headerCode).not.toContain('cppcoro');
     });
   });
 
   describe('Async methods', () => {
-    it('should generate cppcoro::task for async class methods', () => {
+    it('should generate gs::Promise for async class methods', () => {
       const source = `
         class Service {
           async fetch(): Promise<string> {
@@ -266,11 +267,11 @@ describe('Async/Await C++ Codegen', () => {
       
       const cppCode = Array.from(files.values()).join('\n');
       
-      expect(cppCode).toContain('cppcoro::task<gs::String>');
+      expect(cppCode).toContain('gs::Promise<gs::String>');
       expect(cppCode).toContain('co_return');
     });
 
-    it('should generate cppcoro::task for static async methods', () => {
+    it('should generate gs::Promise for static async methods', () => {
       const source = `
         class Service {
           static async fetch(): Promise<number> {
@@ -288,7 +289,7 @@ describe('Async/Await C++ Codegen', () => {
       
       const cppCode = Array.from(files.values()).join('\n');
       
-      expect(cppCode).toContain('cppcoro::task<double>');
+      expect(cppCode).toContain('gs::Promise<double>');
     });
   });
 
@@ -314,8 +315,8 @@ describe('Async/Await C++ Codegen', () => {
       
       const cppCode = Array.from(files.values()).join('\n');
       
-      // Should have two function declarations with cppcoro::task
-      const taskMatches = cppCode.match(/cppcoro::task<gs::String>/g);
+      // Should have two function declarations with gs::Promise
+      const taskMatches = cppCode.match(/gs::Promise<gs::String>/g);
       expect(taskMatches).toBeTruthy();
       expect(taskMatches!.length).toBeGreaterThanOrEqual(2);
     });
