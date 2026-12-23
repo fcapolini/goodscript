@@ -16,7 +16,6 @@ describe('Statements the compiler cannot translate', () => {
     ['a label on something that is not a loop or a block', inFunction('a: if (true) { break a; }'), 'a: if'],
     ['the same name in two namespaces', 'namespace A { export const x = 1; } namespace B { export const x = 2; }', 'const x = 2'],
     ['a class in a function that uses a variable of it', inFunction('const n = 1; class A { f(): number { return n; } }'), 'cannot use the variables'],
-    ['a class in a function with a name taken', 'class A {} function f(): void { class A {} }', 'already declared'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);
     expect(generate(source)).toThrow(text);

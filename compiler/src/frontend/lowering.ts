@@ -5,6 +5,7 @@
  */
 
 import ts from 'typescript';
+import { withLocalClassesRenamed } from './rename-locals.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
@@ -170,7 +171,8 @@ export class IRLowering {
     ));
   }
 
-  lower(program: ts.Program): IRProgram {
+  lower(original: ts.Program): IRProgram {
+    const program = withLocalClassesRenamed(original);
     this.typeChecker = program.getTypeChecker();
     const options = program.getCompilerOptions();
     this.strictNulls = options.strictNullChecks ?? options.strict ?? false;
@@ -3430,7 +3432,10 @@ export class IRLowering {
     node: ts.ParameterDeclaration | ts.PropertyDeclaration | ts.PropertySignature,
     sourceFile: ts.SourceFile
   ): IRType {
-    const type = this.lowerTypeNode(node.type, sourceFile);
+    // (a property with no type written takes the one TypeScript gives its initializer)
+    const type = !node.type && ts.isPropertyDeclaration(node) && node.initializer
+      ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(this.typeChecker.getTypeAtLocation(node)))
+      : this.lowerTypeNode(node.type, sourceFile);
     return node.questionToken ? optionalOf(type) : type;
   }
 
