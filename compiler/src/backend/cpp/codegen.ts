@@ -1994,9 +1994,9 @@ export class CppCodegen {
         }
 
         // BigInt(x) makes a bigint, and Number(x) of a bigint a number
-        if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_is' || expr.callee.name === 'gs_as') && expr.arguments.length === 1) {
+        if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_is' || expr.callee.name === 'gs_as' || expr.callee.name === 'gs_narrow') && expr.arguments.length === 1) {
           const alternative = this.generateCppType(expr.callee.typeArgs![0]);
-          return `gs::${expr.callee.name === 'gs_is' ? 'is' : 'as'}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
+          return `gs::${expr.callee.name === 'gs_is' ? 'is' : expr.callee.name === 'gs_as' ? 'as' : 'narrow'}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_field' && expr.arguments.length === 2) {
           const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
@@ -2004,6 +2004,10 @@ export class CppCodegen {
           return `gs::visit(${this.generateExpression(expr.arguments[0])}, [&](auto& gs_a) { ` +
             `if constexpr (requires { gs::deref(gs_a).${name}_; }) return gs::deref(gs_a).${name}_; ` +
             `else return gs::deref(gs_a).${name}; })`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_restOf' && expr.arguments.length === 1) {
+          const tuple = expr.arguments[0].type;
+          return `std::get<${tuple.kind === 'tuple' ? tuple.elements.length - 1 : 0}>(${this.generateExpression(expr.arguments[0])})`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_call' && expr.arguments.length >= 2) {
           const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
@@ -2290,6 +2294,11 @@ export class CppCodegen {
         if (expr.object.type.kind === 'tuple') {
           if (expr.index.kind !== 'literal' || typeof expr.index.value !== 'number') {
             throw new Error('a tuple can only be read at a position written as a number');
+          }
+          // (a position from the rest element on is an element of the array that ends the tuple)
+          const fixed = expr.object.type.elements.length - 1;
+          if (expr.object.type.rest && expr.index.value >= fixed) {
+            return `std::get<${fixed}>(${obj}).get_or_default(${expr.index.value - fixed})`;
           }
           return `std::get<${expr.index.value}>(${obj})`;
         }

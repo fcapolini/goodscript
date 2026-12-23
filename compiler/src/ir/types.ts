@@ -33,7 +33,7 @@ export type IRType =
   | { kind: 'intersection'; types: IRType[] }
   | { kind: 'typeAlias'; name: string; aliasedType: IRType }
   | { kind: 'nullable'; inner: IRType }
-  | { kind: 'tuple'; elements: IRType[] }
+  | { kind: 'tuple'; elements: IRType[]; rest?: boolean }  // rest: the last element is an array of all the values from there on
   | { kind: 'bigint' }  // an integer of any size
   | { kind: 'regexp' }  // a regular expression, a handle like in JavaScript
   | { kind: 'generator'; element: IRType; async?: boolean }  // what a function* gives: a sequence made as it is read

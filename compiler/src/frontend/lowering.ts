@@ -816,15 +816,10 @@ export class IRLowering {
     };
   }
 
-  /**
-   * Lower a function body to AST-level IR statements
-   */
-  private lowerFunctionBody(node: ts.Block, sourceFile: ts.SourceFile): IRFunctionBody {
+  /** What a function does first: gives a parameter with a default its value, and takes a pattern apart */
+  private parameterPrologue(owner: ts.SignatureDeclaration, sourceFile: ts.SourceFile): IRStatement[] {
     const statements: IRStatement[] = [];
-    
-    // A parameter written as a pattern is taken apart first
-    const owner = node.parent;
-    if (owner && ts.isFunctionLike(owner)) {
+    {
       owner.parameters.forEach((p, i) => {
         if (p.initializer && ts.isIdentifier(p.name)) {
           const type = this.declaredParamType(p, sourceFile);
@@ -839,6 +834,17 @@ export class IRLowering {
         statements.push(...this.destructure(p.name, exprs.identifier(`_param${i}`, type), false, sourceFile));
       });
     }
+    return statements;
+  }
+
+  /**
+   * Lower a function body to AST-level IR statements
+   */
+  private lowerFunctionBody(node: ts.Block, sourceFile: ts.SourceFile): IRFunctionBody {
+    const statements: IRStatement[] = [];
+    
+    const owner = node.parent;
+    if (owner && ts.isFunctionLike(owner)) statements.push(...this.parameterPrologue(owner, sourceFile));
 
     statements.push(...this.lowerStatements(node.statements));
 
@@ -1349,6 +1355,15 @@ export class IRLowering {
       pattern.elements.forEach((element, i) => {
         if (ts.isOmittedExpression(element)) return;
         const index = exprs.literal(i, types.number());
+        if (element.dotDotDotToken && source.type.kind === 'tuple') {
+          // [a, ...r] of [number, ...string[]]: r is the array that ends the tuple
+          if (!source.type.rest || i !== source.type.elements.length - 1) {
+            this.unsupported(element, sourceFile, 'a rest element can only take what a rest element of a tuple holds');
+          }
+          const restType = source.type.elements[i];
+          take(element, exprs.call(exprs.identifier('gs_restOf', types.function([source.type], restType)), [source], restType), restType);
+          return;
+        }
         if (element.dotDotDotToken) {
           const type = typeOf(element);
           take(element, exprs.call(exprs.memberAccess(source, 'slice', types.function([types.number()], type)),
@@ -1693,6 +1708,18 @@ export class IRLowering {
           const alternative = this.alternativeOf(declared, this.convertTsTypeToIRType(here));
           if (alternative) return this.variantCall('gs_as', { ...value, type: declared } as IRExpr, alternative, alternative);
         }
+        // Some of the members only: the value as a union of those
+        if (this.isVariantUnion(declared) && hereIsUnion && !this.mayBeAbsent(here)) {
+          const present = declared.types.filter(t => !isAbsentType(t));
+          const known = this.convertTsTypeToIRType(here);
+          const kept = (known.kind === 'union' ? known.types : [known])
+            .map(t => this.alternativeOf(declared, t)).filter((t): t is IRType => !!t);
+          const unique = present.filter(t => kept.includes(t));
+          if (unique.length >= 2 && unique.length < present.length) {
+            const subset = types.union(unique);
+            return this.variantCall('gs_narrow', { ...value, type: declared } as IRExpr, subset, subset);
+          }
+        }
         // string | number | null where TypeScript knows it is not null
         if (this.isVariantUnion(declared) && declared.types.some(isAbsentType) && hereIsUnion && !this.mayBeAbsent(here)) {
           const present = types.union(declared.types.filter(t => !isAbsentType(t)));
@@ -1766,7 +1793,7 @@ export class IRLowering {
   }
 
   /** gs_is<T>(v) tells whether the union holds a T, and gs_as<T>(v) is that T */
-  private variantCall(name: 'gs_is' | 'gs_as', value: IRExpr, alternative: IRType, result: IRType): IRExpr {
+  private variantCall(name: 'gs_is' | 'gs_as' | 'gs_narrow', value: IRExpr, alternative: IRType, result: IRType): IRExpr {
     const callee = { ...expr.variable(name, 0, types.function([value.type], result)), typeArgs: [alternative] };
     return expr.call(callee as IRExpr, [value], result);
   }
@@ -1844,7 +1871,17 @@ export class IRLowering {
     if (kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.right)) {
       const value = this.asUnion(node.left, sourceFile);
       if (!value || !this.isVariantUnion(value.type)) return undefined;
-      const target = value.type.types.filter(t => (t.kind === 'class' || t.kind === 'interface') && t.name === (node.right as ts.Identifier).text);
+      // the members that are the class asked for, or have it as a base
+      const wanted = (node.right as ts.Identifier).text;
+      const derives = (type: ts.Type, depth = 0): boolean => {
+        if (type.symbol?.name === wanted) return true;
+        if (depth > 8 || !type.isClassOrInterface()) return false;
+        return this.typeChecker.getBaseTypes(type).some(base => derives(base, depth + 1));
+      };
+      const owner = this.typeChecker.getTypeAtLocation(node.left);
+      const heldTs = (owner.isUnion() ? owner.types : [owner]).filter(t => derives(t));
+      const target = value.type.types.filter(t => (t.kind === 'class' || t.kind === 'interface') &&
+        (t.name === wanted || heldTs.some(h => h.symbol?.name === t.name)));
       return anyOf(value, value.type, target);
     }
     return undefined;
@@ -2092,6 +2129,13 @@ export class IRLowering {
       }
       
       if (isOptionalType(fullType)) fullType = presentType(fullType);
+      if (fullType.kind === 'tuple' && fullType.rest) {
+        // [1, 'a', 'b'] for [number, ...string[]]: what follows the fixed elements is an array
+        const fixed = fullType.elements.length - 1;
+        const restType = fullType.elements[fixed];
+        const gathered = expr.array(elements.slice(fixed), restType);
+        return expr.array([...elements.slice(0, fixed), gathered], fullType);
+      }
       if (fullType.kind === 'tuple') {
         // the elements left out are empty
         const left = fullType.elements.slice(elements.length).map(t => expr.literal(null, t));
@@ -2493,9 +2537,6 @@ export class IRLowering {
       }
 
       if (p.initializer && ts.isIdentifier(p.name)) {
-        if (!node.body || !ts.isBlock(node.body)) {
-          this.unsupported(p, sourceFile, 'a default value needs a function body in braces');
-        }
         if (this.cells.has(p)) this.unsupported(p, sourceFile, 'a parameter with a default value that a closure keeps and changes is not supported yet');
         return { name: defaultedName(p.name.text), type: optionalOf(this.declaredParamType(p, sourceFile)), optional: true };
       }
@@ -2536,6 +2577,7 @@ export class IRLowering {
       const value = this.lowerExpression(node.body, sourceFile);
       const isVoid = node.type?.kind === ts.SyntaxKind.VoidKeyword;
       body = this.builder.functionBody([
+        ...this.parameterPrologue(node, sourceFile),
         isVoid ? stmts.expressionStatement(value) : stmts.return(value),
       ]);
     }
@@ -3162,12 +3204,16 @@ export class IRLowering {
     }
 
     if (ts.isTupleTypeNode(typeNode)) {
-      if (typeNode.elements.some(e => ts.isRestTypeNode(e) || ts.isNamedTupleMember(e) && e.dotDotDotToken)) {
-        this.unsupported(typeNode, sourceFile, 'a tuple with a rest element is not supported yet');
+      const isRest = (e: ts.TypeNode) => ts.isRestTypeNode(e) || (ts.isNamedTupleMember(e) && !!e.dotDotDotToken);
+      if (typeNode.elements.some((e, i) => isRest(e) && i !== typeNode.elements.length - 1)) {
+        this.unsupported(typeNode, sourceFile, 'a rest element of a tuple has to be the last');
       }
+      const hasRest = typeNode.elements.length > 0 && isRest(typeNode.elements[typeNode.elements.length - 1]);
       return {
         kind: 'tuple',
+        ...(hasRest && { rest: true }),
         elements: typeNode.elements.map(e => {
+          if (isRest(e)) return this.lowerTypeNode(ts.isRestTypeNode(e) ? e.type : (e as ts.NamedTupleMember).type, sourceFile);
           // [number, string?]: the last elements may be left out, and are then empty
           const optional = ts.isOptionalTypeNode(e) || (ts.isNamedTupleMember(e) && !!e.questionToken);
           const inner = ts.isOptionalTypeNode(e) ? e.type : ts.isNamedTupleMember(e) ? e.type : e;
@@ -3464,8 +3510,10 @@ export class IRLowering {
       const flags = (tsType as ts.TupleTypeReference).target.elementFlags;
       return {
         kind: 'tuple',
+        ...(flags.length > 0 && flags[flags.length - 1] & ts.ElementFlags.Rest && { rest: true }),
         elements: parts.map((t, i) => {
           const element = this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t), visited);
+          if (flags[i] & ts.ElementFlags.Rest) return types.array(element, Ownership.Value);
           return flags[i] & ts.ElementFlags.Optional ? optionalOf(presentType(element)) : element;
         }),
       };

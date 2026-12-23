@@ -13,11 +13,9 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 
 | Construct | Notes |
 |---|---|
-| A tuple with a rest element (`[number, ...string[]]`) | `std::tuple` has no rest; a trailing `Array` could stand for it. Optional elements (`[number, string?]`) work |
 | A class in a function that uses the function's variables, has static members, or whose name is taken | Such a class is moved to the module as it is, so what it captures has to be passed in; a name clash needs the class to be renamed along with every use |
 | Destructuring with a computed property `{ [k]: v }` | Needs a lookup on the object, so only a `Map` or an index signature can support it |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
-| A union of subclasses (`Cat | Dog`) asked with `instanceof` of their base class | `gs::is<T>` asks for exactly the type written in the union; asking the class hierarchy needs a dynamic test per member (a union of the base class and something else works) |
 | Two namespaces declaring the same name | Namespaces are flattened into the module, so the names collide; mangle with the namespace path on a clash |
 | `groups` of a regular expression match | `m.groups.year` reads a property by a name the pattern gives, which is an index signature; those are not supported yet, and the runtime would need the group names from PCRE2 |
 

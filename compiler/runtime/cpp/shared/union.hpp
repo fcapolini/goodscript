@@ -99,6 +99,23 @@ template<typename T, typename V>
 const T& as(const std::optional<V>& value) { return as<T>(*value); }
 
 namespace union_detail {
+template<typename U, typename H> constexpr bool holds_type = false;
+template<typename H, typename... Us> constexpr bool holds_type<Union<Us...>, H> = (std::is_same_v<H, Us> || ...);
+}  // namespace union_detail
+
+/** The same value as a union of some of the types, for where TypeScript has ruled the others out */
+template<typename U, typename... Ts>
+U narrow(const Union<Ts...>& value) {
+  return std::visit([](const auto& held) -> U {
+    if constexpr (union_detail::holds_type<U, std::decay_t<decltype(held)>>) return U(held);
+    else throw std::logic_error("a union holds a type that was ruled out");
+  }, static_cast<const std::variant<Ts...>&>(value));
+}
+
+template<typename U, typename V>
+U narrow(const std::optional<V>& value) { return narrow<U>(*value); }
+
+namespace union_detail {
 template<typename T> constexpr bool is_smart_pointer = false;
 template<typename T> constexpr bool is_smart_pointer<std::shared_ptr<T>> = true;
 template<typename T> constexpr bool is_smart_pointer<std::unique_ptr<T>> = true;

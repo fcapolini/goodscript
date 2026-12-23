@@ -34,6 +34,19 @@ bool: [`function f(b: boolean = true): string { return b ? 'y' : 'n'; }\nconsole
     base: [`class A { n: number = 1; }\nclass B extends A { m: number = 2; }\nfunction f(v: A | string): string { if (v instanceof A) { return 'a' + v.n; } return v; }\nconsole.log(f(new B())); console.log(f('s'));`, ['a1','s']],
     narrowfn: [`function f(v: string | number | null): number { if (v === null) return -1; if (typeof v === 'string') return v.length; return v; }\nconsole.log(f(null)); console.log(f('ab')); console.log(f(7));`, ['-1','2','7']],
     },
+    'arrows and subunions': {
+      arrowdef: [`const g = (n: number = 2): number => n * 3;\nconsole.log(g()); console.log(g(1));`, ['6','3']],
+      subs: [`class Animal { n: number = 0; }\nclass Cat extends Animal { c: number = 1; }\nclass Dog extends Animal { d: number = 2; }\nclass Rock { r: number = 9; }\nfunction f(v: Cat | Dog | Rock): number { if (v instanceof Animal) { return v.n + 10; } return v.r; }\nconsole.log(f(new Cat())); console.log(f(new Dog())); console.log(f(new Rock()));`, ['10','10','9']],
+      subset: [`function show(v: string | number): string { return typeof v === 'string' ? 's' + v : 'n' + v; }\nfunction f(v: string | number | boolean): string { if (typeof v !== 'boolean') { return show(v); } return 'b'; }\nconsole.log(f('a')); console.log(f(2)); console.log(f(true));`, ['sa','n2','b']],
+      subsetnull: [`function show(v: string | number): string { return typeof v === 'string' ? 's' + v : 'n' + v; }\nfunction f(v: string | number | null): string { if (v !== null) { return show(v); } return 'null'; }\nconsole.log(f('a')); console.log(f(2)); console.log(f(null));`, ['sa','n2','null']],
+    },
+    'tuple rest elements': {
+      rest: [`const t: [number, ...string[]] = [1, 'a', 'b'];\nconsole.log(t[0]); console.log(t[1]); console.log(t[2]);`, ['1','a','b']],
+      none: [`const t: [string, ...number[]] = ['x'];\nconsole.log(t[0]);`, ['x']],
+      destr: [`const t: [number, ...string[]] = [5, 'p', 'q'];\nconst [a, ...rest] = t;\nconsole.log(a); console.log(rest.join('-'));`, ['5','p-q']],
+      destr2: [`const t: [number, ...string[]] = [5, 'p', 'q'];\nconst [a, b, c] = t;\nconsole.log(a + b + c);`, ['5pq']],
+      param: [`function f(t: [string, ...number[]]): number { return t[1] + t[2]; }\nconsole.log(f(['a', 1, 2]));`, ['3']],
+    },
     'match index and input': {
     idx: [`const m = /(\\d+)-(\\w+)/.exec('ab 12-cd 7-e');\nif (m !== null) { console.log(m.index); console.log(m.input); console.log(m[0]); }`, ['3','ab 12-cd 7-e','12-cd']],
     loop: [`const re = /\\d/g;\nconst s = 'a1b22';\nlet m = re.exec(s);\nlet out = '';\nwhile (m !== null) { out += m.index + ','; m = re.exec(s); }\nconsole.log(out);`, ['1,3,4,']],
