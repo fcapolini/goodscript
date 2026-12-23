@@ -37,6 +37,9 @@ class AnyObject {
     virtual bool same(const Held& other) const = 0;
     virtual std::size_t hash() const = 0;
     virtual Members members() const = 0;
+    virtual std::string console() const = 0;
+    virtual bool truthy() const = 0;
+    virtual const char* typeName() const = 0;
     /** The pointer to an instance of a class, thrown: a catch takes it as any of its bases */
     virtual void throwPointer() const {}
     virtual std::shared_ptr<void> owner() const { return nullptr; }
@@ -48,23 +51,52 @@ class AnyObject {
     /** A Map that is a record, `{ [key: string]: V }`: an object whose keys are its properties */
     bool record;
     explicit Box(const T& v, bool isRecord = false) : value(v), record(isRecord) {}
+    std::string console() const override {
+      if constexpr (std::is_same_v<T, String>) return value.toUtf8();
+      else {
+        Inspector in;
+        return in.value(value, 0);
+      }
+    }
+    const char* typeName() const override {
+      if constexpr (std::is_same_v<T, String>) return "string";
+      else if constexpr (std::is_same_v<T, bool>) return "boolean";
+      else if constexpr (std::is_arithmetic_v<T>) return "number";
+      else if constexpr (std::is_same_v<T, BigInt>) return "bigint";
+      else if constexpr (requires { &T::operator(); }) return "function";
+      else return "object";
+    }
+    bool truthy() const override {
+      // (an object is true; a string or a number among an object's values may not be)
+      if constexpr (std::is_same_v<T, String> || std::is_arithmetic_v<T>) return gs::truthy(value);
+      else return true;
+    }
     Members members() const override {
       Members out;
       if constexpr (requires { value->gs_members(out); }) value->gs_members(out);
       else if constexpr (requires { value.gs_members(out); }) value.gs_members(out);
+      else if constexpr (std::is_same_v<T, String>) return out;
       else if constexpr (requires { value.length(); value.get_or_default(0); }) {
-        for (int i = 0; i < static_cast<int>(value.length()); ++i) out.fields.push_back(String::from(i));
+        for (int i = 0; i < static_cast<int>(value.length()); ++i) {
+          out.fields.push_back(String::from(i));
+          out.values.push_back(AnyObject::of(value.get_or_default(i)));
+        }
         for (const char* name : {"length", "push", "pop", "shift", "unshift", "slice", "splice", "map", "filter",
                                  "reduce", "forEach", "find", "indexOf", "includes", "join", "sort", "concat"}) {
           out.methods.push_back(String(name));
         }
       } else if constexpr (requires { std::tuple_size<T>::value; }) {
+        std::apply([&](const auto&... elements) {
+          (out.values.push_back(AnyObject::of(elements)), ...);
+        }, value);
         for (std::size_t i = 0; i < std::tuple_size_v<T>; ++i) out.fields.push_back(String::from(static_cast<int>(i)));
         out.methods.push_back(String("length"));
       } else if constexpr (requires { value.slots(); value.live(0); value.slot(0).first; }) {
         if (record) {
           for (std::size_t i = 0; i < value.slots(); ++i) {
-            if (value.live(i)) out.fields.push_back(String::from(value.slot(i).first));
+            if (!value.live(i)) continue;
+            out.fields.push_back(String::from(value.slot(i).first));
+            out.values.push_back(AnyObject::of(value.slot(i).second));
           }
         } else {
           for (const char* name : {"size", "get", "set", "has", "delete", "clear", "forEach", "keys", "values", "entries"}) {
@@ -128,8 +160,33 @@ public:
     if (value) *this = AnyObject(*value);
   }
 
-  explicit operator bool() const { return held_ != nullptr; }
+  explicit operator bool() const { return held_ && held_->truthy(); }
+  bool isEmpty() const { return !held_; }
   String toString() const { return gs_text(); }
+  String gs_typeof() const { return String(held_ ? held_->typeName() : "object"); }
+  std::string gs_console() const { return held_ ? held_->console() : "null"; }
+
+  /** Anything at all, as what is read from an object may be: a string or a number too */
+  template<typename T>
+  static AnyObject of(const T& value) {
+    if constexpr (std::is_same_v<T, AnyObject>) return value;
+    else if constexpr (object_detail::IsOptional<T>::value) return value ? of(*value) : AnyObject();
+    else if constexpr (std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, std::monostate>) return AnyObject();
+    else if constexpr (requires { value.valueless_by_exception(); }) {
+      // a union: whichever it holds
+      return std::visit([](const auto& held) { return of(held); }, value);
+    }
+    else if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, double>) {
+      return of(static_cast<double>(value));
+    } else {
+      if constexpr (std::is_pointer_v<T> || object_detail::IsShared<T>::value) {
+        if (!value) return AnyObject();
+      }
+      AnyObject object;
+      object.held_ = std::make_shared<Box<T>>(value);
+      return object;
+    }
+  }
 
   /** A record, which is a Map underneath and is not one to the program */
   template<typename M>
@@ -146,6 +203,23 @@ public:
     Array<String> out;
     if (held_) {
       for (const String& name : held_->members().fields) out.push(name);
+    }
+    return out;
+  }
+
+  /** `Object.values(o)` and `Object.entries(o)` */
+  Array<AnyObject> values() const {
+    Array<AnyObject> out;
+    if (held_) {
+      for (const AnyObject& value : held_->members().values) out.push(value);
+    }
+    return out;
+  }
+  Array<std::tuple<String, AnyObject>> entries() const {
+    Array<std::tuple<String, AnyObject>> out;
+    if (held_) {
+      const Members members = held_->members();
+      for (std::size_t i = 0; i < members.values.size(); ++i) out.push({members.fields[i], members.values[i]});
     }
     return out;
   }
@@ -174,6 +248,10 @@ public:
     return a.held_->same(*b.held_);
   }
   friend bool operator==(const AnyObject& a, std::nullptr_t) { return !a.held_; }
+  /** `v === 1`, where v was read from an object */
+  template<typename V>
+    requires (std::is_arithmetic_v<V> || std::is_same_v<V, String>)
+  friend bool operator==(const AnyObject& a, const V& b) { return a == AnyObject::of(b); }
 
   template<typename T>
   T get() const {
@@ -207,10 +285,30 @@ public:
 template<typename P>
 bool is(const AnyObject& value) { return value.find<P>() != nullptr; }
 
+/** `typeof v`, where v may be held as an object, or be anything already */
+template<typename V>
+String typeOfValue(const V& value) {
+  if constexpr (std::is_same_v<V, AnyObject>) return value.gs_typeof();
+  else if constexpr (std::is_same_v<V, String>) return String("string");
+  else if constexpr (std::is_same_v<V, bool>) return String("boolean");
+  else if constexpr (std::is_arithmetic_v<V>) return String("number");
+  else if constexpr (std::is_same_v<V, BigInt>) return String("bigint");
+  else if constexpr (requires { &V::operator(); }) return String("function");
+  else return String("object");
+}
+
+/** `v as T`, where v may be held as an object or may be a T already */
+template<typename T, typename V>
+auto cast(const V& value) {
+  if constexpr (std::is_same_v<V, AnyObject>) return as<T>(value);
+  else return value;
+}
+
 /** It as what `as` says it is: a plain object, an array and the like have to be just that */
 template<typename P>
 P as(const AnyObject& value) {
   if constexpr (std::is_pointer_v<P> || object_detail::IsShared<P>::value) return value.find<P>();
+  else if constexpr (std::is_arithmetic_v<P> && !std::is_same_v<P, bool>) return static_cast<P>(value.get<double>());
   else return value.get<P>();
 }
 

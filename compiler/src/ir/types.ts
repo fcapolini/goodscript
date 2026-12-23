@@ -24,7 +24,8 @@ export type IRType =
   | { kind: 'class'; name: string; ownership: Ownership; typeArgs?: IRType[] }
   | { kind: 'interface'; name: string; ownership: Ownership; typeArgs?: IRType[] }
   // (settled marks what Promise.allSettled gives, which the runtime has a type for)
-  | { kind: 'struct'; fields: Array<{ name: string; type: IRType }>; ownership: Ownership; settled?: IRType }
+  // (an optional field that was left out is not a property of the object; any other is, if it holds null)
+  | { kind: 'struct'; fields: Array<{ name: string; type: IRType; optional?: boolean }>; ownership: Ownership; settled?: IRType }
   | { kind: 'array'; element: IRType; ownership: Ownership }
   | { kind: 'map'; key: IRType; value: IRType; ownership: Ownership }
   | { kind: 'set'; element: IRType; ownership: Ownership }

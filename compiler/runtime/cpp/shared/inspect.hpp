@@ -12,21 +12,30 @@
 #include <variant>
 #include <vector>
 
+#include "truthy.hpp"
 #include "union.hpp"
 
 namespace gs {
 
 /** The names of an object's properties: what `Object.keys` lists, and what more `in` finds */
+class AnyObject;
+
 struct Members {
   std::vector<String> fields;
+  std::vector<AnyObject> values;
   std::vector<String> methods;
-  /** A field of a plain object, which is not there when it holds nothing */
+  /** A field: an optional one of a plain object is not there when it holds nothing */
   template<typename T>
-  void field(const char* name, const T& value) {
-    if constexpr (requires { value.has_value(); }) {
-      if (!value.has_value()) return;
-    }
+  void field(const char* name, const T& value, bool optional) {
+    if (optional && isNothing(value)) return;
     fields.push_back(String(name));
+    values.emplace_back(Members::held(value));
+  }
+  template<typename T>
+  static auto held(const T& value) {
+    // (AnyObject is complete by the time a program's types are compiled)
+    using Held = std::conditional_t<std::is_void_v<T>, T, AnyObject>;
+    return Held::of(value);
   }
 };
 
@@ -76,11 +85,15 @@ public:
     return join(out, open, "}", depth);
   }
 
+  /** What a field that holds nothing is written as */
+  enum class Nothing { Omit, Null, Undefined };
+
   template<typename T>
-  void field(Entries& out, const char* name, const T& v, int depth) {
-    // a field that holds nothing was never given one
-    if constexpr (requires { v.has_value(); *v; }) {
-      if (!v.has_value()) return;
+  void field(Entries& out, const char* name, const T& v, int depth, Nothing nothing = Nothing::Omit) {
+    if (isNothing(v)) {
+      // (a field that holds nothing was never given one, unless its type says it has to be there)
+      if (nothing != Nothing::Omit) out.push_back(key(name) + ": " + (nothing == Nothing::Null ? "null" : "undefined"));
+      return;
     }
     indent_ += 2;
     std::string shown;

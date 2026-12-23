@@ -13,7 +13,9 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | Construct | Notes |
 |---|---|
 | A class in a function that uses the function's variables | Such a class is moved to the module as it is, so what it captures has to be passed in. (A name clash is solved: `rename-locals.ts` renames the class in the text before lowering) |
-| `o.a` after `'a' in o`, `Object.values(o)` and `Object.entries(o)` of an `object` | It keeps the names of its properties, not their values: assert its type with `as` |
+| `o.a` after `'a' in o` | An `object` cannot be read by property name: assert its type with `as`, or use `Object.entries` |
+| `const q: Q = { q: null }` where `q` is `P \| null`, a class | The field comes out as `void` in C++: does not compile |
+| Arithmetic on a value from `Object.values(o)` | It is held as an object is: say what it is first, `(v as number) + 1` |
 | `Array.isArray(o)` and `o instanceof Array` of an `object` | Only which class it is can be asked |
 | `t[k]` with `T` and `K extends keyof T` | The result type depends on the field, so each struct and class would need a lookup by name that the template can call |
 | A tuple whose rest element is not the last (`[...number[], string]`) | The runtime's tuple is a `std::tuple` with the gathered array at its end |
@@ -31,7 +33,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 - A tuple's optional element that was left out still has its comma in the tuple's text (`1,` where JavaScript writes `1`).
 - A record (`{ [key: string]: V }`) inside an array reads as `[object Map]` in the array's text, not `[object Object]`.
 - A plain object (not of a class) is a value, so kept twice as an `object` the two are not `===`.
-- A plain object's field that holds `null` or `undefined` is not among its keys, nor `in` it.
+- An optional field given `undefined` outright is taken as left out; a field typed `T | undefined` that holds nothing is written as `null`.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript leaves `undefined`.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as, not those a subclass adds.
 - `localeCompare` orders letters before their case but puts accented letters after `z`.

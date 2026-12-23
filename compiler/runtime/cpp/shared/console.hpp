@@ -39,7 +39,9 @@ private:
   /** One argument */
   template<typename T>
   static std::string text(const T& value) {
-    if constexpr (std::is_same_v<T, String>) return value.toUtf8();
+    // an object, or what was read from one, which may be a plain string or number
+    if constexpr (requires { value.gs_console(); }) return value.gs_console();
+    else if constexpr (std::is_same_v<T, String>) return value.toUtf8();
     else if constexpr (std::is_same_v<T, std::nullptr_t>) return "null";
     else if constexpr (std::is_convertible_v<T, const char*>) return value;
     else if constexpr (std::is_same_v<T, bool>) return value ? "true" : "false";

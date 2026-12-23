@@ -547,7 +547,8 @@ export class CppCodegen {
     this.emit('');
     for (const line of this.jsonMember(this.hierarchy.allFields(cls), '_', related)) this.emit(line);
     for (const line of this.inspectMember(cls.name, this.hierarchy.allFields(cls), '_', related)) this.emit(line);
-    const listed = this.hierarchy.allFields(cls).map(f => `  out.fields.push_back(gs::String(${JSON.stringify(f.name)}));`);
+    const listed = this.hierarchy.allFields(cls)
+      .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.sanitizeIdentifier(f.name)}_, false);`);
     for (const line of this.membersMember(listed, this.hierarchy.allMethods(cls), related)) this.emit(line);
     this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.name)}); }`);
 
@@ -2166,9 +2167,9 @@ export class CppCodegen {
         }
 
         // BigInt(x) makes a bigint, and Number(x) of a bigint a number
-        if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_is' || expr.callee.name === 'gs_as' || expr.callee.name === 'gs_narrow') && expr.arguments.length === 1) {
+        if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_is' || expr.callee.name === 'gs_as' || expr.callee.name === 'gs_narrow' || expr.callee.name === 'gs_cast') && expr.arguments.length === 1) {
           const alternative = this.generateCppType(expr.callee.typeArgs![0]);
-          return `gs::${expr.callee.name === 'gs_is' ? 'is' : expr.callee.name === 'gs_as' ? 'as' : 'narrow'}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
+          return `gs::${expr.callee.name.slice(3)}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_field' && expr.arguments.length === 2) {
           const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
@@ -3594,10 +3595,11 @@ export class CppCodegen {
    * Get or create a struct type name for a set of fields.
    * Returns the C++ type name.
    */
-  private getOrCreateStructType(fields: Array<{ name: string; type: IRType }>): string {
+  private getOrCreateStructType(fields: Array<{ name: string; type: IRType; optional?: boolean }>): string {
     // Create a canonical key from sorted field names and types
     const key = fields
-      .map(f => `${f.name}:${this.generateCppType(f.type)}`)
+      // (b?: T and b: T | null are held alike, and are written differently)
+      .map(f => `${f.name}${f.optional && this.generateCppType(f.type).startsWith('std::optional<') ? '?' : ''}:${this.generateCppType(f.type)}`)
       .sort()
       .join(';');
     
@@ -3613,8 +3615,8 @@ export class CppCodegen {
     return structInfo.name;
   }
 
-  private heldMembers(fields: Array<{ name: string }>): string[] {
-    return fields.map(f => `  out.field(${JSON.stringify(f.name)}, ${this.sanitizeIdentifier(f.name)});`);
+  private heldMembers(fields: Array<{ name: string; optional?: boolean }>): string[] {
+    return fields.map(f => `  out.field(${JSON.stringify(f.name)}, ${this.sanitizeIdentifier(f.name)}, ${!!f.optional});`);
   }
 
   /** What an `object` can say of itself: the names of its fields, and of its methods */
@@ -3626,22 +3628,25 @@ export class CppCodegen {
   }
 
   /** `JSON.stringify` of an object: its fields by name, written by a member the object has */
-  private jsonMember(fields: Array<{ name: string; type: IRType }>, suffix: string, virtual: boolean): string[] {
+  private jsonMember(fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, suffix: string, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}gs::String gs_json() const {`, '  std::string out = "{";', '  bool first = true;'];
     for (const field of fields) {
       if (field.type.kind === 'function') continue;
-      lines.push(`  gs::JSON::field(out, first, ${JSON.stringify(field.name)}, ${suffix ? 'this->' : ''}${this.sanitizeIdentifier(field.name)}${suffix});`);
+      const omitted = field.optional || field.isOptional;
+      lines.push(`  gs::JSON::field(out, first, ${JSON.stringify(field.name)}, ${suffix ? 'this->' : ''}${this.sanitizeIdentifier(field.name)}${suffix}, ${!!omitted});`);
     }
     lines.push('  out += "}";', '  return gs::String(out);', '}');
     return lines;
   }
 
   /** What `console.log` writes of an object: its fields, after the name of its class */
-  private inspectMember(name: string, fields: Array<{ name: string; type: IRType }>, suffix: string, virtual: boolean): string[] {
+  private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, suffix: string, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}std::string gs_inspect(gs::Inspector& in, int depth) const {`,
       `  return in.object(${JSON.stringify(name)}, depth, [&](gs::Inspector::Entries& out) {`];
     for (const field of fields) {
-      lines.push(`    in.field(out, ${JSON.stringify(field.name)}, ${suffix ? 'this->' : ''}${this.sanitizeIdentifier(field.name)}${suffix}, depth);`);
+      // (a class has all its fields, and one never given a value is undefined; a plain object has not)
+      const nothing = !(field.optional || field.isOptional) ? 'Null' : name ? 'Undefined' : 'Omit';
+      lines.push(`    in.field(out, ${JSON.stringify(field.name)}, ${suffix ? 'this->' : ''}${this.sanitizeIdentifier(field.name)}${suffix}, depth, gs::Inspector::Nothing::${nothing});`);
     }
     lines.push('  });', '}');
     return lines;

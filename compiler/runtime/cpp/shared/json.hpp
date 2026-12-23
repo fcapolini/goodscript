@@ -167,10 +167,9 @@ public:
 
   /** One field of an object: left out when it holds nothing, as undefined is */
   template<typename T>
-  static void field(std::string& out, bool& first, const char* key, const T& value) {
-    if constexpr (requires { value.has_value(); }) {
-      if (!value.has_value()) return;
-    }
+  static void field(std::string& out, bool& first, const char* key, const T& value, bool optional = true) {
+    // an optional field that holds nothing is left out; any other is written as null
+    if (optional && isNothing(value)) return;
     if (!first) out += ',';
     first = false;
     out += stringify(String(key)).toUtf8();

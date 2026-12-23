@@ -95,6 +95,32 @@ class P { toString(): string { return 'P!'; } }
 const o: object = new P(); const q: object = { a: 1 };
 console.log(o.toString(), q.toString(), 'a' in q ? String((q as { a: number }).a) : '-');
 `, ['P! [object Object] 1']],
+  ['list and write a field that holds null, and not one left out', `
+interface I { a: number | null; b?: string; c: string | null }
+const i: I = { a: null, c: 'x' }; const j: I = { a: 1, b: 'y', c: null };
+console.log(i, j); console.log(JSON.stringify(i), JSON.stringify(j));
+function show(o: object): void { console.log(Object.keys(o), 'a' in o, 'b' in o); }
+show(i); show(j);
+`, ['{ a: null, c: \'x\' } { a: 1, b: \'y\', c: null }', '{"a":null,"c":"x"} {"a":1,"b":"y","c":null}', '[ \'a\', \'c\' ] true false', '[ \'a\', \'b\', \'c\' ] true true']],
+  ['give the values and entries of an object', `
+class P { x = 1; s = 'p'; }
+function show(o: object): void {
+  const vs = Object.values(o); console.log(vs, vs.length, JSON.stringify(vs));
+  for (const [k, v] of Object.entries(o)) console.log(k, v, \`\${v}\`);
+  console.log(Object.entries(o), String(vs));
+}
+show({ a: 1, t: 'two', f: true, n: [1], o: { z: 1 } }); show(new P()); show([5, 'q']);
+const o: object = { n: 41, s: 'hi' };
+const [n, s] = Object.values(o); console.log((n as number) + 1, (s as string).toUpperCase());
+`, ['[ 1, \'two\', true, [ 1 ], { z: 1 } ] 5 [1,"two",true,[1],{"z":1}]', 'a 1 1', 't two two', 'f true true', 'n [ 1 ] 1', 'o { z: 1 } [object Object]', '[', '  [ \'a\', 1 ],', '  [ \'t\', \'two\' ],', '  [ \'f\', true ],', '  [ \'n\', [ 1 ] ],', '  [ \'o\', { z: 1 } ]', '] 1,two,true,1,[object Object]', '[ 1, \'p\' ] 2 [1,"p"]', 'x 1 1', 's p p', '[ [ \'x\', 1 ], [ \'s\', \'p\' ] ] 1,p', '[ 5, \'q\' ] 2 [5,"q"]', '0 5 5', '1 q q', '[ [ \'0\', 5 ], [ \'1\', \'q\' ] ] 5,q', '42 HI']],
+  ['write the fields of a class that hold nothing', `
+class P { a?: number; b: string | null = null; next: P | null = null; }
+console.log(new P()); console.log(JSON.stringify(new P()), Object.keys(new P()));
+`, ['P { a: undefined, b: null, next: null }', '{"b":null,"next":null} [ \'a\', \'b\', \'next\' ]']],
+  ['say what a value read from an object is', `
+const o: object = { n: 0, s: '', t: true, z: 'y' };
+for (const v of Object.values(o)) console.log(typeof v, v ? 'yes' : 'no', v === 0, v === 'y');
+`, ['number no true false', 'string no false false', 'boolean yes false false', 'string yes false true']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('The type object (%s)', mode => {

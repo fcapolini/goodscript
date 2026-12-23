@@ -1921,7 +1921,7 @@ export class IRLowering {
       this.isHeldAsObject(node) && this.convertTsTypeToIRType(here).kind !== 'class';
   }
 
-  private askObject(node: ts.Expression, method: 'has' | 'keys', args: IRExpr[], result: IRType,
+  private askObject(node: ts.Expression, method: 'has' | 'keys' | 'values' | 'entries', args: IRExpr[], result: IRType,
                     sourceFile: ts.SourceFile): IRExpr {
     const object = { ...this.lowerValue(node, sourceFile), type: { kind: 'object' } } as IRExpr;
     const callee = expr.fieldAccess(object, method, types.function(args.map(a => a.type), result), false);
@@ -2009,7 +2009,7 @@ export class IRLowering {
   }
 
   /** gs_is<T>(v) tells whether the union holds a T, and gs_as<T>(v) is that T */
-  private variantCall(name: 'gs_is' | 'gs_as' | 'gs_narrow', value: IRExpr, alternative: IRType, result: IRType): IRExpr {
+  private variantCall(name: 'gs_is' | 'gs_as' | 'gs_narrow' | 'gs_cast', value: IRExpr, alternative: IRType, result: IRType): IRExpr {
     const callee = { ...expr.variable(name, 0, types.function([value.type], result)), typeArgs: [alternative] };
     return expr.call(callee as IRExpr, [value], result);
   }
@@ -2239,6 +2239,12 @@ export class IRLowering {
     // Typeof expression
     if (ts.isTypeOfExpression(node)) {
       const operand = this.lowerExpr(node.expression, sourceFile);
+      // (what was read from an object may be anything, which it says itself)
+      const said = this.typeChecker.getTypeAtLocation(node.expression).flags;
+      if (said & (ts.TypeFlags.Any | ts.TypeFlags.NonPrimitive)) {
+        const callee = expr.variable('gs::typeOfValue', 0, types.function([operand.type], types.string()));
+        return expr.call(callee, [operand], types.string());
+      }
       return expr.unary(UnaryOp.Typeof, operand, types.string());
     }
 
@@ -2867,6 +2873,12 @@ export class IRLowering {
     if (!asserted || ts.isSatisfiesExpression(node)) return value;
 
     const type = this.inferType(node);
+    // v as number, where v came from Object.values of an object and so may be held as one
+    const from = this.typeChecker.getTypeAtLocation(node.expression);
+    if (from.flags & ts.TypeFlags.Any && value.type.kind !== 'object' &&
+        (type.kind === 'primitive' && type.type !== PrimitiveType.Void || ['array', 'struct', 'class'].includes(type.kind))) {
+      return this.variantCall('gs_cast', value, type, type);
+    }
     // `o as C`, where o is an `object`: what it holds, taken as that
     if (value.type.kind === 'object' && ['class', 'struct', 'array', 'map', 'set', 'tuple'].includes(type.kind)) {
       return this.variantCall('gs_as', value, type, type);
@@ -3793,8 +3805,12 @@ export class IRLowering {
         return expr.array(all.map(([key, value]) => which === 'keys' ? literal(key)
           : which === 'values' ? literal(value) : expr.array([literal(key), literal(value)], result.element)), result);
       }
-      if (which === 'keys' && this.isUnknownObject(node.arguments[0])) {
-        return this.askObject(node.arguments[0], 'keys', [], result, sourceFile);
+      if (this.isUnknownObject(node.arguments[0])) {
+        // (what an object holds under a name may be anything, which is held as an object is)
+        const held: IRType = { kind: 'object' };
+        const given = which === 'keys' ? result
+          : types.array(which === 'values' ? held : { kind: 'tuple', elements: [types.string(), held] } as IRType);
+        return this.askObject(node.arguments[0], which as 'keys' | 'values' | 'entries', [], given, sourceFile);
       }
       const subject = this.lowerExpr(node.arguments[0], sourceFile);
       if (subject.type.kind === 'map') {
@@ -4736,7 +4752,8 @@ export class IRLowering {
             const propType = this.typeChecker.getTypeOfSymbolAtLocation(prop, prop.valueDeclaration!);
             return {
               name: prop.getName(),
-              type: this.convertTsTypeToIRType(propType, visited)
+              type: this.convertTsTypeToIRType(propType, visited),
+              ...(prop.flags & ts.SymbolFlags.Optional && { optional: true }),
             };
           });
           return types.struct(fields);
