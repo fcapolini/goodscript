@@ -82,6 +82,18 @@ export function localClassRenames(program: ts.Program): Map<string, Array<[numbe
       visit(other);
     }
   }
+  // A private name (#x) is a name like any other once the # is gone
+  for (const file of files) {
+    const visit = (node: ts.Node): void => {
+      if (ts.isPrivateIdentifier(node)) {
+        const list = edits.get(file.fileName) ?? [];
+        list.push([node.getStart(file), node.getEnd(), `private_${node.text.slice(1)}`]);
+        edits.set(file.fileName, list);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+  }
   return edits;
 }
 

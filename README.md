@@ -469,7 +469,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1615 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1641 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -486,7 +486,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1615 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1641 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -607,10 +607,11 @@ pnpm dev
 - [x] A union of subclasses asked with `instanceof` of their base class, and a union narrowed to some of its members (`typeof v !== 'boolean'`)
 - [x] `Error`, `TypeError` and `RangeError` as types, in unions (`Error | string`), fields (`Error | null`) and `instanceof`
 - [x] `Date` as a value: `new Date(ms)`, `new Date(y, m, d, ...)`, `new Date('2024-02-29T12:30:00Z')`, the getters and setters (UTC), `toISOString()`, in unions and fields
+- [x] Everyday gaps found by running ordinary programs: `Object.keys/values/entries` (of a map, and of an object whose fields are known), `Math.max(...xs)`, `readonly T[]`, private names (`#x`), unions of literals (`'up' | 'down'`), `Number.isInteger` and the other statics of `Number`, `(n).toString(16)`, and errors of the program's own (`class NotFound extends Error`, thrown, caught, with `instanceof` and `message`)
 - [x] `JSON.stringify` of objects: object literals, interfaces, classes (with inherited fields), maps, tuples, optionals, unions and dates, nested to any depth; a field that holds nothing is left out, as `undefined` is. (`JSON.parse` is not implemented in the compiler's runtime: use `@goodscript/json`)
 - [x] Index signatures (`{ [key: string]: T }`, `Record<string, T>`) as maps: `o['a']`, `o.a`, `o['a'] = v`, object literals given where one is wanted, and `m.groups` as a whole
 - [x] Destructuring with a computed property of a map or by a known name (`const { [k]: v } = map`)
-- [ ] Not compiled yet: unions with other library types; `Date` in local time and `toLocaleString` formatting
+- [ ] Not compiled yet: `as const` arrays, `flatMap`, `String.at`, `for…in` (rejected by the validator), call-signature interfaces, `keyof`, `Symbol.iterator`, arrays that mix types and `null`; unions with other library types; `Date` in local time and `toLocaleString` formatting
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index`, `input` and its groups by name, as in `m.groups!.year`; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`

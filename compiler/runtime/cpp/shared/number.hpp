@@ -19,6 +19,9 @@ public:
   static constexpr double MIN_VALUE = std::numeric_limits<double>::min();
   static constexpr double POSITIVE_INFINITY = std::numeric_limits<double>::infinity();
   static constexpr double NEGATIVE_INFINITY = -std::numeric_limits<double>::infinity();
+  static constexpr double MAX_SAFE_INTEGER = 9007199254740991.0;
+  static constexpr double MIN_SAFE_INTEGER = -9007199254740991.0;
+  static constexpr double EPSILON = std::numeric_limits<double>::epsilon();
   static constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
 
   // Type checking
@@ -57,6 +60,21 @@ public:
     return gs::String(std::to_string(value));
   }
   
+  /** (255).toString(16): the digits of a whole number in another base */
+  static gs::String toString(double value, int radix) {
+    if (radix == 10 || !std::isfinite(value) || value != std::floor(value)) return toString(value);
+    bool negative = value < 0;
+    double rest = std::fabs(value);
+    std::string digits;
+    if (rest == 0) digits = "0";
+    while (rest > 0) {
+      int digit = static_cast<int>(std::fmod(rest, radix));
+      digits.insert(digits.begin(), static_cast<char>(digit < 10 ? '0' + digit : 'a' + digit - 10));
+      rest = std::floor(rest / radix);
+    }
+    return gs::String(negative ? "-" + digits : digits);
+  }
+
   static gs::String toFixed(double value, int digits = 0) {
     std::ostringstream out;
     out << std::fixed << std::setprecision(digits) << value;

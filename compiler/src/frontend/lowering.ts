@@ -251,6 +251,15 @@ export class IRLowering {
     });
   }
 
+  /** `extends Error` (or TypeError, RangeError): the runtime's own class, which the program does not declare */
+  private errorBase(node: ts.ClassDeclaration): string | undefined {
+    const clause = node.heritageClauses?.find(c => c.token === ts.SyntaxKind.ExtendsKeyword);
+    const name = clause?.types[0]?.expression;
+    if (!name || !ts.isIdentifier(name) || !['Error', 'TypeError', 'RangeError'].includes(name.text)) return undefined;
+    const symbol = this.typeChecker.getSymbolAtLocation(name);
+    return symbol?.declarations?.every(d => d.getSourceFile().isDeclarationFile) ? name.text : undefined;
+  }
+
   /** The types a class or interface gives to each of its bases, in the order of baseNames */
   private baseTypeArguments(
     node: ts.ClassDeclaration | ts.InterfaceDeclaration,
@@ -754,7 +763,7 @@ export class IRLowering {
       fields: [...parameterFields, ...fields],
       methods,
       constructor,
-      extends: this.baseNames(node, ts.SyntaxKind.ExtendsKeyword)[0],
+      extends: this.baseNames(node, ts.SyntaxKind.ExtendsKeyword)[0] ?? this.errorBase(node),
       ...this.withArgs('extendsArgs', this.baseTypeArguments(node, ts.SyntaxKind.ExtendsKeyword, sourceFile)[0]),
       implements: this.baseNames(node, ts.SyntaxKind.ImplementsKeyword),
       ...this.withArgs('implementsArgs', this.baseTypeArguments(node, ts.SyntaxKind.ImplementsKeyword, sourceFile),
@@ -1707,7 +1716,11 @@ export class IRLowering {
     if (isRead && ts.isIdentifier(node) && value.type.kind === 'class') {
       const symbol = this.typeChecker.getSymbolAtLocation(node);
       const declared = symbol && this.typeChecker.getTypeOfSymbol(symbol);
-      const held = declared && this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(declared));
+      const caught = symbol?.valueDeclaration && ts.isVariableDeclaration(symbol.valueDeclaration) &&
+        ts.isCatchClause(symbol.valueDeclaration.parent);
+      // (what a catch clause holds is an Error, which may be one of the program's own)
+      const held: IRType | undefined = caught ? types.class('Error', Ownership.Own)
+        : declared && this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(declared));
       if (held?.kind === 'class' && held.name !== value.type.name && !isAssignedOrTested(node)) {
         return { kind: 'cast', value: { ...value, type: held }, type: value.type } as IRExpr;
       }
@@ -2785,8 +2798,15 @@ export class IRLowering {
       return expr.binary(BinaryOp.Assign, target, value, target.type);
     }
 
-    const left = this.lowerExpr(node.left, sourceFile);
+    let left = this.lowerExpr(node.left, sourceFile);
     const right = this.lowerExpr(node.right, sourceFile);
+    // (what a catch clause holds is an Error: asking it which one is a check on that)
+    if (node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.left)) {
+      const declaration = this.typeChecker.getSymbolAtLocation(node.left)?.valueDeclaration;
+      if (declaration && ts.isVariableDeclaration(declaration) && ts.isCatchClause(declaration.parent)) {
+        left = { ...left, type: types.class('Error', Ownership.Own) } as IRExpr;
+      }
+    }
     const op = this.getBinaryOp(node, sourceFile);
     const type = this.inferType(node);
 
@@ -3014,6 +3034,35 @@ export class IRLowering {
   }
 
   private lowerCallExpr(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr {
+    // Object.keys(o), Object.values(o) and Object.entries(o)
+    if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'Object' && node.arguments.length === 1 &&
+        ['keys', 'values', 'entries'].includes(node.expression.name.text) &&
+        this.symbolOf(node.expression.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+      const which = node.expression.name.text;
+      const subject = this.lowerExpr(node.arguments[0], sourceFile);
+      const result = this.inferType(node);
+      if (subject.type.kind === 'map') {
+        return expr.call(expr.fieldAccess(subject, which, types.function([], result), false), [], result);
+      }
+      // A struct has the fields its type says
+      const fields = subject.type.kind === 'struct' ? subject.type.fields : undefined;
+      if (fields && result.kind === 'array') {
+        const pieces = fields.map(f => which === 'keys' ? expr.literal(f.name, types.string())
+          : which === 'values' ? expr.fieldAccess(subject, f.name, f.type, false)
+          : expr.array([expr.literal(f.name, types.string()), expr.fieldAccess(subject, f.name, f.type, false)], result.element));
+        return expr.array(pieces, result);
+      }
+      this.unsupported(node, sourceFile, `Object.${which} needs a map or an object whose fields are known`);
+    }
+    // Math.max(...xs) and Math.min(...xs): the array is given as it is
+    if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'Math' && ['max', 'min'].includes(node.expression.name.text) &&
+        node.arguments.length === 1 && ts.isSpreadElement(node.arguments[0])) {
+      const list = this.lowerExpr(node.arguments[0].expression, sourceFile);
+      const callee = this.lowerExpr(node.expression, sourceFile);
+      return expr.call(callee, [list], types.number());
+    }
     // f?.(x): the call is skipped, and gives nothing, when f is empty
     if (node.questionDotToken) {
       if (!isRepeatable(node.expression)) {
@@ -3174,6 +3223,10 @@ export class IRLowering {
   private lowerTypeNode(typeNode: ts.TypeNode | undefined, sourceFile: ts.SourceFile): IRType {
     if (!typeNode) return types.void();
 
+    // readonly T[] is T[]
+    if (ts.isTypeOperatorNode(typeNode) && typeNode.operator === ts.SyntaxKind.ReadonlyKeyword) {
+      return this.lowerTypeNode(typeNode.type, sourceFile);
+    }
     // { [key: string]: T } and Record<string, T> are maps
     if (ts.isTypeLiteralNode(typeNode) && typeNode.members.length === 1 && ts.isIndexSignatureDeclaration(typeNode.members[0])) {
       const signature = typeNode.members[0];
@@ -3424,7 +3477,13 @@ export class IRLowering {
   /**
    * Normalize a union type to simplify common patterns
    */
-  private normalizeUnion(unionTypes: IRType[]): IRType {
+  private normalizeUnion(members: IRType[]): IRType {
+    // ('up' | 'down' is a string, and so is string | 'up': each alternative is there once)
+    const unionTypes: IRType[] = [];
+    for (const member of members) {
+      if (!unionTypes.some(t => typeKey(t) === typeKey(member))) unionTypes.push(member);
+    }
+    if (unionTypes.length === 1) return unionTypes[0];
     // For now, special handling for T | null and T | undefined
     // Full normalization (flattening, deduplication) can come later
     

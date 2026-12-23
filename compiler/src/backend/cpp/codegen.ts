@@ -435,6 +435,16 @@ export class CppCodegen {
       `typename ${p.name}${withDefaults && p.default ? ` = ${this.generateCppType(p.default)}` : ''}`).join(', ')}>`;
   }
 
+  /** Is the class an Error of the program's own, one that extends Error or another one? */
+  private derivesFromError(name: string, seen = new Set<string>()): boolean {
+    if (VALUE_CLASSES.has(name) && name !== 'Date') return false;
+    if (seen.has(name)) return false;
+    seen.add(name);
+    const decl = this.hierarchy.declaration(name);
+    if (!decl || decl.kind !== 'class' || !decl.extends) return false;
+    return (VALUE_CLASSES.has(decl.extends) && decl.extends !== 'Date') || this.derivesFromError(decl.extends, seen);
+  }
+
   /** The name of a base as it is written in C++, with the types it is given */
   private baseSpelling(decl: IRClassDecl | IRInterfaceDecl, base: string): string {
     let args: IRType[] | undefined;
@@ -474,6 +484,8 @@ export class CppCodegen {
       // Interfaces are virtual bases: a class may reach one by several paths
       `${base === cls.extends ? 'public' : 'public virtual'} ${this.baseSpelling(cls, base)}`
     );
+    // (an Error of the program's own is a gs::Error with more to it)
+    if (cls.extends && VALUE_CLASSES.has(cls.extends)) bases.unshift(`public gs::${cls.extends}`);
     if (this.sharedThisRoots.has(cls.name)) {
       bases.push(`public std::enable_shared_from_this<${this.sanitizeIdentifier(cls.name)}>`);
     }
@@ -760,6 +772,10 @@ export class CppCodegen {
   private generateAssertion(value: string, from: IRType, to: IRType): string {
     const source = this.objectName(from);
     const target = this.objectName(to);
+    // An Error caught as a gs::Error that is one of the program's own
+    if (source && target && VALUE_CLASSES.has(source) && this.derivesFromError(target)) {
+      return `const_cast<${this.sanitizeIdentifier(target)}*>(dynamic_cast<const ${this.sanitizeIdentifier(target)}*>(&(${value})))`;
+    }
     if (!source || !target || source === target ||
         !this.hierarchy.isPolymorphic(source) || !this.hierarchy.isPolymorphic(target)) {
       return value;
@@ -831,7 +847,9 @@ export class CppCodegen {
       ? (ctor.superArgs ?? []).map(a => this.generateExpression(a))
       : this.hierarchy.inheritedConstructorParams(cls).map(p => this.sanitizeIdentifier(p.name));
     if (cls.extends && superArgs.length > 0) {
-      inits.push(`${this.baseSpelling(cls, cls.extends)}(${superArgs.join(', ')})`);
+      inits.push(VALUE_CLASSES.has(cls.extends)
+        ? `gs::${cls.extends}(${superArgs.join(', ')})`
+        : `${this.baseSpelling(cls, cls.extends)}(${superArgs.join(', ')})`);
     }
     for (const field of cls.fields) {
       if (field.initializer && !inherited.has(field.name)) {
@@ -1152,6 +1170,9 @@ export class CppCodegen {
         const isErrorType = stmt.expression.type.kind === 'class' && stmt.expression.type.name === 'Error';
         if (isErrorType) {
           this.emit(`throw ${expr};`);
+        } else if (stmt.expression.type.kind === 'class' && this.derivesFromError(stmt.expression.type.name)) {
+          // an Error of the program's own is thrown as the object it is
+          this.emit(`throw *(${expr});`);
         } else {
           // Wrap strings and other values in gs::Error
           this.emit(`throw gs::Error(${expr});`);
@@ -1959,6 +1980,10 @@ export class CppCodegen {
             const target = expr.right.kind === 'identifier' ? expr.right.name : undefined;
             const source = this.objectName(expr.left.type);
             if (!target || !source) return `false`;
+            if (VALUE_CLASSES.has(source) && this.derivesFromError(target)) {
+              return `(dynamic_cast<const ${this.sanitizeIdentifier(target)}*>(&(${left})) != nullptr)`;
+            }
+            if (VALUE_CLASSES.has(source)) return source === target ? 'true' : 'false';
             if (source === target) return `(${left} != nullptr)`;
             if (!this.hierarchy.isPolymorphic(source) || !this.hierarchy.isPolymorphic(target)) return `false`;
             return `gs::is_type<${this.sanitizeIdentifier(target)}>(${left})`;
@@ -2068,6 +2093,14 @@ export class CppCodegen {
           return `gs::Math::${method}(${args})`;
         }
         
+        // Number.isInteger and the other statics of Number
+        if (expr.callee.kind === 'memberAccess' &&
+            expr.callee.object.kind === 'identifier' &&
+            expr.callee.object.name === 'Number') {
+          const args = expr.arguments.map((arg: IRExpression) => this.generateExpression(arg)).join(', ');
+          return `gs::Number::${expr.callee.member}(${args})`;
+        }
+
         // Special handling for Date static methods
         if (expr.callee.kind === 'memberAccess' && 
             expr.callee.object.kind === 'identifier' && 
@@ -2210,6 +2243,10 @@ export class CppCodegen {
           return `gs::Math::${member}`;
         }
         
+        if (expr.object.kind === 'identifier' && expr.object.name === 'Number') {
+          return `gs::Number::${member}`;
+        }
+
         // Special handling for Date static methods
         if (expr.object.kind === 'identifier' && expr.object.name === 'Date') {
           return `gs::Date::${member}`;
@@ -2278,7 +2315,8 @@ export class CppCodegen {
         
         // For class fields, add underscore suffix (C++ convention to avoid keyword conflicts)
         // But don't add underscore for methods (function types)
-        if (this.isClassType(objectType) && accessExpr === member) {
+        const ownsMessage = member === 'message' && objectType.kind === 'class' && this.derivesFromError(objectType.name);
+        if (this.isClassType(objectType) && accessExpr === member && !ownsMessage) {
           // Check if this is a method by looking at the expression type
           const memberType = expr.type;
           const isMethod = memberType.kind === 'function' && !expr.field;

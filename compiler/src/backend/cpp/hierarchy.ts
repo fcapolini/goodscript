@@ -64,6 +64,11 @@ export class Hierarchy {
     return inherited;
   }
 
+  /** The class or interface of that name the program declares */
+  declaration(name: string): TypeDecl | undefined {
+    return this.types.get(name);
+  }
+
   /** Every field of a class, the inherited ones first, each once */
   allFields(decl: TypeDecl): Array<{ name: string; type: IRType }> {
     const seen = new Map<string, { name: string; type: IRType }>();
