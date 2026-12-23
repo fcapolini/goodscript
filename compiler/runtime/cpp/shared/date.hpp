@@ -32,6 +32,46 @@ public:
     return utc(year, month, day, hours, minutes, seconds, ms);
   }
 
+  // A date as text: 2024-02-29, 2024-02-29T12:30:15.250Z, with or without the time, the fraction and the Z
+  explicit Date(const String& text) : ms_(parse(text)) {}
+  static double parse(const String& text) {
+    std::string s;
+    for (size_t i = 0; i < text.length(); i++) s += (char)text.charCodeAt(i);
+    int y = 0, mo = 1, d = 1, h = 0, mi = 0, sec = 0, frac = 0, n = 0;
+    int got = std::sscanf(s.c_str(), "%d-%d-%d%n", &y, &mo, &d, &n);
+    if (got < 1) return std::nan("");
+    if (got == 1) { mo = 1; d = 1; }
+    if (got == 2) d = 1;
+    size_t at = s.find_first_of("T ");
+    if (at != std::string::npos) {
+      int g = std::sscanf(s.c_str() + at + 1, "%d:%d:%d", &h, &mi, &sec);
+      if (g < 2) return std::nan("");
+      size_t dot = s.find('.', at);
+      if (dot != std::string::npos) {
+        int digits = 0; frac = 0;
+        for (size_t i = dot + 1; i < s.size() && s[i] >= '0' && s[i] <= '9'; i++, digits++)
+          if (digits < 3) frac = frac * 10 + (s[i] - '0');
+        while (digits++ < 3) frac *= 10;
+      }
+    }
+    return utc(y, mo - 1, d, h, mi, sec, frac);
+  }
+
+  double setFullYear(double year) { return set(year, getMonth(), getDate()); }
+  double setMonth(double month) { return set(getFullYear(), month, getDate()); }
+  double setDate(double day) { return set(getFullYear(), getMonth(), day); }
+  double setHours(double h) { return setTimeOfDay(h, getMinutes(), getSeconds(), getMilliseconds()); }
+  double setMinutes(double m) { return setTimeOfDay(getHours(), m, getSeconds(), getMilliseconds()); }
+  double setSeconds(double s) { return setTimeOfDay(getHours(), getMinutes(), s, getMilliseconds()); }
+  double setMilliseconds(double ms) { return setTimeOfDay(getHours(), getMinutes(), getSeconds(), ms); }
+  double setUTCFullYear(double v) { return setFullYear(v); }
+  double setUTCMonth(double v) { return setMonth(v); }
+  double setUTCDate(double v) { return setDate(v); }
+  double setUTCHours(double v) { return setHours(v); }
+  double setUTCMinutes(double v) { return setMinutes(v); }
+  double setUTCSeconds(double v) { return setSeconds(v); }
+  double setUTCMilliseconds(double v) { return setMilliseconds(v); }
+
   double getTime() const { return ms_; }
   double valueOf() const { return ms_; }
   double getFullYear() const { return civil().year; }
@@ -72,6 +112,15 @@ public:
 
 private:
   double ms_;
+
+  double set(double year, double month, double day) {
+    ms_ = utc(year, month, day, 0, 0, 0, 0) + timeOfDay();
+    return ms_;
+  }
+  double setTimeOfDay(double h, double m, double s, double ms) {
+    ms_ = std::floor(ms_ / 86400000.0) * 86400000.0 + h * 3600000.0 + m * 60000.0 + s * 1000.0 + ms;
+    return ms_;
+  }
 
   struct Civil { double year, month, day; };
 

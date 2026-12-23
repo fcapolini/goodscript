@@ -74,7 +74,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
 * `yield*` inside an expression (as a statement, `yield* items;`, it works: a generator has no return value to give)
 * two namespaces that declare the same name (a namespace is only a name for a group of declarations: its members are declared once, in the module)
-* destructuring with a computed property, and a tuple whose rest element is not the last
+* destructuring with a computed property of an object that is not a map (a map, and a name that is known such as a `const`, do compile), and a tuple whose rest element is not the last
 * a class declared inside a function that uses the function's variables, has static members, or has a name already taken in the module
 * the `groups` of a regular expression match as a whole (`m.groups.year` works), and a method of an object literal that uses `this`
 
@@ -470,7 +470,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1573 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1579 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -487,7 +487,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1573 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1579 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -607,8 +607,9 @@ pnpm dev
 - [x] Unions of several types (`string | number`, `Circle | Square`, `A | B | null`), held as `gs::Union` (a `std::variant`) and narrowed by `typeof`, `instanceof`, `"k" in v`, a literal `kind` (also in a `switch`) and `v === 'a'`; a field or method every member has works on the union itself; literal types (`'circle'`, `42`) are the string and number they stand for
 - [x] A union of subclasses asked with `instanceof` of their base class, and a union narrowed to some of its members (`typeof v !== 'boolean'`)
 - [x] `Error`, `TypeError` and `RangeError` as types, in unions (`Error | string`), fields (`Error | null`) and `instanceof`
-- [x] `Date` as a value: `new Date(ms)`, `new Date(y, m, d, ...)`, the getters (UTC), `toISOString()`, in unions and fields
-- [ ] Not compiled yet: unions with other library types; `Date` parsing from a string, setters other than `setTime`, local-time formatting
+- [x] `Date` as a value: `new Date(ms)`, `new Date(y, m, d, ...)`, `new Date('2024-02-29T12:30:00Z')`, the getters and setters (UTC), `toISOString()`, in unions and fields
+- [x] Destructuring with a computed property of a map or by a known name (`const { [k]: v } = map`)
+- [ ] Not compiled yet: unions with other library types; `Date` in local time and `toLocaleString` formatting
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index`, `input` and its groups by name, as in `m.groups!.year`, but `groups` is not an object you can pass around; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`

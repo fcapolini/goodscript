@@ -1402,7 +1402,22 @@ export class IRLowering {
           })), type), type);
           continue;
         }
-        const key = element.propertyName ?? element.name;
+        let key = element.propertyName ?? element.name;
+        if (ts.isComputedPropertyName(key)) {
+          // { [k]: v }: a map is read at the key, and a name TypeScript knows is read as that property
+          const known = this.typeChecker.getTypeAtLocation(key.expression);
+          if (source.type.kind === 'map') {
+            const type = typeOf(element);
+            const at = this.lowerExpression(key.expression, sourceFile, source.type.key);
+            take(element, exprs.indexAccess(source, at, type), type);
+            continue;
+          }
+          if (known.isStringLiteral()) {
+            key = ts.factory.createStringLiteral(known.value);
+          } else {
+            this.unsupported(element, sourceFile, 'a computed property in a pattern needs a map, or a name that is known');
+          }
+        }
         if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) {
           this.unsupported(element, sourceFile, 'a computed property in a pattern is not supported yet');
         }
