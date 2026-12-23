@@ -548,6 +548,8 @@ export class CppCodegen {
     // (what JSON.stringify writes of an instance)
     this.emit('');
     for (const line of this.jsonMember(this.hierarchy.allFields(cls), '_', related)) this.emit(line);
+    for (const line of this.inspectMember(cls.name, this.hierarchy.allFields(cls), '_', related)) this.emit(line);
+    this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.name)}); }`);
 
     this.indent--;
     this.emit('};');
@@ -765,6 +767,8 @@ export class CppCodegen {
   }
 
   private applyUnary(op: UnaryOp, operand: string): string {
+    // (-0 is a number of its own, which the integer 0 cannot be)
+    if (op === UnaryOp.Neg && operand === '0') return '(-0.0)';
     switch (op) {
       case UnaryOp.PostIncrement: return `${operand}++`;
       case UnaryOp.PostDecrement: return `${operand}--`;
@@ -1854,6 +1858,8 @@ export class CppCodegen {
         // The C++ 'this' keyword, not a variable that needs renaming
         if (expr.name !== 'this') {
           const typeArgs = expr.typeArgs?.map(t => this.generateCppType(t)).join(', ');
+          if (expr.name === 'NaN' && !this.variableTypes.has(expr.name)) return 'std::numeric_limits<double>::quiet_NaN()';
+          if (expr.name === 'Infinity' && !this.variableTypes.has(expr.name)) return 'std::numeric_limits<double>::infinity()';
           // (the timers are the runtime's, which a call with a lambda cannot find by its arguments)
           if (['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'].includes(expr.name) && !this.variableTypes.has(expr.name)) {
             return `gs::${expr.name}`;
@@ -3084,6 +3090,8 @@ export class CppCodegen {
   private elementCppType(element: IRType): string {
     return element.kind === 'promise'
       ? `gs::Promise<${this.generateCppType(element.resultType)}>`
+      // ([] with nothing said of it, which TypeScript calls never[])
+      : element.kind === 'primitive' && element.type === PrimitiveType.Void ? 'double'
       : this.generateCppType(element);
   }
 
@@ -3522,6 +3530,17 @@ export class CppCodegen {
     return lines;
   }
 
+  /** What `console.log` writes of an object: its fields, after the name of its class */
+  private inspectMember(name: string, fields: Array<{ name: string; type: IRType }>, suffix: string, virtual: boolean): string[] {
+    const lines = [`${virtual ? 'virtual ' : ''}std::string gs_inspect(gs::Inspector& in, int depth) const {`,
+      `  return in.object(${JSON.stringify(name)}, depth, [&](gs::Inspector::Entries& out) {`];
+    for (const field of fields) {
+      lines.push(`    in.field(out, ${JSON.stringify(field.name)}, ${suffix ? 'this->' : ''}${this.sanitizeIdentifier(field.name)}${suffix}, depth);`);
+    }
+    lines.push('  });', '}');
+    return lines;
+  }
+
   /**
    * Generate struct definitions in header
    */
@@ -3533,6 +3552,7 @@ export class CppCodegen {
         this.emit(`${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)};`);
       }
       for (const line of this.jsonMember(structInfo.fields, '', false)) this.emit(line);
+      for (const line of this.inspectMember('', structInfo.fields, '', false)) this.emit(line);
       this.indent--;
       this.emit(`};`);
       this.emit('');

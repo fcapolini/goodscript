@@ -579,6 +579,55 @@ public:
     }
   }
   
+  /** xs.reduceRight(f, initial): as reduce, from the last element */
+  template<typename Fn, typename U>
+  auto reduceRight(Fn&& callback, U initialValue) const
+    -> decltype(callback(std::declval<U>(), std::declval<T>())) {
+    using ResultType = decltype(callback(std::declval<U>(), std::declval<T>()));
+    const Array self = *this;
+    ResultType accumulator = static_cast<ResultType>(std::move(initialValue));
+    for (std::size_t i = self.impl_->size(); i > 0; --i) {
+      if (i > self.impl_->size()) continue;
+      const T element = (*self.impl_)[i - 1];
+      accumulator = callback(std::move(accumulator), element);
+    }
+    return accumulator;
+  }
+
+  template<typename Fn>
+  int findLastIndex(Fn&& callback) const {
+    const Array self = *this;
+    for (std::size_t i = self.impl_->size(); i > 0; --i) {
+      if (i > self.impl_->size()) continue;
+      const T element = (*self.impl_)[i - 1];
+      if (detail::visitElement(callback, element, i - 1)) return static_cast<int>(i - 1);
+    }
+    return -1;
+  }
+
+  template<typename Fn>
+  std::optional<T> findLast(Fn&& callback) const {
+    int at = findLastIndex(callback);
+    if (at < 0) return std::nullopt;
+    return (*impl_)[static_cast<size_t>(at)];
+  }
+
+  // The copying forms of reverse, sort and writing one element
+
+  Array<T> toReversed() const { return slice().reverse(); }
+  Array<T> toSorted() const { return slice().sort(); }
+  template<typename Fn>
+  Array<T> toSorted(Fn&& compareFn) const { return slice().sort(std::forward<Fn>(compareFn)); }
+
+  Array<T> with(int index, const T& value) const {
+    int n = static_cast<int>(impl_->size());
+    int at = index < 0 ? n + index : index;
+    if (at < 0 || at >= n) throw std::out_of_range("Invalid typed array index");
+    Array<T> result = slice();
+    (*result.impl_)[static_cast<size_t>(at)] = value;
+    return result;
+  }
+
   /**
    * Flattens the array one level deep
    * Equivalent to TypeScript: arr.flat()

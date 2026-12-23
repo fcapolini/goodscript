@@ -65,15 +65,7 @@
 
 namespace gs {
 
-// Global functions
-inline int64_t parseInt(const String& str, int base = 10) {
-  return std::strtoll(str.toUtf8().c_str(), nullptr, base);
-}
-
-inline double parseFloat(const String& str) {
-  return std::strtod(str.toUtf8().c_str(), nullptr);
-}
-
+// Global functions (parseInt and parseFloat are in shared/number.hpp)
 inline bool isNaN(double value) {
   return std::isnan(value);
 }

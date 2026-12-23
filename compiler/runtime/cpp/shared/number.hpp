@@ -1,7 +1,10 @@
 #pragma once
 
 // String comes from the runtime of the memory mode
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <string>
 #include <limits>
 #include <sstream>
 #include <iomanip>
@@ -81,16 +84,23 @@ public:
     return gs::String(out.str());
   }
   
+  /** e-04 is e-4 in JavaScript */
+  static std::string shortExponent(std::string text) {
+    size_t e = text.find('e');
+    while (e != std::string::npos && e + 3 < text.size() && text[e + 2] == '0') text.erase(e + 2, 1);
+    return text;
+  }
+
   static gs::String toExponential(double value, int digits = 0) {
     std::ostringstream out;
     out << std::scientific << std::setprecision(digits) << value;
-    return gs::String(out.str());
+    return gs::String(shortExponent(out.str()));
   }
   
   static gs::String toPrecision(double value, int precision) {
     std::ostringstream out;
     out << std::setprecision(precision) << value;
-    return gs::String(out.str());
+    return gs::String(shortExponent(out.str()));
   }
 };
 
@@ -120,6 +130,54 @@ inline bool toBoolean(const T& value) {
   else if constexpr (requires { value.has_value(); }) return value.has_value();
   else if constexpr (requires { static_cast<bool>(value); }) return static_cast<bool>(value);
   else return true;
+}
+
+/** parseInt as JavaScript has it: leading space and a sign, then digits for as long as they last; NaN if none */
+inline double parseInt(const String& text, int radix = 0) {
+  std::string s = text.toUtf8();
+  size_t i = 0;
+  while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+  double sign = 1;
+  if (i < s.size() && (s[i] == '+' || s[i] == '-')) sign = s[i++] == '-' ? -1 : 1;
+  if ((radix == 0 || radix == 16) && i + 1 < s.size() && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
+    i += 2;
+    radix = 16;
+  }
+  if (radix == 0) radix = 10;
+  if (radix < 2 || radix > 36) return std::nan("");
+  double result = 0;
+  size_t start = i;
+  for (; i < s.size(); ++i) {
+    int c = static_cast<unsigned char>(s[i]);
+    int digit = std::isdigit(c) ? c - '0' : std::isalpha(c) ? std::tolower(c) - 'a' + 10 : 36;
+    if (digit >= radix) break;
+    result = result * radix + digit;
+  }
+  return i == start ? std::nan("") : sign * result;
+}
+
+/** parseFloat: the longest decimal number the text starts with, or Infinity; NaN if none */
+inline double parseFloat(const String& text) {
+  std::string s = text.toUtf8();
+  size_t i = 0;
+  while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+  size_t start = i;
+  if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+  if (s.compare(i, 8, "Infinity") == 0) return s[start] == '-' ? -INFINITY : INFINITY;
+  auto digits = [&] {
+    size_t from = i;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    return i - from;
+  };
+  size_t count = digits();
+  if (i < s.size() && s[i] == '.') { ++i; count += digits(); }
+  if (count == 0) return std::nan("");
+  if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+    size_t mark = i++;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+    if (digits() == 0) i = mark;
+  }
+  return std::strtod(s.substr(start, i - start).c_str(), nullptr);
 }
 
 } // namespace gs

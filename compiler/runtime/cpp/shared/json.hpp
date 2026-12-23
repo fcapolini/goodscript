@@ -240,6 +240,53 @@ public:
     return String(oss.str());
   }
   
+  /** JSON.stringify(value, null, indent): the same text over lines, indented by spaces or by the text */
+  template<typename T>
+  static String indented(const T& value, double spaces) {
+    return indentedBy(stringify(value), std::u16string(static_cast<size_t>(std::max(0.0, std::min(10.0, spaces))), u' '));
+  }
+  template<typename T>
+  static String indented(const T& value, const String& gap) {
+    return indentedBy(stringify(value), std::u16string(gap.view().substr(0, 10)));
+  }
+
+  static String indentedBy(const String& compact, const std::u16string& gap) {
+    if (gap.empty()) return compact;
+    std::u16string out;
+    size_t depth = 0;
+    bool quoted = false;
+    auto line = [&] {
+      out += u'\n';
+      for (size_t i = 0; i < depth; ++i) out += gap;
+    };
+    auto text = compact.view();
+    for (size_t i = 0; i < text.size(); ++i) {
+      char16_t c = text[i];
+      if (quoted) {
+        out += c;
+        if (c == u'\\') out += text[++i];
+        else if (c == u'"') quoted = false;
+      } else if (c == u'{' || c == u'[') {
+        out += c;
+        if (i + 1 < text.size() && (text[i + 1] == u'}' || text[i + 1] == u']')) out += text[++i];
+        else { ++depth; line(); }
+      } else if (c == u'}' || c == u']') {
+        --depth;
+        line();
+        out += c;
+      } else if (c == u',') {
+        out += c;
+        line();
+      } else if (c == u':') {
+        out += u": ";
+      } else {
+        out += c;
+        quoted = c == u'"';
+      }
+    }
+    return String(std::move(out));
+  }
+
   /**
    * Parses a JSON string
    * Equivalent to TypeScript: JSON.parse(text)

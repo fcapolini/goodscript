@@ -167,7 +167,6 @@ describe('Destructuring the compiler cannot translate yet', () => {
   it.each([
     ['a computed property', 'function f(k: string) { const { [k]: v } = { x: 1, y: 2 }; }', 'computed property'],
     ['a module variable used by a function', 'const [a, b] = [1, 2];\nfunction f(): number { return a + b; }', 'used by a function'],
-    ['a pattern as an arrow expression parameter', 'const f = ([a, b]: number[]): number => a + b;', 'function body in braces'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/cannot compile/);
     expect(generate(source)).toThrow(text);

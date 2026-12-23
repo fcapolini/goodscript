@@ -54,6 +54,25 @@ public:
     return std::floor(x + 0.5);
   }
 
+  static double cbrt(double x) { return std::cbrt(x); }
+  static double log1p(double x) { return std::log1p(x); }
+  static double expm1(double x) { return std::expm1(x); }
+  static double fround(double x) { return static_cast<double>(static_cast<float>(x)); }
+  static double clz32(double x) {
+    uint32_t n = toUint32(x);
+    int count = 0;
+    for (uint32_t bit = 0x80000000u; bit && !(n & bit); bit >>= 1) ++count;
+    return count;
+  }
+  static double imul(double a, double b) { return static_cast<int32_t>(toUint32(a) * toUint32(b)); }
+
+  template<typename... Rest>
+  static double hypot(Rest... values) {
+    double result = 0;
+    ((result = std::hypot(result, static_cast<double>(values))), ...);
+    return result;
+  }
+
   static double trunc(double x) {
     return std::trunc(x);
   }

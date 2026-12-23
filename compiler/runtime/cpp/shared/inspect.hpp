@@ -1,0 +1,233 @@
+#pragma once
+
+// What console.log writes of an array, an object, a Map or a Set, laid out as Node's util.inspect
+// lays it out: on one line where it fits in 72 columns or so, and over several where it does not.
+
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+#include "union.hpp"
+
+namespace gs {
+
+class Inspector {
+public:
+  using Entries = std::vector<std::string>;
+
+  /** A value inside another one, where a string is quoted */
+  template<typename T>
+  std::string value(const T& v, int depth) {
+    if constexpr (std::is_same_v<T, bool>) return v ? "true" : "false";
+    // an error of the program's own reads as other errors do
+    else if constexpr (std::is_base_of_v<std::exception, T>) return std::string("[") + v.what() + "]";
+    else if constexpr (std::is_arithmetic_v<T>) {
+      double number = static_cast<double>(v);
+      if (number == 0 && std::signbit(number)) return "-0";
+      return String::from(number).toUtf8();
+    }
+    else if constexpr (std::is_same_v<T, String>) return quoted(v.toUtf8());
+    else if constexpr (std::is_same_v<T, std::nullptr_t>) return "null";
+    else if constexpr (requires { v.has_value(); *v; }) return v.has_value() ? value(*v, depth) : "undefined";
+    else if constexpr (std::is_pointer_v<T>) return v ? value(*v, depth) : "null";
+    else if constexpr (union_detail::is_smart_pointer<T>) return v ? value(*v, depth) : "null";
+    else if constexpr (requires { v.gs_inspect(*this, depth); }) return v.gs_inspect(*this, depth);
+    else if constexpr (requires { v.toISOString(); }) return v.toISOString().toUtf8();
+    else if constexpr (requires { v.valueless_by_exception(); }) {
+      return std::visit([&](const auto& held) { return this->value(held, depth); }, v);
+    }
+    else if constexpr (requires { v.slots(); v.live(0); }) return table(v, depth);
+    else if constexpr (requires { v.get_or_default(0); v.length(); }) return list(v, depth);
+    else if constexpr (requires { std::tuple_size<T>::value; }) return tuple(v, depth);
+    else if constexpr (requires { v.str(); }) return v.str() + "n";
+    else if constexpr (requires { v.get_source(); v.get_flags(); }) return "/" + v.get_source().toUtf8() + "/" + v.get_flags().toUtf8();
+    else if constexpr (requires { &T::operator(); }) return "[Function (anonymous)]";
+    else return "{}";
+  }
+
+  /** An object of the program's: its fields, after the name of its class if it has one */
+  template<typename F>
+  std::string object(const std::string& name, int depth, F&& fill) {
+    if (depth > 2) return "[" + (name.empty() ? std::string("Object") : name) + "]";
+    current_ = depth;
+    Entries out;
+    fill(out);
+    std::string open = name.empty() ? "{" : name + " {";
+    if (out.empty()) return open + "}";
+    return join(out, open, "}", depth);
+  }
+
+  template<typename T>
+  void field(Entries& out, const char* name, const T& v, int depth) {
+    // a field that holds nothing was never given one
+    if constexpr (requires { v.has_value(); *v; }) {
+      if (!v.has_value()) return;
+    }
+    indent_ += 2;
+    std::string shown;
+    if constexpr (requires { &T::operator(); }) shown = std::string("[Function: ") + name + "]";
+    else shown = value(v, depth + 1);
+    indent_ -= 2;
+    out.push_back(key(name) + ": " + shown);
+  }
+
+private:
+  int indent_ = 0;
+  int current_ = 0; // how deep the last object written was
+
+  static size_t width(const std::string& text) {
+    size_t n = 0;
+    for (unsigned char c : text) n += (c & 0xC0) != 0x80;
+    return n;
+  }
+
+  static std::string quoted(const std::string& text) {
+    char quote = text.find('\'') == std::string::npos ? '\''
+      : text.find('"') == std::string::npos ? '"'
+      : text.find('`') == std::string::npos ? '`' : '\'';
+    std::string out(1, quote);
+    for (char c : text) {
+      if (c == quote || c == '\\') { out += '\\'; out += c; }
+      else if (c == '\n') out += "\\n";
+      else if (c == '\t') out += "\\t";
+      else if (c == '\r') out += "\\r";
+      else out += c;
+    }
+    return out + quote;
+  }
+
+  static std::string key(const std::string& name) {
+    bool plain = !name.empty() && !(name[0] >= '0' && name[0] <= '9');
+    for (char c : name) plain = plain && (std::isalnum(static_cast<unsigned char>(c)) || c == '_');
+    return plain ? name : quoted(name);
+  }
+
+  template<typename A>
+  std::string list(const A& array, int depth) {
+    if (depth > 2) return "[Array]";
+    current_ = depth;
+    Entries out;
+    int length = static_cast<int>(array.length());
+    bool numbers = true;
+    for (int i = 0; i < length && i < 100; ++i) {
+      auto element = array.get_or_default(i);
+      numbers = numbers && std::is_arithmetic_v<decltype(element)> && !std::is_same_v<decltype(element), bool>;
+      indent_ += 2;
+      out.push_back(value(element, depth + 1));
+      indent_ -= 2;
+    }
+    if (length > 100) out.push_back("... " + std::to_string(length - 100) + " more item" + (length > 101 ? "s" : ""));
+    if (out.empty()) return "[]";
+    size_t entries = out.size();
+    if (entries > 6) out = grouped(out, length > 100, numbers);
+    return join(out, "[", "]", depth, out.size() == entries);
+  }
+
+  template<typename T>
+  std::string tuple(const T& items, int depth) {
+    if (depth > 2) return "[Array]";
+    current_ = depth;
+    Entries out;
+    std::apply([&](const auto&... item) {
+      ((indent_ += 2, out.push_back(value(item, depth + 1)), indent_ -= 2), ...);
+    }, items);
+    if (out.empty()) return "[]";
+    return join(out, "[", "]", depth);
+  }
+
+  // a Map's slots are pairs, a Set's are its values
+  template<typename C>
+  std::string table(const C& held, int depth) {
+    using Slot = std::remove_cvref_t<decltype(held.slot(0))>;
+    constexpr bool pairs = requires(Slot s) { s.first; s.second; };
+    const std::string name = pairs ? "Map" : "Set";
+    if (depth > 2) return "[" + name + "]";
+    current_ = depth;
+    Entries out;
+    for (size_t i = 0; i < held.slots(); ++i) {
+      if (!held.live(i)) continue;
+      auto slot = held.slot(i);
+      indent_ += 2;
+      if constexpr (pairs) {
+        std::string k = value(slot.first, depth + 1);
+        out.push_back(k + " => " + value(slot.second, depth + 1));
+      } else {
+        out.push_back(value(slot, depth + 1));
+      }
+      indent_ -= 2;
+    }
+    std::string open = name + "(" + std::to_string(out.size()) + ") {";
+    if (out.empty()) return open + "}";
+    return join(out, open, "}", depth);
+  }
+
+  // Many short elements are set out in columns
+  Entries grouped(const Entries& out, bool more, bool numbers) const {
+    // (as groupArrayElements of Node's util.inspect has it)
+    size_t count = out.size() - (more ? 1 : 0);
+    size_t total = 0, longest = 0;
+    std::vector<size_t> widths(count);
+    for (size_t i = 0; i < count; ++i) {
+      widths[i] = width(out[i]);
+      longest = std::max(longest, widths[i]);
+      total += widths[i] + 2;
+    }
+    size_t actual = longest + 2;
+    if (!(actual * 3 + indent_ < 80 && (static_cast<double>(total) / actual > 5 || longest <= 6))) return out;
+    double bias = std::sqrt(actual - static_cast<double>(total) / out.size());
+    double biased = std::max(actual - 3 - bias, 1.0);
+    int columns = static_cast<int>(std::min({
+      std::round(std::sqrt(2.5 * biased * count) / biased),
+      std::floor((80.0 - indent_) / actual),
+      12.0, 15.0}));
+    if (columns <= 1) return out;
+    std::vector<size_t> column;
+    for (int i = 0; i < columns; ++i) {
+      size_t line = 0;
+      for (size_t j = i; j < count; j += columns) line = std::max(line, widths[j]);
+      column.push_back(line + 2);
+    }
+    Entries lines;
+    for (size_t i = 0; i < count; i += columns) {
+      size_t end = std::min(i + columns, count);
+      std::string line;
+      for (size_t j = i; j < end; ++j) {
+        bool last = j + 1 == end;
+        std::string cell = out[j] + (last ? "" : ", ");
+        // numbers line up on the right, anything else on the left
+        size_t wide = !last ? column[j - i] : numbers ? column[j - i] - 2 : 0;
+        std::string pad(wide > width(cell) ? wide - width(cell) : 0, ' ');
+        line += numbers ? pad + cell : cell + pad;
+      }
+      lines.push_back(line);
+    }
+    if (more) lines.push_back(out.back());
+    return lines;
+  }
+
+  std::string join(const Entries& out, const std::string& open, const std::string& close, int depth,
+                   bool mayBeOneLine = true) const {
+    if (mayBeOneLine && current_ - depth < 3) {
+      size_t length = out.size() + out.size() + indent_ + width(open) + 10;
+      bool fits = true;
+      std::string line;
+      for (size_t i = 0; i < out.size(); ++i) {
+        length += width(out[i]);
+        fits = fits && length <= 80 && out[i].find('\n') == std::string::npos;
+        line += (i > 0 ? ", " : "") + out[i];
+      }
+      if (fits) return open + " " + line + " " + close;
+    }
+    std::string gap = "\n" + std::string(indent_, ' ');
+    std::string result = open;
+    for (size_t i = 0; i < out.size(); ++i) result += (i > 0 ? "," : "") + gap + "  " + out[i];
+    return result + gap + close;
+  }
+};
+
+} // namespace gs

@@ -113,6 +113,14 @@ public:
   static String from(long long value) { return integer(value); }
   static String from(unsigned long value) { return integer(value); }
   static String from(bool value) { return String(value ? "true" : "false"); }
+  /** An object of the program's, which says itself what it reads as */
+  template<typename P>
+    requires requires(const P& p) { p->gs_class_name(); }
+  static String from(const P& object) {
+    if (!object) return String("null");
+    if constexpr (requires { object->toString(); }) return object->toString();
+    else return String("[object Object]");
+  }
   static String from(const std::optional<double>& opt) { return opt ? from(*opt) : String("undefined"); }
   static String from(const std::optional<int>& opt) { return opt ? from(*opt) : String("undefined"); }
   static String from(const std::optional<bool>& opt) { return opt ? from(*opt) : String("undefined"); }
@@ -279,6 +287,35 @@ public:
     while (start < end && utf::isSpace(view()[start])) start++;
     while (end > start && utf::isSpace(view()[end - 1])) end--;
     return String(view().substr(start, end - start));
+  }
+
+  String trimStart() const {
+    size_t start = 0;
+    while (start < view().size() && utf::isSpace(view()[start])) start++;
+    return String(view().substr(start));
+  }
+
+  String trimEnd() const {
+    size_t end = view().size();
+    while (end > 0 && utf::isSpace(view()[end - 1])) end--;
+    return String(view().substr(0, end));
+  }
+
+  /**
+   * -1, 0 or 1, letters by the alphabet before their case (a < A < b). The alphabet is that of
+   * the code units, so accented letters come after z, where a locale would put them by their base
+   */
+  int localeCompare(const String& other) const {
+    auto a = view(), b = other.view();
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+      char16_t x = utf::toLower(a[i]), y = utf::toLower(b[i]);
+      if (x != y) return x < y ? -1 : 1;
+    }
+    if (a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
+    for (size_t i = 0; i < a.size(); ++i) {
+      if (a[i] != b[i]) return utf::toLower(a[i]) == a[i] ? -1 : 1;
+    }
+    return 0;
   }
 
   String repeat(int count) const {

@@ -377,6 +377,12 @@ export class IRLowering {
         initStatements.push(...this.lowerStatementsOf(node as ts.Statement, sourceFile));
         return;
       }
+      // const f = <T>(x: T) => ... is a generic function by another spelling
+      const generic = this.genericArrow(node);
+      if (generic) {
+        declarations.push(this.lowerGenericArrow(generic.name, generic.arrow, sourceFile));
+        return;
+      }
       // Special handling for variable statements at top level
       if (ts.isVariableStatement(node)) {
         if (!isAmbient(node)) this.lowerEach(node, () => {
@@ -683,6 +689,39 @@ export class IRLowering {
     };
   }
 
+  private genericArrow(node: ts.Node) {
+    if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const) ||
+        node.declarationList.declarations.length !== 1) return undefined;
+    const [{ name, initializer, type }] = node.declarationList.declarations;
+    return ts.isIdentifier(name) && !type && initializer && initializer.kind === ts.SyntaxKind.ArrowFunction &&
+      (initializer as ts.ArrowFunction).typeParameters?.length
+      ? { name: name.text, arrow: initializer as ts.ArrowFunction } : undefined;
+  }
+
+  private lowerGenericArrow(name: string, arrow: ts.ArrowFunction, sourceFile: ts.SourceFile): IRDeclaration {
+    const params = this.lowerParams(arrow, sourceFile);
+    const returnType = this.lowerReturnType(arrow, sourceFile);
+    const async = arrow.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
+    const previousAsync = this.currentFunctionIsAsync;
+    this.currentFunctionIsAsync = async;
+    let body: IRFunctionBody;
+    if (ts.isBlock(arrow.body)) {
+      body = this.lowerFunctionBody(arrow.body, sourceFile);
+    } else {
+      const value = this.lowerExpression(arrow.body, sourceFile);
+      body = this.builder.functionBody([
+        ...this.parameterPrologue(arrow, sourceFile),
+        returnType.kind === 'primitive' && returnType.type === PrimitiveType.Void
+          ? stmts.expressionStatement(value) : stmts.return(value),
+      ]);
+    }
+    this.currentFunctionIsAsync = previousAsync;
+    return {
+      kind: 'function', name, params, returnType, body, async,
+      typeParams: arrow.typeParameters!.map(p => ({ name: p.name.text })),
+    };
+  }
+
   private lowerClass(node: ts.ClassDeclaration, sourceFile: ts.SourceFile): IRDeclaration | null {
     const name = node.name?.getText(sourceFile);
     if (!name) return null;
@@ -883,6 +922,8 @@ export class IRLowering {
     // Variable declaration
     if (ts.isVariableStatement(node)) {
       const decl = this.singleDeclaration(node.declarationList, sourceFile);
+      // const never: never = x; only asks the checker whether anything is left
+      if (decl.type?.kind === ts.SyntaxKind.NeverKeyword) return null;
 
       const name = decl.name.getText(sourceFile);
       const type = this.lowerType(decl, sourceFile);
@@ -900,6 +941,12 @@ export class IRLowering {
 
     // Return statement
     if (ts.isReturnStatement(node)) {
+      // return never; where no value is left that could arrive
+      if (node.expression && ts.isIdentifier(node.expression) &&
+          this.typeChecker.getTypeAtLocation(node.expression).flags & ts.TypeFlags.Never) {
+        return stmts.throw(this.convertExprToExpression(expr.new('Error',
+          [expr.literal('unreachable', types.string())], types.class('Error', Ownership.Own))));
+      }
       let value = node.expression ? this.lowerExpression(node.expression, sourceFile) : undefined;
       
       // In async functions, unwrap Promise.resolve(x) to just x
@@ -1520,8 +1567,8 @@ export class IRLowering {
     owner: ts.SignatureDeclaration, p: ts.ParameterDeclaration, index: number, sourceFile: ts.SourceFile
   ): string {
     const body = (owner as ts.FunctionLikeDeclaration).body;
-    if (!body || !ts.isBlock(body)) {
-      this.unsupported(p, sourceFile, 'a pattern as a parameter needs a function body in braces');
+    if (!body) {
+      this.unsupported(p, sourceFile, 'a pattern as a parameter needs a function body');
     }
     if (p.initializer || p.dotDotDotToken) {
       this.unsupported(p, sourceFile, 'a pattern with a default value or as a rest parameter is not supported yet');
@@ -2119,6 +2166,15 @@ export class IRLowering {
       // m.groups.year, m.groups!.year and m.groups?.year: a group by the name the pattern gave it
       const named = this.matchGroup(node, node.name.text, sourceFile);
       if (named) return named;
+      // x.constructor.name: the name of the class x was made from
+      if (node.name.text === 'name' && ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === 'constructor' &&
+          this.typeChecker.getTypeAtLocation(node.expression.expression).symbol?.declarations?.some(d =>
+            ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) {
+        const object = this.lowerExpr(node.expression.expression, sourceFile);
+        const callee = expr.fieldAccess(object, 'gs_class_name', types.function([], types.string()), false);
+        return expr.call(callee, [], types.string());
+      }
       // A.f, where A is a namespace: f is declared by the module
       const inNamespace = this.namespaceMember(node);
       if (inNamespace) return this.lowerValue(inNamespace, sourceFile, expectedType);
@@ -2759,9 +2815,6 @@ export class IRLowering {
       }
       
       if (!ts.isIdentifier(p.name)) {
-        if (!node.body || !ts.isBlock(node.body)) {
-          this.unsupported(p, sourceFile, 'a pattern as a parameter needs a function body in braces');
-        }
         if (p.initializer || p.dotDotDotToken) {
           this.unsupported(p, sourceFile, 'a pattern with a default value or as a rest parameter is not supported yet');
         }
@@ -3135,7 +3188,10 @@ export class IRLowering {
   private genericCallTypeArguments(node: ts.CallExpression): IRType[] | undefined {
     const signature = this.typeChecker.getResolvedSignature(node);
     const declaration = signature?.getDeclaration();
-    if (!signature || !declaration || !(ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) ||
+    // (a generic arrow that a const of the module names is a generic function too)
+    const named = declaration && ts.isArrowFunction(declaration) && ts.isVariableDeclaration(declaration.parent) &&
+      this.genericArrow(declaration.parent.parent.parent);
+    if (!signature || !declaration || !(ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration) || named) ||
         !declaration.typeParameters?.length || declaration.getSourceFile().isDeclarationFile) {
       return undefined;
     }
@@ -3399,6 +3455,18 @@ export class IRLowering {
       }
       this.unsupported(node, sourceFile, `Object.${which} needs a map or an object whose fields are known`);
     }
+    // Object.fromEntries(pairs) is the map new Map(pairs) is
+    if (ts.isPropertyAccessExpression(node.expression) && node.expression.getText(sourceFile) === 'Object.fromEntries' &&
+        node.arguments.length === 1 && this.isLibraryCall(node)) {
+      const pairs = this.lowerExpr(node.arguments[0], sourceFile);
+      const [key, value] = pairs.type.kind === 'map' ? [pairs.type.key, pairs.type.value]
+        : pairs.type.kind === 'array' && pairs.type.element.kind === 'tuple' ? pairs.type.element.elements
+        : [];
+      if (!key || key.kind !== 'primitive' || key.type !== PrimitiveType.String) {
+        this.unsupported(node, sourceFile, 'Object.fromEntries needs a map or an array of pairs, keyed by strings');
+      }
+      return expr.new('Map', [pairs], types.map(key, value));
+    }
     // String(x), Number(x) and Boolean(x), and Array.isArray, Array.of and Array.from
     const called = node.expression;
     if (ts.isIdentifier(called) && ['String', 'Number', 'Boolean'].includes(called.text) && node.arguments.length === 1 &&
@@ -3543,6 +3611,33 @@ export class IRLowering {
         if (call) return call;
       }
       
+      // xs.flat(n) is flat() n times over, for as far as there are arrays in arrays
+      if (method === 'flat' && object.type.kind === 'array' && node.arguments.length === 1) {
+        const depth = node.arguments[0].getText(sourceFile) === 'Infinity' ? Infinity
+          : ts.isNumericLiteral(node.arguments[0]) ? Number(node.arguments[0].text)
+          : this.unsupported(node, sourceFile, 'write the depth of flat() as a number, or Infinity');
+        let flat: IRExpr = object;
+        for (let i = 0; i < depth && flat.type.kind === 'array' && flat.type.element.kind === 'array'; i++) {
+          const type: IRType = flat.type.element;
+          flat = expr.call(expr.fieldAccess(flat, 'flat', types.function([], type), false), [], type);
+        }
+        return flat === object
+          ? expr.call(expr.fieldAccess(object, 'slice', types.function([], object.type), false), [], object.type)
+          : flat;
+      }
+      // JSON.stringify(value, null, indent)
+      if (method === 'stringify' && node.arguments.length > 1 && this.isLibraryCall(node) &&
+          node.expression.expression.getText(sourceFile) === 'JSON') {
+        const [value, replacer, indent] = node.arguments;
+        if (replacer.kind !== ts.SyntaxKind.NullKeyword && replacer.getText(sourceFile) !== 'undefined') {
+          this.unsupported(node, sourceFile, 'a replacer for JSON.stringify is not supported yet: pass null');
+        }
+        const lowered = [value, ...(indent ? [indent] : [])].map(a => this.lowerExpr(a, sourceFile));
+        const callee = expr.variable(indent ? 'gs::JSON::indented' : 'gs::JSON::stringify', 0,
+          types.function(lowered.map(a => a.type), types.string()));
+        return expr.call(callee, lowered, types.string());
+      }
+
       // Get signature to extract contextual types for callback arguments
       const args = this.lowerCallArguments(node, sourceFile);
 
@@ -3568,7 +3663,10 @@ export class IRLowering {
         if (isAsserted(node) && !['exec', 'match'].includes(method)) type = presentType(type);
         // (a handle in a map or an array is read as before: the default when there is none)
         else if (canSayNothing) {
-          if (presentType(type).kind === 'primitive') name = `try_${method}`;
+          // (an array is true however empty, so ?? has to be told there was none)
+          const coalesced = ts.isBinaryExpression(node.parent) && node.parent.left === node &&
+            node.parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken;
+          if (presentType(type).kind === 'primitive' || coalesced && presentType(type).kind === 'array') name = `try_${method}`;
           else type = presentType(type);
         }
       }
