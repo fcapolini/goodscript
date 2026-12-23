@@ -64,6 +64,18 @@ export class Hierarchy {
     return inherited;
   }
 
+  /** Every field of a class, the inherited ones first, each once */
+  allFields(decl: TypeDecl): Array<{ name: string; type: IRType }> {
+    const seen = new Map<string, { name: string; type: IRType }>();
+    for (const name of this.bases(decl)) {
+      for (const field of this.allFields(this.types.get(name)!)) if (!seen.has(field.name)) seen.set(field.name, field);
+    }
+    for (const field of decl.kind === 'class' ? decl.fields : decl.properties) {
+      if (!seen.has(field.name)) seen.set(field.name, field);
+    }
+    return [...seen.values()];
+  }
+
   /** The topmost class that a class extends, or itself */
   rootClass(cls: IRClassDecl): IRClassDecl {
     const base = this.baseClass(cls);

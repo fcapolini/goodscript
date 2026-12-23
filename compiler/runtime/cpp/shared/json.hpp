@@ -5,6 +5,10 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <optional>
+#include <tuple>
+#include <type_traits>
+#include <variant>
 // String and Array come from the runtime of the memory mode
 // String and Array come from the runtime of the memory mode
 #include "property.hpp"
@@ -108,6 +112,70 @@ public:
     }
     oss << ']';
     return String(oss.str());
+  }
+
+  // Anything else: an object that writes its own fields, a date, a number of another type
+  template<typename T>
+  static String stringify(const T& value) {
+    if constexpr (std::is_arithmetic_v<T>) {
+      return stringify(static_cast<double>(value));
+    } else if constexpr (requires { value.gs_json(); }) {
+      return value.gs_json();
+    } else if constexpr (requires { value.toISOString(); }) {
+      return stringify(value.toISOString());
+    } else if constexpr (requires { std::visit([](const auto&) {}, value); }) {
+      return std::visit([](const auto& held) { return JSON::stringify(held); }, value);
+    } else {
+      return String("{}");
+    }
+  }
+
+  template<typename T>
+  static String stringify(T* value) { return value ? stringify(*value) : String("null"); }
+
+  template<typename T>
+  static String stringify(const std::shared_ptr<T>& value) { return value ? stringify(*value) : String("null"); }
+
+  template<typename T>
+  static String stringify(const std::optional<T>& value) { return value ? stringify(*value) : String("null"); }
+
+  template<typename... T>
+  static String stringify(const std::tuple<T...>& value) {
+    std::string out = "[";
+    bool first = true;
+    std::apply([&](const auto&... item) {
+      ((out += (first ? "" : ","), first = false, out += stringify(item).toUtf8()), ...);
+    }, value);
+    return String(out + "]");
+  }
+
+  // A map is an object: its keys are written as text
+  template<typename K, typename V>
+  static String stringify(const Map<K, V>& map) {
+    std::string out = "{";
+    bool first = true;
+    for (auto it = map.begin(); it != map.end(); ++it) {
+      if (!first) out += ',';
+      first = false;
+      if constexpr (std::is_same_v<K, String>) out += stringify(it->first).toUtf8();
+      else out += stringify(stringify(it->first)).toUtf8();
+      out += ':';
+      out += stringify(it->second).toUtf8();
+    }
+    return String(out + "}");
+  }
+
+  /** One field of an object: left out when it holds nothing, as undefined is */
+  template<typename T>
+  static void field(std::string& out, bool& first, const char* key, const T& value) {
+    if constexpr (requires { value.has_value(); }) {
+      if (!value.has_value()) return;
+    }
+    if (!first) out += ',';
+    first = false;
+    out += stringify(String(key)).toUtf8();
+    out += ':';
+    out += stringify(value).toUtf8();
   }
 
   // Stringify for std::vector (for interop)

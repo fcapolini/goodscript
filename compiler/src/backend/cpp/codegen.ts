@@ -530,6 +530,9 @@ export class CppCodegen {
       const init = related || field.isOptional || this.isNullableReference(field.type) ? '{}' : '';
       this.emit(`${constMod}${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)}_${init};`);
     }
+    // (what JSON.stringify writes of an instance)
+    this.emit('');
+    for (const line of this.jsonMember(this.hierarchy.allFields(cls), '_', related)) this.emit(line);
 
     this.indent--;
     this.emit('};');
@@ -555,6 +558,9 @@ export class CppCodegen {
       if (inherited.has(prop.name)) continue;
       const suffix = iface.isNominal ? '_{}' : this.isNullableReference(prop.type) ? '{}' : '';
       this.emit(`${this.generateCppType(prop.type)} ${this.sanitizeIdentifier(prop.name)}${suffix};`);
+    }
+    if (!iface.isNominal && !iface.typeParams?.length) {
+      for (const line of this.jsonMember(iface.properties.filter(p => !inherited.has(p.name)), '', false)) this.emit(line);
     }
 
     // Methods (pure virtual)
@@ -3406,6 +3412,17 @@ export class CppCodegen {
     return structInfo.name;
   }
 
+  /** `JSON.stringify` of an object: its fields by name, written by a member the object has */
+  private jsonMember(fields: Array<{ name: string; type: IRType }>, suffix: string, virtual: boolean): string[] {
+    const lines = [`${virtual ? 'virtual ' : ''}gs::String gs_json() const {`, '  std::string out = "{";', '  bool first = true;'];
+    for (const field of fields) {
+      if (field.type.kind === 'function') continue;
+      lines.push(`  gs::JSON::field(out, first, ${JSON.stringify(field.name)}, ${suffix ? 'this->' : ''}${this.sanitizeIdentifier(field.name)}${suffix});`);
+    }
+    lines.push('  out += "}";', '  return gs::String(out);', '}');
+    return lines;
+  }
+
   /**
    * Generate struct definitions in header
    */
@@ -3416,6 +3433,7 @@ export class CppCodegen {
       for (const field of structInfo.fields) {
         this.emit(`${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)};`);
       }
+      for (const line of this.jsonMember(structInfo.fields, '', false)) this.emit(line);
       this.indent--;
       this.emit(`};`);
       this.emit('');
