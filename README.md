@@ -605,6 +605,7 @@ pnpm dev
 - [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
 - [x] Union types: `T | null` / `T | undefined` with `?.` and `??`
 - [x] Unions of several types (`string | number`, `Circle | Square`, `A | B | null`), held as `gs::Union` (a `std::variant`) and narrowed by `typeof`, `instanceof`, `"k" in v`, a literal `kind` (also in a `switch`) and `v === 'a'`; a field or method every member has works on the union itself; literal types (`'circle'`, `42`) are the string and number they stand for
+- [x] A union of subclasses asked with `instanceof` of their base class, and a union narrowed to some of its members (`typeof v !== 'boolean'`)
 - [ ] Not narrowed yet: unions with library types (`Date | string`)
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index` and `input` but no `groups`; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
@@ -612,7 +613,6 @@ pnpm dev
 - [x] `switch` on numbers, strings and enums, with fallthrough, and borrow locks that follow an early exit inside a case
 - [x] Static accessors, lists of declarations (`const a = 1, b = 2`, also in a `for` head), function expressions, methods in object literals, labeled blocks, statements in a namespace, `for await` over an array, `f?.()`, and `&`, `|`, `^` and `~` on a `bigint`
 - [x] `a[i]++` and `a[f()] += x` as statements and as values, spreading a call result, a `Set`, a `Map`, a string or a generator, classes declared inside functions (when they need nothing of the function), and tuples with optional elements (`[number, string?]`) and a rest element (`[number, ...string[]]`)
-- [x] A union of subclasses asked with `instanceof` of their base class, and a union narrowed to some of its members (`typeof v !== 'boolean'`)
 - [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, and interface-typed object literals
 - [x] Generics: functions, classes, interfaces and methods, classes with a base (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md))
