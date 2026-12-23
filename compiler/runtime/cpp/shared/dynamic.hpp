@@ -48,9 +48,7 @@ class AnyObject {
   template<typename T>
   struct Box : Held {
     T value;
-    /** A Map that is a record, `{ [key: string]: V }`: an object whose keys are its properties */
-    bool record;
-    explicit Box(const T& v, bool isRecord = false) : value(v), record(isRecord) {}
+    explicit Box(const T& v) : value(v) {}
     std::string console() const override {
       if constexpr (std::is_same_v<T, String>) return value.toUtf8();
       else {
@@ -92,7 +90,7 @@ class AnyObject {
         for (std::size_t i = 0; i < std::tuple_size_v<T>; ++i) out.fields.push_back(String::from(static_cast<int>(i)));
         out.methods.push_back(String("length"));
       } else if constexpr (requires { value.slots(); value.live(0); value.slot(0).first; }) {
-        if (record) {
+        if constexpr (requires { T::isRecord; }) {
           for (std::size_t i = 0; i < value.slots(); ++i) {
             if (!value.live(i)) continue;
             out.fields.push_back(String::from(value.slot(i).first));
@@ -111,7 +109,6 @@ class AnyObject {
       return out;
     }
     String text() const override {
-      if (record) return String("[object Object]");
       if constexpr (requires { String::from(value); }) return String::from(value);
       else return String("[object Object]");
     }
@@ -187,16 +184,6 @@ public:
       return object;
     }
   }
-
-  /** A record, which is a Map underneath and is not one to the program */
-  template<typename M>
-  static AnyObject record(const M& map) {
-    AnyObject object;
-    object.held_ = std::make_shared<Box<M>>(map, true);
-    return object;
-  }
-  template<typename M>
-  static AnyObject record(const std::optional<M>& map) { return map ? record(*map) : AnyObject(); }
 
   /** `Object.keys(o)` */
   Array<String> keys() const {

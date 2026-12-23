@@ -144,6 +144,73 @@ export function applyRenames(text: string, edits: Array<[number, number, string]
   return result;
 }
 
+/** Is an object literal written where a shape or a record is asked for? (`object` and `any` ask for neither) */
+export function saysWhatItIs(checker: ts.TypeChecker, node: ts.ObjectLiteralExpression): boolean {
+  const contextual = checker.getContextualType(node);
+  if (!contextual) return false;
+  const wanted = checker.getNonNullableType(contextual);
+  return wanted.getProperties().length > 0 || !!wanted.getStringIndexType();
+}
+
+/**
+ * { ...record, name: v } keeps the record's entries, so it is a record; TypeScript lists only
+ * `name` and forgets the rest. Where nothing else says what it is, say so: `as Record<...>`
+ */
+export function recordSpreadEdits(program: ts.Program): Map<string, Array<[number, number, string]>> {
+  const checker = program.getTypeChecker();
+  const edits = new Map<string, Array<[number, number, string]>>();
+  for (const file of program.getSourceFiles()) {
+    if (file.isDeclarationFile) continue;
+    const found: Array<[number, number, string]> = [];
+    const visit = (node: ts.Node): void => {
+      ts.forEachChild(node, visit);
+      if (!ts.isObjectLiteralExpression(node) || saysWhatItIs(checker, node)) return;
+      const spread = node.properties.filter(ts.isSpreadAssignment)
+        .map(p => checker.getTypeAtLocation(p.expression))
+        .find(t => t.getStringIndexType() && t.getProperties().length === 0);
+      const made = checker.getTypeAtLocation(node);
+      if (!spread || made.getStringIndexType()) return;
+      const value = spread.getStringIndexType()!;
+      if (!made.getProperties().every(p => checker.isTypeAssignableTo(checker.getTypeOfSymbolAtLocation(p, node), value))) return;
+      const written = checker.typeToString(spread, node, ts.TypeFormatFlags.NoTruncation);
+      found.push([node.getStart(), node.getStart(), '('], [node.getEnd(), node.getEnd(), ` as ${written})`]);
+    };
+    visit(file);
+    if (found.length > 0) edits.set(file.fileName, found);
+  }
+  return edits;
+}
+
+/**
+ * r.name of a record is r["name"]: the entry at that key, which is how it is read and written.
+ * (A record is what has only an index signature, or what `{ ...record, name }` makes)
+ */
+export function recordReadEdits(program: ts.Program): Map<string, Array<[number, number, string]>> {
+  const checker = program.getTypeChecker();
+  const edits = new Map<string, Array<[number, number, string]>>();
+  for (const file of program.getSourceFiles()) {
+    if (file.isDeclarationFile) continue;
+    const found: Array<[number, number, string]> = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
+        const type = checker.getNonNullableType(checker.getTypeAtLocation(node.expression));
+        const record = !!type.getStringIndexType() && !checker.isArrayType(type) &&
+          !(type.flags & ts.TypeFlags.StringLike) &&
+          (type.getProperties().length === 0 || !!(type.symbol?.flags! & ts.SymbolFlags.ObjectLiteral));
+        const called = ts.isCallExpression(node.parent) && node.parent.expression === node;
+        if (record && !(called && ['toString', 'valueOf', 'hasOwnProperty'].includes(node.name.text))) {
+          const open = node.questionDotToken ? '?.[' : '[';
+          found.push([node.expression.getEnd(), node.getEnd(), `${open}${JSON.stringify(node.name.text)}]`]);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    if (found.length > 0) edits.set(file.fileName, found);
+  }
+  return edits;
+}
+
 /** The program, or another with the same files where the classes in functions have names that are free */
 export function withLocalClassesRenamed(program: ts.Program): ts.Program {
   return withEdits(program, localClassRenames(program));

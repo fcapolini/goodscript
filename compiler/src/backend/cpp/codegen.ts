@@ -2570,7 +2570,7 @@ export class CppCodegen {
           if (expr.type.kind === 'map') {
             const keyType = this.generateCppType(expr.type.key);
             const valueType = this.generateCppType(expr.type.value);
-            return `gs::Map<${keyType}, ${valueType}>(${args})`;
+            return `gs::${expr.type.record ? 'Record' : 'Map'}<${keyType}, ${valueType}>(${args})`;
           }
           // Fallback: Map without type info (shouldn't happen but let's handle it)
           return `gs::Map<gs::String, double>(${args})`;
@@ -2975,7 +2975,7 @@ export class CppCodegen {
     if (className === 'Map' && type && type.kind === 'map') {
       const keyType = this.generateCppType(type.key);
       const valueType = this.generateCppType(type.value);
-      return `gs::Map<${keyType}, ${valueType}>(${argsList})`;
+      return `gs::${type.record ? 'Record' : 'Map'}<${keyType}, ${valueType}>(${argsList})`;
     }
     
     if (className === 'Set' && type && type.kind === 'set') {
@@ -3128,7 +3128,7 @@ export class CppCodegen {
       case 'array':
         return `gs::Array<${this.elementCppType(type.element)}>`;
       case 'map':
-        return `gs::Map<${this.generateCppType(type.key)}, ${this.generateCppType(type.value)}>`;
+        return `gs::${type.record ? 'Record' : 'Map'}<${this.generateCppType(type.key)}, ${this.generateCppType(type.value)}>`;
       case 'set':
         return `gs::Set<${this.generateCppType(type.element)}>`;
       case 'regexp':

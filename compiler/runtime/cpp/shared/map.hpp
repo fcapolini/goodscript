@@ -488,6 +488,27 @@ public:
  * Preserves insertion order like JavaScript Set.
  * Uses a vector to track insertion order and an unordered_map for O(1) lookup.
  */
+/**
+ * `{ [key: string]: V }`: a Map underneath, and an object to the program, which is how it is written
+ */
+template<typename K, typename V>
+class Record : public Map<K, V> {
+public:
+  static constexpr bool isRecord = true;
+  static constexpr const char* stringTag = "[object Object]";
+  using Map<K, V>::Map;
+  Record() = default;
+  Record(const Map<K, V>& map) : Map<K, V>(map) {}
+  /** `{ ...other }`: its entries are set here too */
+  void spread(const Map<K, V>& other) const {
+    for (std::size_t i = 0; i < other.slots(); ++i) {
+      if (!other.live(i)) continue;
+      auto entry = other.slot(i);
+      this->set(entry.first, entry.second);
+    }
+  }
+};
+
 template<typename T>
 class Set {
 public:

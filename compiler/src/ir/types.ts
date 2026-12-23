@@ -27,7 +27,8 @@ export type IRType =
   // (an optional field that was left out is not a property of the object; any other is, if it holds null)
   | { kind: 'struct'; fields: Array<{ name: string; type: IRType; optional?: boolean }>; ownership: Ownership; settled?: IRType }
   | { kind: 'array'; element: IRType; ownership: Ownership }
-  | { kind: 'map'; key: IRType; value: IRType; ownership: Ownership }
+  // (record marks `{ [key: string]: V }`, held as a Map and written as the object it is)
+  | { kind: 'map'; key: IRType; value: IRType; ownership: Ownership; record?: boolean }
   | { kind: 'set'; element: IRType; ownership: Ownership }
   | { kind: 'promise'; resultType: IRType }
   | { kind: 'function'; params: IRType[]; returnType: IRType }

@@ -182,11 +182,6 @@ private:
   }
 
 public:
-  /** A record is kept as a Map, and reads as the object it is */
-  template<typename C>
-  static String asObject(const C&) { return String("[object Object]"); }
-  template<typename C>
-  static String asObject(const std::optional<C>& record) { return String(record ? "[object Object]" : "undefined"); }
 
   /** An element as join() writes it: nothing where there is nothing (null, undefined) */
   template<typename E>

@@ -64,6 +64,7 @@ public:
     else if constexpr (requires { v.valueless_by_exception(); }) {
       return std::visit([&](const auto& held) { return this->value(held, depth); }, v);
     }
+    else if constexpr (requires { T::isRecord; }) return record(v, depth);
     else if constexpr (requires { v.slots(); v.live(0); }) return table(v, depth);
     else if constexpr (requires { v.get_or_default(0); v.length(); }) return list(v, depth);
     else if constexpr (requires { std::tuple_size<T>::value; }) return tuple(v, depth);
@@ -165,6 +166,18 @@ private:
     }, items);
     if (out.empty()) return "[]";
     return join(out, "[", "]", depth);
+  }
+
+  // a record is written as the object it is
+  template<typename R>
+  std::string record(const R& held, int depth) {
+    return object("", depth, [&](Entries& out) {
+      for (size_t i = 0; i < held.slots(); ++i) {
+        if (!held.live(i)) continue;
+        auto slot = held.slot(i);
+        field(out, String::from(slot.first).toUtf8().c_str(), slot.second, depth, Nothing::Undefined);
+      }
+    });
   }
 
   // a Map's slots are pairs, a Set's are its values

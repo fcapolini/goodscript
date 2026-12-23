@@ -5,7 +5,7 @@
  */
 
 import ts from 'typescript';
-import { withEdits, withLocalClassesRenamed } from './rename-locals.js';
+import { recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
@@ -44,6 +44,11 @@ function typeKey(type: IRType, depth = 0): string {
     case 'union': return `(${type.types.map(t => typeKey(t, depth + 1)).join('|')})`;
     default: return type.kind;
   }
+}
+
+/** `{ [key: string]: V }` and Record<K, V> */
+function recordOf(key: IRType, value: IRType): IRType {
+  return { ...types.map(key, value), record: true } as IRType;
 }
 
 function isAbsentType(type: IRType): boolean {
@@ -190,7 +195,10 @@ export class IRLowering {
   }
 
   lower(original: ts.Program): IRProgram {
-    const renamed = withLocalClassesRenamed(original);
+    const unclashed = withLocalClassesRenamed(original);
+    // (in this order: what is found to be a record is then read as one)
+    const spread = withEdits(unclashed, recordSpreadEdits(unclashed));
+    const renamed = withEdits(spread, recordReadEdits(spread));
     const program = withEdits(renamed, keptElementEdits(renamed));
     this.typeChecker = program.getTypeChecker();
     const options = program.getCompilerOptions();
@@ -1814,7 +1822,7 @@ export class IRLowering {
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
     const value = this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
-    return this.asRecord(node, this.asShown(node, value, sourceFile));
+    return this.asShown(node, value, sourceFile);
   }
 
   /** What is turned into text says when there was nothing, such as an element past the end */
@@ -1823,9 +1831,6 @@ export class IRLowering {
     if (!shown) return value;
     const found = this.printed(this.orMissing(node, value, sourceFile, true));
     if (shown !== 'string') return found;
-    // a record is a Map underneath, and reads as an object all the same
-    const type = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node));
-    if (presentType(found.type).kind === 'map' && type.getStringIndexType()) return this.convertToString(found, 'asObject');
     // (made a string here, so that + knows it is joining strings, and how a tuple with a rest is to be read)
     const absent = found.type.kind === 'union' && found.type.types.some(isAbsentType);
     return absent || found.type.kind === 'tuple' && found.type.rest ? this.convertToString(found) : found;
@@ -1914,6 +1919,16 @@ export class IRLowering {
     return this.unwrap(value);
   }
 
+  /** The record an object literal is to be where it goes, as `{}` in `{ tags: {} }` may be */
+  private recordWanted(node: ts.ObjectLiteralExpression): IRType | undefined {
+    const contextual = this.typeChecker.getContextualType(node);
+    if (!contextual) return undefined;
+    const wanted = this.typeChecker.getNonNullableType(contextual);
+    if (wanted.isUnion() || !wanted.getStringIndexType() || wanted.getProperties().length > 0) return undefined;
+    const type = this.convertTsTypeToIRType(wanted);
+    return type.kind === 'map' ? type : undefined;
+  }
+
   /**
    * The shape an object literal is to have where it goes (returned, assigned, passed on): its
    * own type says only what it was given, and `{ q: null }` says nothing of what q holds
@@ -1941,18 +1956,6 @@ export class IRLowering {
     const object = { ...this.lowerValue(node, sourceFile), type: { kind: 'object' } } as IRExpr;
     const callee = expr.fieldAccess(object, method, types.function(args.map(a => a.type), result), false);
     return expr.call(callee, args, result);
-  }
-
-  /** A record given as an `object` says that it is one, as a Map would be taken for a Map */
-  private asRecord(node: ts.Expression, value: IRExpr): IRExpr {
-    if (presentType(value.type).kind !== 'map') return value;
-    const wanted = this.typeChecker.getContextualType(node);
-    if (!wanted || !(this.typeChecker.getNonNullableType(wanted).flags & ts.TypeFlags.NonPrimitive)) return value;
-    const type = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node));
-    if (!type.getStringIndexType()) return value;
-    const held: IRType = { kind: 'object' };
-    const callee = expr.variable('gs::AnyObject::record', 0, types.function([value.type], held));
-    return expr.call(callee, [value], held);
   }
 
   /** Is it a variable or property declared as `object`, which holds any of them? */
@@ -2358,18 +2361,12 @@ export class IRLowering {
       }
       if ((owner === 'RegExpExecArray' || owner === 'RegExpMatchArray') && node.name.text === 'groups') {
         // m.groups as a whole: a map of the named groups
-        const mapType = types.map(types.string(), types.string());
+        const mapType = recordOf(types.string(), types.string());
         const match = this.lowerExpr(node.expression, sourceFile);
         return expr.call(expr.fieldAccess(match, 'matchGroups', types.function([], mapType), false), [], mapType);
       }
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
-      // o.name of an index signature is the entry of that name
-      if (object.type.kind === 'map' && !(ts.isCallExpression(node.parent) && node.parent.expression === node) &&
-          this.typeChecker.getIndexInfoOfType(this.typeChecker.getTypeAtLocation(node.expression), ts.IndexKind.String) &&
-          !this.typeChecker.getPropertyOfType(this.typeChecker.getTypeAtLocation(node.expression), property)) {
-        return expr.index(object, expr.literal(property, types.string()), this.inferType(node));
-      }
       // A property every member of a union has: read from whichever one it holds
       if (this.isVariantUnion(object.type) && !node.questionDotToken) {
         const type = this.inferType(node);
@@ -2398,7 +2395,7 @@ export class IRLowering {
       }
       // (an element is lowered for the type its array is declared to hold)
       const declaredArray = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
-      const elementWanted = declaredArray?.kind === 'array' && declaredArray.element.kind === 'struct' ? declaredArray.element : undefined;
+      const elementWanted = declaredArray?.kind === 'array' && ['struct', 'tuple'].includes(declaredArray.element.kind) ? declaredArray.element : undefined;
       const elements = node.elements.map(el => this.lowerExpr(el, sourceFile, elementWanted));
       
       // Determine element type:
@@ -2452,10 +2449,11 @@ export class IRLowering {
       // a?.[i] of what may be absent is a?.at(i), which gives nothing past the end as well
       if (node.questionDotToken && object.type.kind === 'union') {
         const held = presentType(object.type);
-        if (held.kind !== 'array' && !(held.kind === 'primitive' && held.type === PrimitiveType.String)) {
-          this.unsupported(node, sourceFile, '?.[] reads an array or a string');
+        if (held.kind !== 'array' && held.kind !== 'map' && !(held.kind === 'primitive' && held.type === PrimitiveType.String)) {
+          this.unsupported(node, sourceFile, '?.[] reads an array, a record or a string');
         }
-        const at = expr.fieldAccess(object, 'try_at', types.function([index.type], type), true);
+        // (a record's is m?.get(k))
+        const at = expr.fieldAccess(object, held.kind === 'map' ? 'get' : 'try_at', types.function([index.type], type), true);
         return expr.call(at, [index], type);
       }
       // s[i] of a string is s.charAt(i): a string of its own, empty past the end
@@ -2572,6 +2570,8 @@ export class IRLowering {
       };
       // what a spread has to name first, when it is not a variable or a field
       const named: IRStatement[] = [];
+      // the entries of spread records, each before the properties written after it
+      const records: Array<{ record: IRExpr; before: number }> = [];
       for (const prop of node.properties) {
         if (ts.isSpreadAssignment(prop)) {
           // { ...o, x: 1 } copies o's fields, which have to be read from something named
@@ -2586,6 +2586,10 @@ export class IRLowering {
             from = expr.variable(temporary, 0, value.type);
           }
           const spreadType = this.typeChecker.getTypeAtLocation(prop.expression);
+          if (presentType(from.type).kind === 'map' && spreadType.getStringIndexType()) {
+            records.push({ record: from, before: properties.length });
+            continue;
+          }
           for (const field of this.typeChecker.getPropertiesOfType(spreadType)) {
             const fieldType = this.typeChecker.getTypeOfSymbolAtLocation(field, prop.expression);
             if (fieldType.getCallSignatures().length > 0) continue; // methods stay where they are
@@ -2602,24 +2606,33 @@ export class IRLowering {
         if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) {
           this.unsupported(prop, sourceFile, 'write each property as "name: value"');
         }
-        const key = prop.name.getText(sourceFile);
+        // ('a-b': 1 is the property a-b)
+        const key = ts.isStringLiteral(prop.name) || ts.isNumericLiteral(prop.name) ? prop.name.text : prop.name.getText(sourceFile);
         const initializer = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
         const value = this.lowerExpr(initializer, sourceFile);
         put(key, value);
       }
-      const wantedObject = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
+      const expected = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
+      const own = records.length > 0 ? this.inferType(node) : undefined;
+      const wantedObject = expected?.kind === 'map' ? expected
+        : own?.kind === 'map' ? own
+        : expected?.kind === 'struct' ? expected : this.recordWanted(node) ?? expected;
+      if (records.length > 0 && wantedObject?.kind !== 'map' && !saysWhatItIs(this.typeChecker, node)) {
+        this.unsupported(node, sourceFile, 'a record spread here keeps its entries, so what is added has to be of their type');
+      }
       // An object where a map is wanted ({ [key: string]: T }): the map with those entries
-      if (wantedObject?.kind === 'map' && named.length === 0) {
+      if (wantedObject?.kind === 'map') {
         const mapType = wantedObject;
         const name = this.freshName();
         this.declaredVariables.set(name, mapType);
         const made = expr.new('Map', [], mapType);
-        const body: IRStatement[] = [stmts.variableDeclaration(name, mapType, this.convertExprToExpression(made), false)];
+        const body: IRStatement[] = [...named, stmts.variableDeclaration(name, mapType, this.convertExprToExpression(made), false)];
         const target = expr.variable(name, 0, mapType);
-        for (const property of properties) {
-          const set = expr.call(expr.fieldAccess(target, 'set', types.function([mapType.key, mapType.value], types.void()), false),
-            [expr.literal(property.key, mapType.key), property.value], types.void());
-          body.push(stmts.expressionStatement(this.convertExprToExpression(set)));
+        const method = (name: string, args: IRExpr[]) => stmts.expressionStatement(this.convertExprToExpression(
+          expr.call(expr.fieldAccess(target, name, types.function(args.map(a => a.type), types.void()), false), args, types.void())));
+        for (let i = 0; i <= properties.length; i++) {
+          for (const spread of records.filter(r => r.before === i)) body.push(method('spread', [spread.record]));
+          if (i < properties.length) body.push(method('set', [expr.literal(properties[i].key, mapType.key), properties[i].value]));
         }
         body.push(stmts.return(this.convertExprToExpression(target)));
         return this.immediately(body, mapType);
@@ -2762,6 +2775,8 @@ export class IRLowering {
     if (ts.isStringLiteralLike(node.argumentExpression) || ts.isNumericLiteral(node.argumentExpression)) return undefined;
     if (this.typeChecker.isArrayType(owner) || this.typeChecker.isTupleType(owner) ||
         ['Map', 'Set'].includes(owner.symbol?.name ?? '') || owner.flags & ts.TypeFlags.StringLike) return undefined;
+    // (a record is read by key, whatever the keys may be)
+    if (this.typeChecker.getNonNullableType(owner).getStringIndexType()) return undefined;
     const constraint = key.flags & ts.TypeFlags.TypeParameter || key.flags & ts.TypeFlags.Index
       ? this.typeChecker.getBaseConstraintOfType(key) ?? key : key;
     // t[k] of a T and a K extends keyof T: which fields those are is not known until it is used
@@ -3267,7 +3282,9 @@ export class IRLowering {
     // (what may be absent already, and a null pointer, say so as they are)
     const type = value.type;
     const variant = type.kind === 'union' && !type.types.some(isAbsentType);
-    if (!variant && !isValueType(type) && !(anyType && !(type.kind === 'union' && type.types.some(isAbsentType)))) return value;
+    // (nor is an array, a map or a set ever null: one that was not there is not an empty one)
+    const container = type.kind === 'array' || type.kind === 'map' || type.kind === 'set';
+    if (!variant && !container && !isValueType(type) && !(anyType && !(type.kind === 'union' && type.types.some(isAbsentType)))) return value;
     const object = this.lowerExpr(node.expression, sourceFile);
     const index = this.lowerExpr(node.argumentExpression, sourceFile);
     const found = optionalOf(type);
@@ -3573,8 +3590,11 @@ export class IRLowering {
     const packed = nodeArgs.slice(fixed).map(arg => this.lowerExpr(
       arg, sourceFile, arrayType.kind === 'array' ? arrayType.element : undefined
     ));
+    // parameters before the rest that were left out are given nothing, each in its place
+    const omitted = Array.from({ length: Math.max(0, fixed - nodeArgs.length) }, () => expr.variable('{}', 0, types.void()));
     return [
       ...nodeArgs.slice(0, fixed).map(lowerArg),
+      ...omitted,
       { kind: 'array', elements: packed, type: arrayType } as IRExpr,
     ];
   }
@@ -3860,14 +3880,18 @@ export class IRLowering {
     // Object.fromEntries(pairs) is the map new Map(pairs) is
     if (ts.isPropertyAccessExpression(node.expression) && node.expression.getText(sourceFile) === 'Object.fromEntries' &&
         node.arguments.length === 1 && this.isLibraryCall(node)) {
-      const pairs = this.lowerExpr(node.arguments[0], sourceFile);
+      // (pairs written out are told what they are: TypeScript takes their keys to be any property name)
+      const made = this.typeChecker.getTypeAtLocation(node).getStringIndexType();
+      const pairsWanted = made && ts.isArrayLiteralExpression(node.arguments[0])
+        ? types.array({ kind: 'tuple', elements: [types.string(), this.convertTsTypeToIRType(made)] } as IRType) : undefined;
+      const pairs = this.lowerExpr(node.arguments[0], sourceFile, pairsWanted);
       const [key, value] = pairs.type.kind === 'map' ? [pairs.type.key, pairs.type.value]
         : pairs.type.kind === 'array' && pairs.type.element.kind === 'tuple' ? pairs.type.element.elements
         : [];
       if (!key || key.kind !== 'primitive' || key.type !== PrimitiveType.String) {
         this.unsupported(node, sourceFile, 'Object.fromEntries needs a map or an array of pairs, keyed by strings');
       }
-      return expr.new('Map', [pairs], types.map(key, value));
+      return expr.new('Map', [pairs], recordOf(key, value));
     }
     // String(x), Number(x) and Boolean(x), and Array.isArray, Array.of and Array.from
     const called = node.expression;
@@ -4150,13 +4174,13 @@ export class IRLowering {
     if (ts.isTypeLiteralNode(typeNode) && typeNode.members.length === 1 && ts.isIndexSignatureDeclaration(typeNode.members[0])) {
       const signature = typeNode.members[0];
       const key = this.lowerTypeNode(signature.parameters[0]?.type, sourceFile);
-      return types.map(key, this.lowerTypeNode(signature.type, sourceFile));
+      return recordOf(key, this.lowerTypeNode(signature.type, sourceFile));
     }
     if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName) && typeNode.typeName.text === 'Record' &&
         typeNode.typeArguments?.length === 2) {
       const key = this.lowerTypeNode(typeNode.typeArguments[0], sourceFile);
       if (key.kind === 'primitive' && (key.type === PrimitiveType.String || key.type === PrimitiveType.Number)) {
-        return types.map(key, this.lowerTypeNode(typeNode.typeArguments[1], sourceFile));
+        return recordOf(key, this.lowerTypeNode(typeNode.typeArguments[1], sourceFile));
       }
     }
 
@@ -4767,8 +4791,9 @@ export class IRLowering {
         
         // { [key: string]: T } is a map
         const indexed = this.typeChecker.getIndexInfoOfType(tsType, ts.IndexKind.String);
-        if (indexed && properties.length === 0) {
-          return types.map(types.string(), this.convertTsTypeToIRType(indexed.type, visited));
+        // ({ ...record, c: 1 } lists c, and is a record all the same)
+        if (indexed && (properties.length === 0 || !!(tsType.symbol?.flags! & ts.SymbolFlags.ObjectLiteral))) {
+          return recordOf(types.string(), this.convertTsTypeToIRType(indexed.type, visited));
         }
         if (properties.length > 0) {
           const fields = properties.map(prop => {
@@ -4889,8 +4914,8 @@ export class IRLowering {
     return written.slice(1, written.endsWith('${') ? -2 : -1);
   }
 
-  private convertToString(expr: IRExpr, method?: 'asObject'): IRExpr {
-    const conversion = method ?? (expr.type.kind === 'tuple' && expr.type.rest ? 'fromRest' : 'from');
+  private convertToString(expr: IRExpr): IRExpr {
+    const conversion = expr.type.kind === 'tuple' && expr.type.rest ? 'fromRest' : 'from';
     // If already a string, return as-is
     if (expr.type.kind === 'primitive' && expr.type.type === PrimitiveType.String) {
       return expr;

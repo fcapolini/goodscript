@@ -24,6 +24,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | `(a ?? b) ?? d` with `a` and `b` variables given elements | `a ?? b ?? d` compiles; in parentheses `b` cannot say it was missing, so it is refused |
 | A generic arrow inside a function | Only one that is a module constant compiles |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
+| `xs[9]?.length` of an array of arrays | Does not compile; on a record of arrays (`r.nope?.length`) too |
 
 ## Differences from JavaScript
 

@@ -34,8 +34,8 @@ This is by design.
   two are not `===`.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as,
   not those a subclass adds. (Held as an `object`, it lists them all.)
-- A record (`{ [key: string]: V }`) inside an array reads as `[object Map]` in the array's text, not
-  `[object Object]`.
+- A record (`{ [key: string]: V }`) lists keys that are whole numbers in the order they were added,
+  where JavaScript lists them first, smallest first.
 
 ## Text and printing
 
