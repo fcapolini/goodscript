@@ -23,6 +23,8 @@ function isAmbient(node: ts.Statement): boolean {
 function isValueType(type: IRType): boolean {
   // Arrays and regular expressions are handles with no null of their own
   if (type.kind === 'array' || type.kind === 'regexp' || type.kind === 'bigint') return true;
+  // Error is held as a value of the runtime's
+  if (type.kind === 'class' && ['Error', 'TypeError', 'RangeError'].includes(type.name)) return true;
   return type.kind === 'primitive' &&
     type.type !== PrimitiveType.Void && type.type !== PrimitiveType.Never;
 }
@@ -1748,6 +1750,7 @@ export class IRLowering {
           ['Map', 'Set'].includes(t.symbol?.name ?? '')) {
         return this.typeChecker.getTypeArguments(t as ts.TypeReference).every(m => simple(m, depth + 1));
       }
+      if (['Error', 'TypeError', 'RangeError'].includes(t.symbol?.name ?? '')) return true;
       const declarations = t.symbol?.declarations ?? [];
       return declarations.length > 0 && declarations.every(d => !d.getSourceFile().isDeclarationFile);
     };
@@ -3598,6 +3601,10 @@ export class IRLowering {
     
     // Check for class types (BEFORE general Object check!)
     // TypeScript treats class instances as object types, but we need to preserve class semantics
+    if (tsType.symbol && ['Error', 'TypeError', 'RangeError'].includes(tsType.symbol.name) &&
+        (tsType.symbol.getDeclarations() ?? []).every(d => d.getSourceFile().isDeclarationFile)) {
+      return types.class(tsType.symbol.name, Ownership.Own);
+    }
     if (tsType.symbol) {
       const declarations = tsType.symbol.getDeclarations();
       if (declarations && declarations.length > 0) {

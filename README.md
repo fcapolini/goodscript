@@ -470,7 +470,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1557 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1565 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -487,7 +487,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1557 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1565 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -606,7 +606,8 @@ pnpm dev
 - [x] Union types: `T | null` / `T | undefined` with `?.` and `??`
 - [x] Unions of several types (`string | number`, `Circle | Square`, `A | B | null`), held as `gs::Union` (a `std::variant`) and narrowed by `typeof`, `instanceof`, `"k" in v`, a literal `kind` (also in a `switch`) and `v === 'a'`; a field or method every member has works on the union itself; literal types (`'circle'`, `42`) are the string and number they stand for
 - [x] A union of subclasses asked with `instanceof` of their base class, and a union narrowed to some of its members (`typeof v !== 'boolean'`)
-- [ ] Not narrowed yet: unions with library types (`Date | string`)
+- [x] `Error`, `TypeError` and `RangeError` as types, in unions (`Error | string`), fields (`Error | null`) and `instanceof`
+- [ ] Not compiled yet: unions with other library types, and `Date` instances (`new Date(ms)`, `getTime()`; only `Date.now()` works)
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index`, `input` and its groups by name, as in `m.groups!.year`, but `groups` is not an object you can pass around; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`

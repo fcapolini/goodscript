@@ -33,6 +33,9 @@ type MemoryMode = 'ownership' | 'gc';
 
 // C++ reserved keywords that need to be sanitized
 // C++ language keywords (not safe as identifiers in any context)
+/** Classes of the runtime that are held by value, not through a pointer */
+const VALUE_CLASSES = new Set(['Error', 'TypeError', 'RangeError']);
+
 const CPP_KEYWORDS = new Set([
   'alignas', 'alignof', 'and', 'and_eq', 'asm', 'auto', 'bitand', 'bitor',
   'bool', 'break', 'case', 'catch', 'char', 'char8_t', 'char16_t', 'char32_t',
@@ -159,7 +162,7 @@ export class CppCodegen {
     const unwrapped = this.unwrapType(type);
     // T extends Named is called with a pointer to one
     if (unwrapped.kind === 'typeParam') return !!unwrapped.constraint && this.isClassType(unwrapped.constraint);
-    return unwrapped.kind === 'class';
+    return unwrapped.kind === 'class' && !VALUE_CLASSES.has(unwrapped.name);
   }
 
   generate(program: IRProgram, mode: MemoryMode, sourceMap = false): Map<string, string> {
@@ -2776,11 +2779,12 @@ export class CppCodegen {
     if (this.mode === 'gc') {
       // GC mode: For Error and other heap-allocated classes, use new
       // For built-in value types, use direct construction with gs:: namespace
-      if (className === 'Error' || className === 'TypeError' || className === 'RangeError') {
+      if (VALUE_CLASSES.has(className)) {
         return `gs::${className}(${argsList})`;
       }
       return `new ${className}(${argsList})`;
     } else {
+      if (VALUE_CLASSES.has(className)) return `gs::${className}(${argsList})`;
       return `gs::make_shared<${className}>(${argsList})`;
     }
   }
@@ -2890,6 +2894,8 @@ export class CppCodegen {
         return this.generatePrimitiveType(type.type);
       case 'class':
       case 'interface':
+        // (Error is a value of the runtime's, held as it is)
+        if (type.kind === 'class' && VALUE_CLASSES.has(type.name)) return `gs::${type.name}`;
         return this.generatePointerType(this.templateName(type), type.ownership);
       case 'typeParam':
         return type.name;
@@ -3011,7 +3017,8 @@ export class CppCodegen {
     if (type.kind !== 'union') return false;
     const present = type.types.filter(t => !this.isNullType(t));
     return present.length === 1 && present.length < type.types.length &&
-      (present[0].kind === 'class' || present[0].kind === 'interface');
+      (present[0].kind === 'class' || present[0].kind === 'interface') &&
+      !(present[0].kind === 'class' && VALUE_CLASSES.has(present[0].name));
   }
 
   /** Box<double> for a generic class given its types, else just the name */
