@@ -183,6 +183,7 @@ public:
     for (const auto& span : found.spans) {
       result.push(span.first == std::string::npos ? String("") : String(text.substr(span.first, span.second - span.first)));
     }
+    result.setMatch(static_cast<int>(found.start()), subject);
     return result;
   }
 

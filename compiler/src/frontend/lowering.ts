@@ -65,6 +65,11 @@ function optionalOf(type: IRType): IRType {
   return isValueType(type) ? types.union([type, types.void()]) : type;
 }
 
+/** The name a parameter with a default value comes in under: the body then declares the real one */
+function defaultedName(name: string): string {
+  return `${name}_given`;
+}
+
 /** A type the checker could not work out, which says nothing about absence */
 function isUnknown(type: ts.Type): boolean {
   return !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
@@ -469,13 +474,29 @@ export class IRLowering {
   private lowerParams(
     node: ts.SignatureDeclaration, sourceFile: ts.SourceFile
   ): IRParam[] {
-    return node.parameters.map((p, i) => ({
-      name: ts.isIdentifier(p.name) ? p.name.text : this.patternParameter(node, p, i, sourceFile),
-      type: ts.isIdentifier(p.name) || p.type
-        ? this.lowerDeclared(p, sourceFile)
-        : this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(p)),
-      ...(this.cells.has(p) && { cell: true }),
-    }));
+    return node.parameters.map((p, i) => {
+      // `n = 5`: the caller may leave it out, so it comes in as an optional, and the body
+      // starts by giving `n` its value (see lowerFunctionBody)
+      if (p.initializer && ts.isIdentifier(p.name)) {
+        if (this.cells.has(p)) this.unsupported(p, sourceFile, 'a parameter with a default value that a closure keeps and changes is not supported yet');
+        return { name: defaultedName(p.name.text), type: optionalOf(this.declaredParamType(p, sourceFile)), optional: true };
+      }
+      return {
+        name: ts.isIdentifier(p.name) ? p.name.text : this.patternParameter(node, p, i, sourceFile),
+        type: ts.isIdentifier(p.name) || p.type
+          ? this.lowerDeclared(p, sourceFile)
+          : this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(p)),
+        ...(p.questionToken && { optional: true }),
+        ...(this.cells.has(p) && { cell: true }),
+      };
+    });
+  }
+
+  /** The type of a parameter that has a default value: written, or the one of the value */
+  private declaredParamType(p: ts.ParameterDeclaration, sourceFile: ts.SourceFile): IRType {
+    return p.type
+      ? this.lowerTypeNode(p.type, sourceFile)
+      : this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(this.typeChecker.getTypeAtLocation(p)));
   }
 
   /** The module's variables that a function, method or arrow refers to */
@@ -805,6 +826,14 @@ export class IRLowering {
     const owner = node.parent;
     if (owner && ts.isFunctionLike(owner)) {
       owner.parameters.forEach((p, i) => {
+        if (p.initializer && ts.isIdentifier(p.name)) {
+          const type = this.declaredParamType(p, sourceFile);
+          const given = expr.variable(defaultedName(p.name.text), 0, optionalOf(type));
+          const value = expr.binary(BinaryOp.Coalesce, given, this.lowerExpr(p.initializer, sourceFile, type), type);
+          this.declaredVariables.set(p.name.text, type);
+          statements.push(stmts.variableDeclaration(p.name.text, type, this.convertExprToExpression(value), true));
+          return;
+        }
         if (ts.isIdentifier(p.name)) return;
         const type = this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(p));
         statements.push(...this.destructure(p.name, exprs.identifier(`_param${i}`, type), false, sourceFile));
@@ -2003,8 +2032,14 @@ export class IRLowering {
         return expr.variable(staticName(declared.parent.name.text, node.name.text), 0, this.inferType(node));
       }
       const owner = this.typeChecker.getTypeAtLocation(node.expression).symbol?.name;
-      if ((owner === 'RegExpExecArray' || owner === 'RegExpMatchArray') && ['index', 'groups', 'input'].includes(node.name.text)) {
-        this.unsupported(node, sourceFile, `${node.name.text} of a match is not supported yet: use the array of the match and its groups`);
+      if ((owner === 'RegExpExecArray' || owner === 'RegExpMatchArray') && ['index', 'input'].includes(node.name.text)) {
+        const read = node.name.text === 'index' ? 'matchIndex' : 'matchInput';
+        const type = node.name.text === 'index' ? types.number() : types.string();
+        const object = this.lowerExpr(node.expression, sourceFile);
+        return expr.call(expr.fieldAccess(object, read, types.function([], type), false), [], type);
+      }
+      if ((owner === 'RegExpExecArray' || owner === 'RegExpMatchArray') && node.name.text === 'groups') {
+        this.unsupported(node, sourceFile, 'groups of a match is not supported yet: use the array of the match and its groups');
       }
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
@@ -2457,9 +2492,17 @@ export class IRLowering {
         }
       }
 
+      if (p.initializer && ts.isIdentifier(p.name)) {
+        if (!node.body || !ts.isBlock(node.body)) {
+          this.unsupported(p, sourceFile, 'a default value needs a function body in braces');
+        }
+        if (this.cells.has(p)) this.unsupported(p, sourceFile, 'a parameter with a default value that a closure keeps and changes is not supported yet');
+        return { name: defaultedName(p.name.text), type: optionalOf(this.declaredParamType(p, sourceFile)), optional: true };
+      }
       return {
         name: ts.isIdentifier(p.name) ? p.name.text : `_param${paramIndex}`,
         type: paramType,
+        ...(p.questionToken && { optional: true }),
         ...(this.cells.has(p) && { cell: true }),
       };
     });
@@ -2994,6 +3037,9 @@ export class IRLowering {
     if (ts.isParenthesizedTypeNode(typeNode)) {
       return this.lowerTypeNode(typeNode.type, sourceFile);
     }
+
+    // `v is string` says a function gives a boolean
+    if (ts.isTypePredicateNode(typeNode)) return types.boolean();
 
     // 'circle', 42 and true are a string, a number and a boolean that hold one value
     if (ts.isLiteralTypeNode(typeNode)) {

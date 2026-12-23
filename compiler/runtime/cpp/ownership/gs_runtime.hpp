@@ -226,7 +226,8 @@ inline String typeOf(const T& value);
 // Type name helpers for runtime typeof checks (implementation)
 template<typename T>
 inline String type_name(const T& value) {
-  // Default: use "object" for any non-primitive type
+  // Anything that can be called is a function, and any other object is an object
+  if constexpr (requires { &T::operator(); }) return String("function");
   return String("object");
 }
 
@@ -262,6 +263,17 @@ inline String type_name(const std::optional<T>& value) {
     return type_name(value.value());
   }
   return String("undefined");
+}
+
+template<typename R, typename... A>
+inline String type_name(const std::function<R(A...)>&) {
+  return String("function");
+}
+
+// A union says what the value it holds is
+template<typename... Ts>
+inline String type_name(const Union<Ts...>& value) {
+  return std::visit([](const auto& held) { return type_name(held); }, static_cast<const std::variant<Ts...>&>(value));
 }
 
 // typeof operator implementation (JavaScript-compatible)

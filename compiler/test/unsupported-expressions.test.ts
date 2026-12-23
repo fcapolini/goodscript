@@ -11,7 +11,8 @@ describe('Expressions the compiler cannot translate', () => {
   const generate = (source: string) => () => cpp.generate(source, 'gc');
 
   it.each([
-    ['the index of a match', "const m = /b/.exec('abc'); const i = m!.index;", 'm!.index'],
+    ['the groups of a match', "const m = /b/.exec('abc'); const g = m!.groups;", 'm!.groups'],
+    ['a default value of an arrow without braces', 'const f = (n: number = 1): number => n;', 'n: number = 1'],
     ['a spread of a number', 'const n = 5; const b = [...(n as any)];', '...'],
     ['a method of an object literal that uses this', 'const o = { n: 1, f() { return this.n; } };', 'f()'],
     ['yield* inside an expression', 'function* g(): Generator<number> { const r = yield* h(); } function* h(): Generator<number> { yield 1; }', 'yield* h()'],

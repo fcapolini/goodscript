@@ -17,11 +17,9 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | A class in a function that uses the function's variables, has static members, or whose name is taken | Such a class is moved to the module as it is, so what it captures has to be passed in; a name clash needs the class to be renamed along with every use |
 | Destructuring with a computed property `{ [k]: v }` | Needs a lookup on the object, so only a `Map` or an index signature can support it |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
-| Narrowing a union by truthiness (`if (v)`), by a type guard function (`v is T`) or by `switch (typeof v)` | Only `typeof v === ...`, `instanceof`, `in`, a literal property and `===` narrow a union; the others need the test to name the member it lets through |
-| `instanceof` of a base class on a subclass held in a union | `gs::is<T>` asks for exactly the type that was written in the union; asking the class hierarchy needs a dynamic test per member |
-| A default value for a parameter (`function f(n = 5)`) | Found while testing unions: the parameter is declared without its default, so a call that leaves it out stops in the C++ compiler, not in `gsc`. A parameter that may be left out should become an optional with the default read at the top of the body |
+| A union of subclasses (`Cat | Dog`) asked with `instanceof` of their base class | `gs::is<T>` asks for exactly the type written in the union; asking the class hierarchy needs a dynamic test per member (a union of the base class and something else works) |
 | Two namespaces declaring the same name | Namespaces are flattened into the module, so the names collide; mangle with the namespace path on a clash |
-| `index`, `groups` and `input` of a regular expression match | The match is an `Array<String>`; a match type with those fields is needed, and `exec` would give it |
+| `groups` of a regular expression match | `m.groups.year` reads a property by a name the pattern gives, which is an index signature; those are not supported yet, and the runtime would need the group names from PCRE2 |
 
 ## Known approximations (they compile, but differ from JavaScript)
 

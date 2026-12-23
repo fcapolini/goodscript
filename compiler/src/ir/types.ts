@@ -197,6 +197,7 @@ export interface IRParam {
   name: string;
   type: IRType;
   cell?: boolean; // Shared with a closure that may escape
+  optional?: boolean; // The caller may leave it out (`p?: T`, or `p = value`)
 }
 
 /** A variable a closure takes from around it */

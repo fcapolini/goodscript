@@ -2787,7 +2787,7 @@ export class CppCodegen {
   private generateLambdaCode(
     lambda: Extract<IRExpr, { kind: 'lambda' }> | Extract<IRExpression, { kind: 'lambda' }>
   ): string {
-    const params = lambda.params.map(p => this.generateParam(p)).join(', ');
+    const params = this.generateDeclaredParams(lambda.params);
     const copied = lambda.byReference ? [] : lambda.captures;
     // Counting a reference to the object keeps `this` valid for as long as
     // the closure is
@@ -3059,7 +3059,7 @@ export class CppCodegen {
    */
   private generateDeclaredParams(params: IRParam[]): string {
     const required = params.reduce(
-      (count, p, i) => this.isUnionWithNull(p.type) ? count : i + 1, 0
+      (count, p, i) => this.isUnionWithNull(p.type) || p.optional ? count : i + 1, 0
     );
     return params
       .map((p, i) => this.generateParam(p) + (i < required ? '' : ' = {}'))

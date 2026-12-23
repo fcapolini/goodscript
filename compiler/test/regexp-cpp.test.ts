@@ -127,8 +127,8 @@ console.log(f(0) === null);
     });
   });
 
-  it('should reject what a match carries besides its groups', () => {
-    expect(() => cpp.generate("const m = /b/.exec('abc'); console.log(m!.index);", 'gc'))
-      .toThrow(/main-gs\.ts:1:\d+: cannot compile .*index of a match is not supported yet/);
+  it('should reject the named groups of a match', () => {
+    expect(() => cpp.generate("const m = /b/.exec('abc'); console.log(m!.groups);", 'gc'))
+      .toThrow(/main-gs\.ts:1:\d+: cannot compile .*groups of a match is not supported yet/);
   });
 });

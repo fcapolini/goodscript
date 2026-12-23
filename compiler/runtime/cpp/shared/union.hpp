@@ -24,6 +24,18 @@ template<typename T, typename... Ts> struct FirstNumber<T, Ts...> {
  * A union of several types: a std::variant that takes the value of any of them as it is,
  * and a number of any C++ type as the number among them (3 is not a double to std::variant)
  */
+namespace union_detail {
+/** JavaScript's idea of a value that is true: not 0, NaN, "" or null */
+template<typename T>
+bool truthy(const T& value) {
+  if constexpr (std::is_same_v<T, bool>) return value;
+  else if constexpr (std::is_arithmetic_v<T>) return value != 0 && value == value;
+  else if constexpr (std::is_pointer_v<T>) return value != nullptr;
+  else if constexpr (requires { value.length(); }) return value.length() > 0;
+  else return true;
+}
+}  // namespace union_detail
+
 template<typename... Ts>
 class Union : public std::variant<Ts...> {
   using Base = std::variant<Ts...>;
@@ -32,6 +44,11 @@ class Union : public std::variant<Ts...> {
 
 public:
   Union() = default;
+
+  /** `if (v)` and `!v`: whether the value it holds is true in JavaScript */
+  explicit operator bool() const {
+    return std::visit([](const auto& held) { return union_detail::truthy(held); }, static_cast<const Base&>(*this));
+  }
   Union(const Union&) = default;
   Union(Union&&) = default;
   Union& operator=(const Union&) = default;

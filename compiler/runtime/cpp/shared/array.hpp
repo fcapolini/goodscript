@@ -24,8 +24,17 @@ namespace gs {
  * they would be through a pointer. Use slice() for a copy. No move is declared,
  * so a moved-from Array still has storage.
  */
+namespace detail {
+/** What an array of strings that a regular expression made also knows: where the match was, and in what */
+template<typename T> struct MatchInfo {};
+template<> struct MatchInfo<String> {
+  int matchIndex_ = -1;
+  String matchInput_;
+};
+}  // namespace detail
+
 template<typename T>
-class Array {
+class Array : public detail::MatchInfo<T> {
   // Allow all Array instantiations to access each other's private members
   // This is needed for map() which creates Array<R> from Array<T>
   template<typename U>
@@ -35,6 +44,14 @@ private:
   detail::ArrayMemory::Handle<detail::Vec<T>> impl_;
 
 public:
+  /** `m.index` and `m.input` of the result of exec and match */
+  int matchIndex() const requires std::is_same_v<T, String> { return this->matchIndex_; }
+  String matchInput() const requires std::is_same_v<T, String> { return this->matchInput_; }
+  void setMatch(int index, const String& input) requires std::is_same_v<T, String> {
+    this->matchIndex_ = index;
+    this->matchInput_ = input;
+  }
+
   // Type aliases for STL compatibility
   using value_type = T;
   using iterator = typename detail::Vec<T>::iterator;
