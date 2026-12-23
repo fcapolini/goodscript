@@ -21,14 +21,13 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | `const [a, b] = s` of a string | Read as an array: does not compile |
 | `xs[9] ?? d` | An element read is taken to be there: does not compile |
 | `const x = xs[9]; x === undefined` | The variable holds the type's default, so the question is refused: ask `xs[9] === undefined` |
-| A parameter that may be `null` with `= null` as its default | The default is written as text or number that is absent: does not compile. `x?: T \| null` works |
 | A generic arrow inside a function | Only one that is a module constant compiles |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 
 ## Known approximations (they compile, but differ from JavaScript)
 
 - `s[i]` past the end of a string is `""`, not `undefined`.
-- `null` and `undefined` are one value: `null === undefined` of two variables is true.
+- `null` and `undefined` are one value: `null === undefined` of two variables is true, and passing `null` for a parameter with a default takes the default.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript leaves `undefined`.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as, not those a subclass adds.
 - `localeCompare` orders letters before their case but puts accented letters after `z`.

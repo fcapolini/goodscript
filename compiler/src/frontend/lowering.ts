@@ -785,13 +785,19 @@ export class IRLowering {
         // constructor(public x: T) declares a field and assigns it
         member.parameters.forEach((p, i) => {
           if (!ts.isParameterPropertyDeclaration(p, member)) return;
-          const { name, type } = params[i];
+          let { name, type } = params[i];
+          let initializer: IRExpression | undefined;
+          if (p.initializer && ts.isIdentifier(p.name)) {
+            name = p.name.text;
+            type = this.declaredParamType(p, sourceFile);
+            initializer = this.convertExprToExpression(this.defaultedValue(p, type, sourceFile));
+          }
           parameterFields.push({
             name,
             type,
             isReadonly: p.modifiers?.some(m => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false,
             isOptional: !!p.questionToken,
-            initializer: { kind: 'identifier', name, type },
+            initializer: initializer ?? { kind: 'identifier', name, type },
           });
         });
       } else if (ts.isMethodDeclaration(member)) {
@@ -891,14 +897,29 @@ export class IRLowering {
   }
 
   /** What a function does first: gives a parameter with a default its value, and takes a pattern apart */
+  /** The value of a parameter that has a default: what was passed, or else the default */
+  private defaultedValue(p: ts.ParameterDeclaration, type: IRType, sourceFile: ts.SourceFile): IRExpr {
+    const given = expr.variable(defaultedName(p.name.getText(sourceFile)), 0, optionalOf(type));
+    // (a default of null or undefined is what leaving the argument out already gives)
+    const empty = p.initializer!.kind === ts.SyntaxKind.NullKeyword ||
+      ts.isIdentifier(p.initializer!) && p.initializer.text === 'undefined';
+    return empty ? given : expr.binary(BinaryOp.Coalesce, given, this.lowerExpr(p.initializer!, sourceFile, type), type);
+  }
+
+  private classType(node: ts.ClassLikeDeclaration): IRType {
+    return types.class(node.name!.text, Ownership.Own);
+  }
+
   private parameterPrologue(owner: ts.SignatureDeclaration, sourceFile: ts.SourceFile): IRStatement[] {
     const statements: IRStatement[] = [];
     {
       owner.parameters.forEach((p, i) => {
         if (p.initializer && ts.isIdentifier(p.name)) {
           const type = this.declaredParamType(p, sourceFile);
-          const given = expr.variable(defaultedName(p.name.text), 0, optionalOf(type));
-          const value = expr.binary(BinaryOp.Coalesce, given, this.lowerExpr(p.initializer, sourceFile, type), type);
+          // (a parameter property's default is evaluated once, for the field, which is read here)
+          const value = ts.isParameterPropertyDeclaration(p, owner)
+            ? expr.fieldAccess(expr.variable('this', 0, this.classType(owner.parent as ts.ClassLikeDeclaration)), p.name.text, type)
+            : this.defaultedValue(p, type, sourceFile);
           this.declaredVariables.set(p.name.text, type);
           statements.push(stmts.variableDeclaration(p.name.text, type, this.convertExprToExpression(value), true));
           return;
