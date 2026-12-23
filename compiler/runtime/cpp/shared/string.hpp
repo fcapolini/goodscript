@@ -142,6 +142,13 @@ public:
     return i >= 0 && i < n ? charAt(i) : String("");
   }
 
+  /** at() for a destination that can hold "nothing" */
+  std::optional<String> try_at(int index) const {
+    int n = length();
+    int i = index < 0 ? n + index : index;
+    return i >= 0 && i < n ? std::optional<String>(charAt(i)) : std::nullopt;
+  }
+
   /** s.codePointAt(i): the code point that starts at i (a surrogate pair is one) */
   double codePointAt(int index) const {
     int n = length();

@@ -22,8 +22,8 @@ function isAmbient(node: ts.Statement): boolean {
 
 /** The types a std::optional holds: references can be null by themselves */
 function isValueType(type: IRType): boolean {
-  // Arrays and regular expressions are handles with no null of their own
-  if (type.kind === 'array' || type.kind === 'regexp' || type.kind === 'bigint' || type.kind === 'struct') return true;
+  // Arrays, maps and the like are handles with no null of their own
+  if (['array', 'map', 'set', 'tuple', 'promise', 'regexp', 'bigint', 'struct'].includes(type.kind)) return true;
   // Error is held as a value of the runtime's
   if (type.kind === 'class' && ['Error', 'TypeError', 'RangeError', 'Date'].includes(type.name)) return true;
   return type.kind === 'primitive' &&
@@ -98,6 +98,18 @@ function isAsserted(node: ts.Expression): boolean {
   let parent = node.parent;
   while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
   return ts.isNonNullExpression(parent);
+}
+
+/**
+ * Is a member or an element read straight off it, with no `?.`? TypeScript only
+ * allows that of what is there, so it reads as under a `!`.
+ */
+function isDereferenced(node: ts.Expression): boolean {
+  let child: ts.Node = node;
+  while (ts.isParenthesizedExpression(child.parent)) child = child.parent;
+  const parent = child.parent;
+  return (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+    parent.expression === child && !ts.isOptionalChain(parent);
 }
 
 const REGEXP_PROPERTIES = ['source', 'flags', 'global', 'ignoreCase', 'multiline', 'sticky', 'dotAll', 'unicode', 'lastIndex'];
@@ -2237,7 +2249,7 @@ export class IRLowering {
         const callee = expr.variable('gs_field', 0, types.function([object.type], type));
         return expr.call(callee, [object, expr.literal(property, types.string())], type);
       }
-      const optional = !!node.questionDotToken;  // true for optional chaining (obj?.field)
+      const optional = this.isSkipped(node, object);  // true for optional chaining (obj?.field)
       if (this.accessorOf(node)) {
         const type = this.inferType(node);
         const getter = expr.fieldAccess(object, accessorName(true, property), types.function([], type), optional);
@@ -2310,6 +2322,15 @@ export class IRLowering {
       const object = this.lowerExpr(node.expression, sourceFile);
       const index = this.lowerExpr(node.argumentExpression, sourceFile);
       const type = this.inferType(node);
+      // a?.[i] of what may be absent is a?.at(i), which gives nothing past the end as well
+      if (node.questionDotToken && object.type.kind === 'union') {
+        const held = presentType(object.type);
+        if (held.kind !== 'array' && !(held.kind === 'primitive' && held.type === PrimitiveType.String)) {
+          this.unsupported(node, sourceFile, '?.[] reads an array or a string');
+        }
+        const at = expr.fieldAccess(object, 'try_at', types.function([index.type], type), true);
+        return expr.call(at, [index], type);
+      }
       return expr.index(object, index, type);
     }
 
@@ -3149,6 +3170,16 @@ export class IRLowering {
     };
   }
 
+  /**
+   * Is the access skipped when its object is absent? So it is after `?.`, and in
+   * what follows it: nothing of `a?.b.c()` happens when there is no a.
+   */
+  private isSkipped(node: ts.PropertyAccessExpression | ts.Expression, object: IRExpr): boolean {
+    if (!ts.isPropertyAccessExpression(node)) return false;
+    return !!node.questionDotToken ||
+      ts.isOptionalChain(node) && object.type.kind === 'union' && object.type.types.some(isAbsentType);
+  }
+
   /** Is the method one of TypeScript's own, rather than the program's? */
   private isLibraryCall(node: ts.CallExpression): boolean {
     const declaration = this.typeChecker.getResolvedSignature(node)?.declaration;
@@ -3670,7 +3701,7 @@ export class IRLowering {
     if (ts.isPropertyAccessExpression(node.expression) && !this.namespaceMember(node.expression)) {
       const object = this.lowerExpr(node.expression.expression, sourceFile);
       const method = node.expression.name.text;
-      const optional = !!node.expression.questionDotToken;  // preserve optional chaining
+      const optional = this.isSkipped(node.expression, object);  // preserve optional chaining
       if (node.arguments.some(ts.isSpreadElement)) {
         const call = this.lowerSpreadLibraryCall(node, object, method, sourceFile);
         if (call) return call;
@@ -3718,21 +3749,23 @@ export class IRLowering {
       // the matches of matchAll are read one after another, which an array does as well
       if (method === 'matchAll' && object.type.kind === 'primitive') type = types.array(types.array(types.string()));
       let name = method;
-      if (isOptionalType(type) && this.isLibraryCall(node)) {
+      // (a value of one of several types may be absent too)
+      const absentUnion = type.kind === 'union' && type.types.some(isAbsentType) &&
+        type.types.filter(t => !isAbsentType(t)).length >= 2;
+      if ((isOptionalType(type) || absentUnion) && this.isLibraryCall(node)) {
         // get(), pop() and shift() can say there was nothing. Under `!` they give
         // the type's default instead, as reading past the end of an array does
         const canSayNothing =
           (object.type.kind === 'map' && method === 'get') ||
-          (object.type.kind === 'array' && (method === 'pop' || method === 'shift'));
+          (object.type.kind === 'array' && (method === 'pop' || method === 'shift')) ||
+          (method === 'at' && (object.type.kind === 'array' || object.type.kind === 'union' ||
+            object.type.kind === 'primitive' && object.type.type === PrimitiveType.String));
         // (exec and match give the optional itself: the `!` takes the value out of it)
-        if (isAsserted(node) && !['exec', 'match'].includes(method)) type = presentType(type);
-        // (a handle in a map or an array is read as before: the default when there is none)
-        else if (canSayNothing) {
-          // (an array is true however empty, so ?? has to be told there was none)
-          const coalesced = ts.isBinaryExpression(node.parent) && node.parent.left === node &&
-            node.parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken;
-          if (presentType(type).kind === 'primitive' || coalesced && presentType(type).kind === 'array') name = `try_${method}`;
-          else type = presentType(type);
+        if ((isAsserted(node) || isDereferenced(node)) && !['exec', 'match'].includes(method)) {
+          type = type.kind === 'union' && absentUnion
+            ? types.union(type.types.filter(t => !isAbsentType(t))) : presentType(type);
+        } else if (canSayNothing) {
+          name = `try_${method}`;
         }
       }
       

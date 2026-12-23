@@ -655,6 +655,13 @@ public:
     return get_or_default(index < 0 ? n + index : index);
   }
 
+  /** at() for a destination that can hold "nothing" */
+  std::optional<T> try_at(int index) const {
+    int n = static_cast<int>(length());
+    int i = index < 0 ? n + index : index;
+    return i >= 0 && i < n ? std::optional<T>(get_or_default(i)) : std::nullopt;
+  }
+
   // Array subscript operators return pointers (nullable)
   // Returns nullptr for out-of-bounds access (JavaScript undefined semantics)
   // In GoodScript, null and undefined are synonyms

@@ -1729,6 +1729,7 @@ export class CppCodegen {
     rebuild: (object: IRExpression) => IRExpression,
     type: IRType
   ): string {
+    if (this.isStdOptional(object.type)) return this.optionalOfValue(object, rebuild, type);
     const pure = this.referenceKey(object) !== null;
     const name = `gs_o${this.lockCount++}`;
     const subject: IRExpression = pure ? object : { kind: 'identifier', name, type: object.type };
@@ -1752,6 +1753,31 @@ export class CppCodegen {
       result = `(${tested} != nullptr ? ${access} : nullptr)`;
     }
     return pure ? result : wrap(`return ${result};`);
+  }
+
+  /** Is a value of this type held in a std::optional, rather than as a pointer that may be null? */
+  private isStdOptional(type: IRType): boolean {
+    return type.kind === 'union' && this.generateCppType(type).startsWith('std::optional<');
+  }
+
+  /** obj?.x on a std::optional: the access is made on the value, when there is one */
+  private optionalOfValue(
+    object: IRExpression,
+    rebuild: (object: IRExpression) => IRExpression,
+    type: IRType
+  ): string {
+    const id = this.lockCount++;
+    const present = (object.type as Extract<IRType, { kind: 'union' }>).types.filter(t => !this.isNullType(t));
+    const value: IRExpression = {
+      kind: 'identifier', name: `gs_p${id}`,
+      type: present.length === 1 ? present[0] : { kind: 'union', types: present },
+    };
+    const access = this.generateExpression(rebuild(value));
+    const open = `auto gs_o${id} = ${this.generateExpression(object)};`;
+    const take = `auto gs_p${id} = *gs_o${id};`;
+    return this.isVoidResult(type)
+      ? `[&]() { ${open} if (gs_o${id}) { ${take} ${access}; } }()`
+      : `[&]() -> ${this.generateCppType(type)} { ${open} if (!gs_o${id}) return {}; ${take} return ${access}; }()`;
   }
 
   /** A call that gives nothing back, or nothing but a possible absence */
@@ -2280,7 +2306,7 @@ export class CppCodegen {
       
       case 'memberAccess': {
         // The object of ?. is a call or another ?.: it is evaluated once
-        if (expr.optional && this.referenceKey(expr.object) === null) {
+        if (expr.optional && (this.referenceKey(expr.object) === null || this.isStdOptional(expr.object.type))) {
           return this.optionalExpression(expr.object,
             object => ({ ...expr, object, optional: false }), expr.type);
         }
@@ -2406,10 +2432,6 @@ export class CppCodegen {
           // Simplified: assume non-pointer types for now
           // A number, string or boolean has no null of its own: absent is an empty std::optional
           const held = this.generateCppType(expr.type);
-          // An object held in a std::optional is asked whether it has a value
-          if (this.generateCppType(expr.object.type).startsWith('std::optional<') && held.startsWith('std::optional<')) {
-            return `(${obj}.has_value() ? ${held}(${obj}->${accessExpr}) : ${held}())`;
-          }
           if (expr.type.kind === 'union' && this.isUnionWithNull(expr.type)) {
             return `(${obj} != nullptr ? ${held}(${obj}->${accessExpr}) : ${held}())`;
           }
