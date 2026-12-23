@@ -125,6 +125,10 @@ public:
   static String from(const std::optional<int>& opt) { return opt ? from(*opt) : String("undefined"); }
   static String from(const std::optional<bool>& opt) { return opt ? from(*opt) : String("undefined"); }
   static String from(const std::optional<String>& opt) { return opt ? *opt : String("undefined"); }
+  /** An array reads as its elements with commas between them */
+  template<typename A>
+    requires requires(const A& a) { a.length(); a.join(); }
+  static String from(const A& array) { return array.join(); }
   /** Anything else that may be empty, such as an object that was looked for */
   template<typename T>
   static String from(const std::optional<T>& opt) { return opt ? from(*opt) : String("undefined"); }

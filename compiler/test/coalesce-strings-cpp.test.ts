@@ -192,6 +192,33 @@ const p = ps[9]; console.log(\`\${p}\`);
 let out = ''; const word = 'abc'; for (let i = 0; i <= word.length; i++) out += word[i]; console.log(out);
 const m = new Map<string, number>([['a', 1]]); console.log('n' + m.get('a') + m.get('b'));
 `, ['P undefined undefined is P', 'undefined', 'abcundefined', 'n1undefined']],
+  ['write an array as its elements with commas', `
+const n = [1, 2.5, -0, 1e21]; const s = ['a', '', 'c']; const b = [true, false];
+console.log(\`\${n}|\${s}|\${b}\`);
+console.log(String(n), 'x:' + s, b + '!');
+let t = ''; t += n; console.log(t);
+const empty: number[] = []; console.log(\`[\${empty}]\`, String([5]));
+`, ['1,2.5,0,1e+21|a,,c|true,false', '1,2.5,0,1e+21 x:a,,c true,false!', '1,2.5,0,1e+21', '[] 5']],
+  ['write nested arrays, and nothing for empty elements', `
+const g = [[1, 2], [3], []]; console.log(\`\${g}\`, String(g));
+const holes: (number | null)[] = [1, null, 3]; console.log(\`\${holes}\`, holes.join('-'));
+const os: (string | undefined)[] = [undefined, 'b']; console.log('' + os);
+const big = [1n, 2n]; console.log(\`\${big}\`, big.join());
+console.log(g.join(';'));
+`, ['1,2,3, 1,2,3,', '1,,3 1--3', ',b', '1,2 1,2', '1,2;3;']],
+  ['write an array of objects or of a union', `
+class P { toString(): string { return 'P'; } }
+class Q { n = 1; }
+console.log(\`\${[new P(), new P()]}\`, String([new Q()]));
+console.log([new P()].join('+'));
+const u: (number | string)[] = [1, 'two']; console.log(String(u), u.join(' '));
+`, ['P,P [object Object]', 'P', '1,two 1 two']],
+  ['write an array that may be absent', `
+function f(xs?: number[]): void { console.log(\`\${xs}\`, 'v=' + xs); }
+f(); f([1, 2]);
+const grid: number[][] = [[1]]; console.log(\`\${grid[0]}|\${grid[5]}\`, String(grid[5]));
+const m = new Map<string, string[]>(); console.log(\`\${m.get('k')}\`);
+`, ['undefined v=undefined', '1,2 v=1,2', '1|undefined undefined', 'undefined']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Coalescing and characters (%s)', mode => {

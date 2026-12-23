@@ -13,7 +13,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | Construct | Notes |
 |---|---|
 | A class in a function that uses the function's variables | Such a class is moved to the module as it is, so what it captures has to be passed in. (A name clash is solved: `rename-locals.ts` renames the class in the text before lowering) |
-| `${xs}` or `String(xs)` of an array | No conversion of an array to text: does not compile (`xs.join(',')` does) |
+| `${t}` or `String(t)` of a tuple, a `Map`, a `Set` or a plain object | No conversion to text for these: does not compile. Arrays do |
 | `t[k]` with `T` and `K extends keyof T` | The result type depends on the field, so each struct and class would need a lookup by name that the template can call |
 | A tuple whose rest element is not the last (`[...number[], string]`) | The runtime's tuple is a `std::tuple` with the gathered array at its end |
 | A `[Symbol.iterator]` that is not a generator | A loop calls it as a generator; an iterator with `next()` needs an adapter |

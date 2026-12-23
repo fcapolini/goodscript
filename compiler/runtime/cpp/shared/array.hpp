@@ -491,6 +491,29 @@ public:
     return result;
   }
   
+private:
+  /** An element as join() writes it: nothing where there is nothing (null, undefined) */
+  template<typename E>
+  static void appendText(String& result, const E& element) {
+    if constexpr (std::is_same_v<E, std::nullptr_t> || std::is_same_v<E, std::monostate>) {
+      return;
+    } else if constexpr (requires { element.has_value(); *element; }) {
+      if (element.has_value()) appendText(result, *element);
+    } else if constexpr (std::is_pointer_v<E> || requires { element.use_count(); }) {
+      if (element) result += String::from(element);
+    } else if constexpr (requires { element.valueless_by_exception(); }) {
+      // a union: whichever it holds
+      std::visit([&](const auto& held) { appendText(result, held); }, element);
+    } else if constexpr (requires { String::from(element); }) {
+      result += String::from(element);
+    } else {
+      std::ostringstream out;
+      out << element;
+      result += String(out.str());
+    }
+  }
+
+public:
   /**
    * Joins all elements of an array into a string
    * Equivalent to TypeScript: arr.join(separator)
@@ -500,19 +523,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0; i < self.impl_->size(); ++i) {
       if (i > 0) result += separator;
-      const T& element = (*self.impl_)[i];
-      if constexpr (requires { element.valueless_by_exception(); }) {
-        // a union: whichever it holds
-        std::visit([&](const auto& held) {
-          if constexpr (requires { String::from(held); }) result += String::from(held);
-        }, element);
-      } else if constexpr (requires { String::from(element); }) {
-        result += String::from(element);
-      } else {
-        std::ostringstream out;
-        out << element;
-        result += String(out.str());
-      }
+      appendText(result, (*self.impl_)[i]);
     }
     return result;
   }
