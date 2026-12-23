@@ -1124,7 +1124,9 @@ export class CppCodegen {
         // - number: auto with integer division will infer int32_t instead of double
         const needsExplicitType = stmt.variableType.kind === 'primitive' && 
                                   (stmt.variableType.type === PrimitiveType.Integer53 ||
-                                   stmt.variableType.type === PrimitiveType.Number);
+                                   stmt.variableType.type === PrimitiveType.Number) ||
+                                  // an `object` takes whatever it is given, so it has to say that it does
+                                  stmt.variableType.kind === 'object';
         
         // Check if this is an optional type (T | null) which became std::optional<T>
         const isOptionalType = stmt.variableType.kind === 'union' && this.isUnionWithNull(stmt.variableType);
@@ -3127,6 +3129,8 @@ export class CppCodegen {
         return `gs::Set<${this.generateCppType(type.element)}>`;
       case 'regexp':
         return 'gs::RegExp';
+      case 'object':
+        return 'gs::AnyObject';
       case 'bigint':
         return 'gs::BigInt';
       case 'generator':
@@ -3229,6 +3233,8 @@ export class CppCodegen {
   private isNullableReference(type: IRType): boolean {
     if (type.kind !== 'union') return false;
     const present = type.types.filter(t => !this.isNullType(t));
+    // (and `object | null` is an object that may be empty)
+    if (present.length === 1 && present[0].kind === 'object') return true;
     return present.length === 1 && present.length < type.types.length &&
       (present[0].kind === 'class' || present[0].kind === 'interface') &&
       !(present[0].kind === 'class' && VALUE_CLASSES.has(present[0].name));

@@ -148,6 +148,10 @@ public:
       else return from(held);
     }, value);
   }
+  /** A value of the type `object` */
+  template<typename O>
+    requires requires(const O& o) { o.gs_text(); }
+  static String from(const O& object) { return object.gs_text(); }
   /** A Map or a Set says which it is */
   template<typename C>
     requires requires { C::stringTag; }

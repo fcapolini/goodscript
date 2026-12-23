@@ -1,0 +1,154 @@
+#pragma once
+
+// A value of the type `object`: any object of the program's, whatever it is. It keeps the
+// handle (a pointer, an array, a Map...) along with how that one is written, and can be
+// asked whether it is of a class. Included after the rest of the runtime.
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <typeinfo>
+
+namespace gs {
+
+namespace object_detail {
+template<typename T> struct IsOptional : std::false_type {};
+template<typename T> struct IsOptional<std::optional<T>> : std::true_type {};
+template<typename T> struct IsShared : std::false_type {};
+template<typename T> struct IsShared<std::shared_ptr<T>> : std::true_type {};
+
+/** Is it something that `object` stands for? (not a string, a number or another primitive) */
+template<typename T>
+constexpr bool isObject =
+  (std::is_pointer_v<T> && !std::is_same_v<std::remove_cv_t<std::remove_pointer_t<T>>, char>) ||
+  (std::is_class_v<T> && !std::is_same_v<T, String> && !std::is_same_v<T, BigInt> && !IsOptional<T>::value);
+}
+
+class AnyObject {
+  struct Held {
+    virtual ~Held() = default;
+    virtual String text() const = 0;
+    virtual String json() const = 0;
+    virtual std::string inspect(Inspector& in, int depth) const = 0;
+    virtual bool same(const Held& other) const = 0;
+    virtual std::size_t hash() const = 0;
+    /** The pointer to an instance of a class, thrown: a catch takes it as any of its bases */
+    virtual void throwPointer() const {}
+    virtual std::shared_ptr<void> owner() const { return nullptr; }
+  };
+
+  template<typename T>
+  struct Box : Held {
+    T value;
+    explicit Box(const T& v) : value(v) {}
+    String text() const override {
+      if constexpr (requires { String::from(value); }) return String::from(value);
+      else return String("[object Object]");
+    }
+    String json() const override { return JSON::stringify(value); }
+    std::string inspect(Inspector& in, int depth) const override { return in.value(value, depth); }
+    bool same(const Held& other) const override {
+      const auto* box = dynamic_cast<const Box*>(&other);
+      if (!box) return false;
+      // a handle says whether it is the same one; a plain struct is the one that was put in
+      if constexpr (requires(const T& a) { { a == a } -> std::convertible_to<bool>; }) return value == box->value;
+      else return this == box;
+    }
+    std::size_t hash() const override {
+      if constexpr (requires { std::hash<T>{}(value); }) return std::hash<T>{}(value);
+      else return typeid(T).hash_code();
+    }
+    void throwPointer() const override {
+      if constexpr (std::is_pointer_v<T>) throw value;
+      else if constexpr (object_detail::IsShared<T>::value) throw value.get();
+    }
+    std::shared_ptr<void> owner() const override {
+      if constexpr (object_detail::IsShared<T>::value) return std::static_pointer_cast<void>(value);
+      else return nullptr;
+    }
+  };
+
+  std::shared_ptr<const Held> held_;
+
+public:
+  /** null, and undefined */
+  AnyObject() = default;
+  AnyObject(std::nullptr_t) {}
+  AnyObject(std::nullopt_t) {}
+
+  template<typename T>
+    requires (object_detail::isObject<std::decay_t<T>> && !std::is_same_v<std::decay_t<T>, AnyObject>)
+  AnyObject(const T& value) {
+    if constexpr (std::is_pointer_v<T> || object_detail::IsShared<T>::value) {
+      if (!value) return;
+    }
+    held_ = std::make_shared<Box<std::decay_t<T>>>(value);
+  }
+
+  template<typename T>
+  AnyObject(const std::optional<T>& value) {
+    if (value) *this = AnyObject(*value);
+  }
+
+  explicit operator bool() const { return held_ != nullptr; }
+
+  String gs_text() const { return held_ ? held_->text() : String("null"); }
+  String gs_json() const { return held_ ? held_->json() : String("null"); }
+  std::string gs_inspect(Inspector& in, int depth) const { return held_ ? held_->inspect(in, depth) : "null"; }
+  std::size_t gs_hash() const { return held_ ? held_->hash() : 0; }
+
+  friend bool operator==(const AnyObject& a, const AnyObject& b) {
+    if (!a.held_ || !b.held_) return a.held_ == b.held_;
+    return a.held_->same(*b.held_);
+  }
+  friend bool operator==(const AnyObject& a, std::nullptr_t) { return !a.held_; }
+
+  template<typename T>
+  T get() const {
+    if (const auto* box = held_ ? dynamic_cast<const Box<T>*>(held_.get()) : nullptr) return box->value;
+    throw std::runtime_error("the object is not of the type it was said to be");
+  }
+
+  /** It as the type P (a pointer to a class, counted or not), or nothing if it is not one */
+  template<typename P>
+  P find() const {
+    if (!held_) return P{};
+    if (const auto* box = dynamic_cast<const Box<P>*>(held_.get())) return box->value;
+    // an instance of a class that extends the one asked for
+    if constexpr (std::is_pointer_v<P> || object_detail::IsShared<P>::value) {
+      using C = std::remove_pointer_t<decltype(std::to_address(std::declval<P>()))>;
+      if constexpr (std::is_polymorphic_v<C>) {
+        try {
+          held_->throwPointer();
+        } catch (C* instance) {
+          if constexpr (std::is_pointer_v<P>) return instance;
+          else return P(held_->owner(), instance);
+        } catch (...) {
+        }
+      }
+    }
+    return P{};
+  }
+};
+
+/** `o instanceof C`, and what it then is */
+template<typename P>
+bool is(const AnyObject& value) { return value.find<P>() != nullptr; }
+
+/** It as what `as` says it is: a plain object, an array and the like have to be just that */
+template<typename P>
+P as(const AnyObject& value) {
+  if constexpr (std::is_pointer_v<P> || object_detail::IsShared<P>::value) return value.find<P>();
+  else return value.get<P>();
+}
+
+} // namespace gs
+
+template<>
+struct std::hash<gs::AnyObject> {
+  std::size_t operator()(const gs::AnyObject& value) const { return value.gs_hash(); }
+};

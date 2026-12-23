@@ -38,7 +38,8 @@ export type IRType =
   | { kind: 'bigint' }  // an integer of any size
   | { kind: 'regexp' }  // a regular expression, a handle like in JavaScript
   | { kind: 'generator'; element: IRType; async?: boolean }  // what a function* gives: a sequence made as it is read
-  | { kind: 'typeParam'; name: string; constraint?: IRType };  // T inside a generic function
+  | { kind: 'typeParam'; name: string; constraint?: IRType }  // T inside a generic function
+  | { kind: 'object' };  // any object, whatever it is: the type `object`
 
 export enum PrimitiveType {
   Number = 'number',

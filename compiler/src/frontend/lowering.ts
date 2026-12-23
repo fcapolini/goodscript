@@ -1869,6 +1869,13 @@ export class IRLowering {
         return { kind: 'cast', value: { ...value, type: held }, type: value.type } as IRExpr;
       }
     }
+    // An `object` where TypeScript knows it is an instance of a class
+    if (isRead && !isAssignedOrTested(node) && this.isHeldAsObject(node)) {
+      const here = this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(node));
+      if (here.kind === 'class') {
+        return this.variantCall('gs_as', { ...value, type: { kind: 'object' } } as IRExpr, here, here);
+      }
+    }
     // A value of a union of several types, where TypeScript knows which one it is
     if (isRead && !isAssignedOrTested(node)) {
       const symbol = this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
@@ -1905,6 +1912,15 @@ export class IRLowering {
     const here = this.typeChecker.getTypeAtLocation(node);
     if (isAssignedOrTested(node) || isUnknown(here) || this.mayBeAbsent(here)) return value;
     return this.unwrap(value);
+  }
+
+  /** Is it a variable or property declared as `object`, which holds any of them? */
+  private isHeldAsObject(node: ts.Expression): boolean {
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return false;
+    const symbol = this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
+    if (!symbol) return false;
+    const declared = this.typeChecker.getNonNullableType(this.typeChecker.getTypeOfSymbol(symbol));
+    return !!(declared.flags & ts.TypeFlags.NonPrimitive);
   }
 
   /**
@@ -2058,6 +2074,14 @@ export class IRLowering {
           types.boolean());
         return unequal ? negate(same) : same;
       }
+    }
+    // o instanceof C, where o is an `object`: ask what it holds
+    if (kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.right) && this.isHeldAsObject(node.left)) {
+      const instance = this.typeChecker.getTypeAtLocation(node.right).getConstructSignatures()[0]?.getReturnType();
+      const target = instance && this.convertTsTypeToIRType(instance);
+      if (target?.kind !== 'class') this.unsupported(node, sourceFile, 'instanceof on an object asks about a class of the program');
+      const value = { ...this.lowerValue(node.left, sourceFile), type: { kind: 'object' } } as IRExpr;
+      return this.variantCall('gs_is', value, target!, types.boolean());
     }
     if (kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.right)) {
       const value = this.asUnion(node.left, sourceFile);
@@ -2812,6 +2836,10 @@ export class IRLowering {
     if (!asserted || ts.isSatisfiesExpression(node)) return value;
 
     const type = this.inferType(node);
+    // `o as C`, where o is an `object`: what it holds, taken as that
+    if (value.type.kind === 'object' && ['class', 'struct', 'array', 'map', 'set', 'tuple'].includes(type.kind)) {
+      return this.variantCall('gs_as', value, type, type);
+    }
     const alternatives = type.kind === 'union' ? type.types : [type];
     return alternatives.some(t => t.kind === 'class' || t.kind === 'interface')
       ? { kind: 'cast', value, type }
@@ -3079,6 +3107,9 @@ export class IRLowering {
     }
     const owner = this.typeChecker.getTypeAtLocation(node.right);
     const key = node.left.text;
+    if (owner.flags & ts.TypeFlags.NonPrimitive) {
+      this.unsupported(node, sourceFile, 'in cannot ask an object for its properties yet: test it with instanceof');
+    }
     if (owner.isUnion()) {
       const value = this.asUnion(node.right, sourceFile);
       if (!value) this.unsupported(node, sourceFile, 'in on this union is not supported yet');
@@ -3787,6 +3818,9 @@ export class IRLowering {
         this.symbolOf(called.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
       const method = called.name.text;
       if (method === 'isArray' && node.arguments.length === 1) {
+        if (this.isHeldAsObject(node.arguments[0])) {
+          this.unsupported(node, sourceFile, 'Array.isArray cannot ask an object what it is yet: use a union, such as string | number[]');
+        }
         const union = this.asUnion(node.arguments[0], sourceFile);
         if (union && this.isVariantUnion(union.type)) {
           const tests = union.type.types.filter(t => t.kind === 'array' || t.kind === 'tuple')
@@ -4077,6 +4111,8 @@ export class IRLowering {
         return types.nullable(types.void());
       case ts.SyntaxKind.UndefinedKeyword:
         return types.void();
+      case ts.SyntaxKind.ObjectKeyword:
+        return { kind: 'object' };
     }
 
     if (ts.isParenthesizedTypeNode(typeNode)) {
@@ -4100,7 +4136,7 @@ export class IRLowering {
       const types_arr = typeNode.types.map(t => this.lowerTypeNode(t, sourceFile));
       // A function that may be absent needs no optional: it can be empty itself
       const present = types_arr.filter(t => !isAbsentType(t));
-      if (present.length === 1 && present[0].kind === 'function') return present[0];
+      if (present.length === 1 && (present[0].kind === 'function' || present[0].kind === 'object')) return present[0];
       return this.normalizeUnion(types_arr);
     }
 
@@ -4467,6 +4503,8 @@ export class IRLowering {
         ...(bound ? { constraint: this.convertTsTypeToIRType(bound, visited) } : {}),
       };
     }
+
+    if (tsType.flags & ts.TypeFlags.NonPrimitive) return { kind: 'object' };
 
     // Check primitive types AFTER custom types
     if (tsType.flags & (ts.TypeFlags.Number | ts.TypeFlags.NumberLiteral)) {
