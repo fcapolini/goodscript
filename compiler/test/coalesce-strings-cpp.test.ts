@@ -1,0 +1,89 @@
+/**
+ * `??` on what TypeScript takes to be there, and strings read a character at a
+ * time. The expected lines are those Node prints for the same program.
+ */
+
+import { describe, it, expect, afterAll } from 'vitest';
+import { CppHarness, hasCompiler, type Mode } from './helpers/cpp.js';
+
+const programs: Array<[string, string, string[]]> = [
+  ['keep a present 0, "" or false over the default', `
+const n = 0, s = '', b = false;
+console.log(n ?? 5, s ?? 'd', b ?? true);
+function f(x: number): number { return x ?? 9; }
+console.log(f(0));
+`, ['0  false', '0']],
+  ['take the default for an element or key that is not there', `
+const xs = [0, 1];
+console.log(xs[0] ?? 7, xs[9] ?? 7, xs[-1] ?? 7);
+const names = ['', 'b'];
+console.log(names[0] ?? 'd', names[5] ?? 'd');
+const rec: { [k: string]: number } = { a: 0 };
+console.log(rec['a'] ?? 3, rec['z'] ?? 3);
+const s = 'ab';
+console.log(s[0] ?? '-', s[9] ?? '-');
+const holes: (number | null)[] = [null, 2];
+console.log(holes[0] ?? 8, holes[1] ?? 8, holes[5] ?? 8);
+const grid = [[1]];
+console.log((grid[3] ?? []).length, grid[0][0] ?? 4);
+`, ['0 7 7', ' d', '0 3', 'a -', '8 2 8', '0 1']],
+  ['take the default along a chain of ??', `
+const m = new Map<string, number>([['b', 0]]);
+console.log(m.get('a') ?? m.get('b') ?? 5, m.get('a') ?? m.get('c') ?? 5);
+const xs = [0]; const ys = [1, 2];
+console.log(xs[3] ?? ys[1] ?? 9, xs[3] ?? ys[7] ?? 9, xs[0] ?? ys[0]);
+`, ['0 5', '2 9 0']],
+  ['take the default for an absent value after a narrowed one', `
+const xs: number[] = [0]; const m = new Map<string, number>();
+const n: number | null = null; const o: number | null = 0;
+console.log(n ?? xs[9] ?? 4, o ?? xs[9] ?? 4, (xs[9] ?? xs[8]) ?? 3);
+const a = n ?? o ?? 2; console.log(a, m.get('x') ?? m.get('y') ?? xs[0]);
+function f(p?: number, q?: number) { return p ?? q; }
+console.log(f(), f(0), f(undefined, 0));
+let s: string | null = null; s ??= 'z'; console.log(s);
+`, ['4 0 3', '0 0', 'undefined 0 0', 'z']],
+  ['count and fill in with ??', `
+const counts: { [k: string]: number } = {};
+for (const w of ['a', 'b', 'a']) counts[w] = (counts[w] ?? 0) + 1;
+console.log(counts['a'], counts['b']);
+const r: { [k: string]: string } = {};
+r['x'] ??= 'first'; r['x'] ??= 'second';
+console.log(r['x']);
+const xs = [1, 2, 3];
+let i = 0; let total = 0;
+while (i < 5) { total += xs[i] ?? 0; i++; }
+console.log(total);
+`, ['2 1', 'first', '6']],
+  ['destructure a string', `
+const [a, b] = 'hi';
+console.log(a, b);
+const [first, ...rest] = 'abc';
+console.log(first, rest);
+function f(s: string): string { const [x, , z = '?'] = s; return x + z; }
+console.log(f('12'), f('123'));
+`, ['h i', 'a [ \'b\', \'c\' ]', '1? 13']],
+  ['go through the characters of a string', `
+for (const c of 'hi') console.log(c);
+const s = 'ok';
+for (const c of s) console.log(c.toUpperCase());
+function count(w: string): number { let n = 0; for (const _ of w) n++; return n; }
+console.log(count('héllo'), count('a😀b'));
+for (const c of 'a😀') console.log(c, c.length);
+const m = new Map<string, number>(); for (const c of 'abca') m.set(c, (m.get(c) ?? 0) + 1);
+console.log(m.get('a'), m.size);
+`, ['h', 'i', 'O', 'K', '5 3', 'a 1', '😀 2', '2 3']],
+];
+
+describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('Coalescing and characters (%s)', mode => {
+  const cpp = new CppHarness();
+  afterAll(() => cpp.dispose());
+
+  it.each(programs)('should %s', (_, source, expected) => {
+    expect(cpp.run(source, mode)).toEqual(expected);
+  }, 120000);
+
+  it.each(['??', '??='])('should refuse %s on an element kept in a variable', operator => {
+    const source = `const xs = [1]; let x = xs[9]; x ${operator} 2; console.log(x);`;
+    expect(() => cpp.generate(source, mode)).toThrow(/was read from an element/);
+  });
+});

@@ -1216,7 +1216,7 @@ export class IRLowering {
         ? node.expression.expression.expression
         : undefined;
       const walked = entriesOf ?? node.expression;
-      const iterable = this.convertExprToExpression(this.walked(walked, this.lowerExpr(walked, sourceFile)));
+      const iterable = this.convertExprToExpression(this.characters(this.walked(walked, this.lowerExpr(walked, sourceFile))));
       // (a pattern says nothing of what is taken apart: that is the element of what is iterated)
       if (loopPattern && !(varDecl as ts.VariableDeclarationList).declarations[0].type &&
           ts.isArrayBindingPattern(loopPattern) && (iterable.type.kind === 'array' || iterable.type.kind === 'set') &&
@@ -1457,6 +1457,18 @@ export class IRLowering {
     };
     const typeOf = (element: ts.BindingElement) =>
       this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(element.name));
+
+    if (ts.isArrayBindingPattern(pattern) && source.type.kind === 'primitive' && source.type.type === PrimitiveType.String) {
+      // [a, b] of a string takes its characters
+      const listType = types.array(types.string(), Ownership.Value);
+      const callee = { ...exprs.identifier('gs_toArray', types.function([source.type], listType)), typeArgs: [types.string()] };
+      const name = this.freshName();
+      this.declaredVariables.set(name, listType);
+      return [
+        stmts.variableDeclaration(name, listType, exprs.call(callee as IRExpression, [source], listType), false),
+        ...this.destructure(pattern, exprs.identifier(name, listType), mutable, sourceFile),
+      ];
+    }
 
     if (ts.isArrayBindingPattern(pattern)) {
       pattern.elements.forEach((element, i) => {
@@ -3009,6 +3021,14 @@ export class IRLowering {
     return expr.call(callee, [], items);
   }
 
+  /** A string walked over is its characters, one for each code point */
+  private characters(value: IRExpr): IRExpr {
+    if (value.type.kind !== 'primitive' || value.type.type !== PrimitiveType.String) return value;
+    const listType = types.array(types.string(), Ownership.Value);
+    const callee = { ...expr.variable('gs_toArray', 0, types.function([value.type], listType)), typeArgs: [types.string()] };
+    return expr.call(callee as IRExpr, [value], listType);
+  }
+
   /** `o.x = v` and `o.x += v` for an accessor are calls of its setter */
   private lowerAccessorAssignment(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr | undefined {
     if (!ts.isPropertyAccessExpression(node.left) || !this.accessorOf(node.left)) return undefined;
@@ -3114,8 +3134,40 @@ export class IRLowering {
       .some(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Any | ts.TypeFlags.Unknown));
     if (!mayBeAbsent) {
       this.unsupported(name, sourceFile, `'${name.text}' was read from an element, and holds a default rather than ` +
-        'undefined when there was none: test the element itself (xs[i] === undefined), or the index');
+        'undefined when there was none: test the element itself (xs[i] === undefined, xs[i] ?? d), or the index');
     }
+  }
+
+  /** `??` asks that of a variable too, unless what it holds is a pointer, which says so itself */
+  private checkKeptValue(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): void {
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    if (ts.isIdentifier(node) && isValueType(value.type)) this.checkKeptElement(node, sourceFile);
+  }
+
+  /**
+   * The left of `??`, when it reads an element or a key: TypeScript takes it to be
+   * there, so what is read has to say when it was not.
+   */
+  private orMissing(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    // in a ?? b ?? c, what a ?? b comes to is missing when b is
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
+        value.kind === 'binary' && value.op === BinaryOp.Coalesce) {
+      const right = this.orMissing(node.right, value.right, sourceFile);
+      return right === value.right ? value : { ...value, right, type: right.type };
+    }
+    if (!ts.isElementAccessExpression(node) || node.questionDotToken || !this.elementsHeld(node)) return value;
+    // (what may be absent already, and a null pointer, say so as they are)
+    const type = value.type;
+    const variant = type.kind === 'union' && !type.types.some(isAbsentType);
+    if (!variant && !isValueType(type)) return value;
+    const object = this.lowerExpr(node.expression, sourceFile);
+    const index = this.lowerExpr(node.argumentExpression, sourceFile);
+    const found = optionalOf(type);
+    const callee = this.elementsHeld(node) === 'map'
+      ? expr.fieldAccess(object, 'try_get', types.function([index.type], found), false)
+      : expr.variable('gs::elementAt', 0, types.function([object.type, index.type], found));
+    return expr.call(callee, this.elementsHeld(node) === 'map' ? [index] : [object, index], found);
   }
 
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
@@ -3154,11 +3206,17 @@ export class IRLowering {
           `${node.operatorToken.getText(sourceFile)} reads its target twice, which is only safe without calls, ++ or --`);
       }
       const target = this.lowerExpr(node.left, sourceFile);
-      const value = expr.binary(logical, target, this.lowerExpr(node.right, sourceFile), target.type);
+      if (logical === BinaryOp.Coalesce) this.checkKeptValue(node.left, target, sourceFile);
+      const read = logical === BinaryOp.Coalesce ? this.orMissing(node.left, target, sourceFile) : target;
+      const value = expr.binary(logical, read, this.lowerExpr(node.right, sourceFile), target.type);
       return expr.binary(BinaryOp.Assign, target, value, target.type);
     }
 
     let left = this.lowerExpr(node.left, sourceFile);
+    if (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+      this.checkKeptValue(node.left, left, sourceFile);
+      left = this.orMissing(node.left, left, sourceFile);
+    }
     const right = this.lowerExpr(node.right, sourceFile);
     // (what a catch clause holds is an Error: asking it which one is a check on that)
     if (node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.left)) {

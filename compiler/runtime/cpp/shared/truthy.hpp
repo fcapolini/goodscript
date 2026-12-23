@@ -6,6 +6,7 @@
  */
 
 #include <cstddef>
+#include <optional>
 #include <type_traits>
 
 namespace gs {
@@ -60,6 +61,21 @@ bool missingAt(const C& container, double index) {
   if (!(index >= 0 && i == index && i < static_cast<int>(container.length()))) return true;
   if constexpr (requires { container.get_or_default(i); }) return isNothing(container.get_or_default(i));
   else return false;
+}
+
+/** `xs[i] ?? d`: the element or character at i, if there is one */
+template<typename C>
+auto elementAt(const C& container, double index) {
+  int i = static_cast<int>(index);
+  bool there = index >= 0 && i == index && i < static_cast<int>(container.length());
+  if constexpr (requires { container.get_or_default(i); }) {
+    using E = std::decay_t<decltype(container.get_or_default(i))>;
+    if constexpr (requires(E e) { e.has_value(); }) return there ? container.get_or_default(i) : E{};
+    else return there ? std::optional<E>(container.get_or_default(i)) : std::optional<E>();
+  } else {
+    using E = std::decay_t<decltype(container.charAt(i))>;
+    return there ? std::optional<E>(container.charAt(i)) : std::optional<E>();
+  }
 }
 
 /** `record[key] === undefined` */

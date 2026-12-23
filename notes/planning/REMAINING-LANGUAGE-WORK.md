@@ -17,10 +17,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | A tuple whose rest element is not the last (`[...number[], string]`) | The runtime's tuple is a `std::tuple` with the gathered array at its end |
 | A `[Symbol.iterator]` that is not a generator | A loop calls it as a generator; an iterator with `next()` needs an adapter |
 | Destructuring with a computed property `{ [k]: v }` | A `Map` and a key TypeScript knows (`const k = 'x'`) compile; any other object has no lookup to translate it to |
-| `for (const c of s)` where `s` is a string | A string has no `begin()` to walk it by: does not compile |
-| `const [a, b] = s` of a string | Read as an array: does not compile |
-| `xs[9] ?? d` | An element read is taken to be there: does not compile |
-| `const x = xs[9]; x === undefined` | The variable holds the type's default, so the question is refused: ask `xs[9] === undefined` |
+| `const x = xs[9]; x === undefined`, and `x ?? d` | The variable holds the type's default, so the question is refused: ask it of the element, `xs[9] ?? d` |
 | A generic arrow inside a function | Only one that is a module constant compiles |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 

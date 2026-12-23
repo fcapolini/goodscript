@@ -2013,13 +2013,17 @@ export class CppCodegen {
           const right = this.generateExpression(expr.right);
           if (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type)) {
             // A std::optional. b is only evaluated when it is needed
-            const simple = expr.right.kind === 'literal' || expr.right.kind === 'identifier';
+            // where b may be absent too, a is kept as it is held
+            const optional = this.isOptionalField(expr.right) || this.isUnionWithNull(expr.right.type);
+            const simple = !optional && (expr.right.kind === 'literal' || expr.right.kind === 'identifier');
             return simple
               ? `(${left}).value_or(${right})`
-              : `[${this.capture}]() { auto gs_l = ${left}; return gs_l.has_value() ? *gs_l : ${right}; }()`;
+              : `[${this.capture}]() { auto gs_l = ${left}; return gs_l.has_value() ? ${optional ? 'gs_l' : '*gs_l'} : ${right}; }()`;
           }
-          // A pointer, counted or weak reference
-          return `[${this.capture}]() -> std::decay_t<decltype(${left})> { auto gs_l = ${left}; if (gs_l) return gs_l; return ${right}; }()`;
+          // A pointer, a counted or weak reference, or a value TypeScript takes to be there
+          // (narrowed to a value, a ?? b may still come to the absent b)
+          const result = this.isOptionalField(expr.right) || this.isUnionWithNull(expr.right.type) ? right : left;
+          return `[${this.capture}]() -> std::decay_t<decltype(${result})> { auto gs_l = ${left}; if (!gs::isNothing(gs_l)) return gs_l; return ${right}; }()`;
         }
 
         // Assigning null empties what is stored as a std::optional
