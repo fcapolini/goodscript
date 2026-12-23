@@ -74,7 +74,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
 * `yield*` inside an expression (as a statement, `yield* items;`, it works: a generator has no return value to give), and an array of promises (`cppcoro` tasks cannot be copied into an array)
 * two namespaces that declare the same name (a namespace is only a name for a group of declarations: its members are declared once, in the module)
-* destructuring with a computed property, tuples with a rest element, and `in` on a union of object types
+* destructuring with a computed property and tuples with a rest element
 * a class declared inside a function that uses the function's variables, has static members, or has a name already taken in the module
 * the `index`, `groups` and `input` of a regular expression match, and a method of an object literal that uses `this`
 
@@ -470,7 +470,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1424 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1474 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -487,7 +487,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1424 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1474 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -602,7 +602,7 @@ pnpm dev
 - [x] Rest parameters (functions, methods, constructors, `super(...)`), and several arguments in `push`, `unshift`, `concat`, `splice`, `Math.max`/`min`, `String.concat` and `fromCharCode`
 - [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred
 - [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
-- [ ] Union types: `T | null` / `T | undefined` work for objects, numbers, strings and booleans, with `?.` and `??`; general unions and type narrowing are still in progress (see `notes/planning/PHASE-8-UNION-TYPES-PLAN.md`)
+- [x] Union types: `T | null` / `T | undefined` with `?.` and `??`, and unions of several types (`string | number`, `Circle | Square`, `A | B | null`), held as `gs::Union` (a `std::variant`) and narrowed by `typeof`, `instanceof`, `"k" in v`, a literal `kind` (`v.kind === 'circle'`, also in a `switch`) and `v === 'a'`; a field or method that every member has can be used on the union itself. Not narrowed yet: truthiness (`if (v)`), user type guards (`v is T`), `switch (typeof v)`, and an `instanceof` of a base class on a subclass held in the union
 - [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has no `index`, `groups` or `input`; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`

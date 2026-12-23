@@ -46,7 +46,7 @@ describe('Template Literals', () => {
     const output = codegen.generate(ir, 'gc');
     const cpp = output.get('test.cpp');
 
-    expect(cpp).toContain('gs::String::from(');
+    expect(cpp).toContain('sb.append(name)');
     expect(cpp).toContain('"Hello, "');
     expect(cpp).toContain('"!"');
   });
@@ -92,7 +92,7 @@ describe('Template Literals', () => {
     const output = codegen.generate(ir, 'gc');
     const cpp = output.get('test.cpp');
 
-    expect(cpp).toContain('gs::String::from(name)');
+    expect(cpp).toContain('sb.append(name)');
     expect(cpp).toContain('gs::String::from(age)');
     expect(cpp).toContain('gs::String::from(active)');
   });

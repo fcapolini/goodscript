@@ -39,6 +39,7 @@
 #include "../shared/json.hpp"
 #include "../shared/object.hpp"
 #include "../shared/tuple.hpp"
+#include "../shared/union.hpp"
 
 // FileSystem support (requires std::filesystem)
 // Not available on wasm32-wasi and some embedded platforms

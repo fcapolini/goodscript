@@ -27,6 +27,21 @@ function isValueType(type: IRType): boolean {
     type.type !== PrimitiveType.Void && type.type !== PrimitiveType.Never;
 }
 
+/** A short text that is the same for two types that are the same, ownership aside */
+function typeKey(type: IRType, depth = 0): string {
+  if (depth > 3) return type.kind;
+  switch (type.kind) {
+    case 'primitive': return type.type;
+    case 'class':
+    case 'interface':
+      return `${type.kind}:${type.name}<${(type.typeArgs ?? []).map(a => typeKey(a, depth + 1)).join(',')}>`;
+    case 'array': return `array<${typeKey(type.element, depth + 1)}>`;
+    case 'struct': return `{${type.fields.map(f => `${f.name}:${typeKey(f.type, depth + 1)}`).join(',')}}`;
+    case 'union': return `(${type.types.map(t => typeKey(t, depth + 1)).join('|')})`;
+    default: return type.kind;
+  }
+}
+
 function isAbsentType(type: IRType): boolean {
   return (type.kind === 'primitive' && type.type === PrimitiveType.Void) ||
     (type.kind === 'nullable' && isAbsentType(type.inner));
@@ -44,6 +59,9 @@ function presentType(type: IRType): IRType {
 }
 
 function optionalOf(type: IRType): IRType {
+  if (type.kind === 'union' && type.types.filter(t => !isAbsentType(t)).length >= 2) {
+    return type.types.some(isAbsentType) ? type : types.union([...type.types, types.void()]);
+  }
   return isValueType(type) ? types.union([type, types.void()]) : type;
 }
 
@@ -123,6 +141,7 @@ function isTypeOnly(node: ts.Statement): boolean {
 }
 
 export class IRLowering {
+  private convertingUnions = new Set<ts.Type>();
   private builder = new IRBuilder();
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
@@ -1633,10 +1652,173 @@ export class IRLowering {
         return { kind: 'cast', value: { ...value, type: held }, type: value.type } as IRExpr;
       }
     }
+    // A value of a union of several types, where TypeScript knows which one it is
+    if (isRead && !isAssignedOrTested(node)) {
+      const symbol = this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
+      const declaredTs = symbol && this.typeChecker.getTypeOfSymbol(symbol);
+      if (declaredTs?.isUnion() && !(declaredTs.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.EnumLike))) {
+        const declared = this.convertTsTypeToIRType(declaredTs);
+        const here = this.typeChecker.getTypeAtLocation(node);
+        const hereIsUnion = here.isUnion() && !(here.flags & ts.TypeFlags.BooleanLike);
+        if (this.isVariantUnion(declared) && !isUnknown(here) && !hereIsUnion && !(here.flags & ts.TypeFlags.Never)) {
+          const alternative = this.alternativeOf(declared, this.convertTsTypeToIRType(here));
+          if (alternative) return this.variantCall('gs_as', { ...value, type: declared } as IRExpr, alternative, alternative);
+        }
+        // string | number | null where TypeScript knows it is not null
+        if (this.isVariantUnion(declared) && declared.types.some(isAbsentType) && hereIsUnion && !this.mayBeAbsent(here)) {
+          const present = types.union(declared.types.filter(t => !isAbsentType(t)));
+          const method = expr.fieldAccess({ ...value, type: declared } as IRExpr, 'value', types.function([], present), false);
+          return expr.call(method, [], present);
+        }
+      }
+    }
     if (!this.strictNulls || !isRead || !isOptionalType(value.type)) return value;
     const here = this.typeChecker.getTypeAtLocation(node);
     if (isAssignedOrTested(node) || isUnknown(here) || this.mayBeAbsent(here)) return value;
     return this.unwrap(value);
+  }
+
+  /**
+   * A union of what a program declares and of the basic types (and arrays and maps of them), as
+   * opposed to the unions inside the library's own typings, which are not worth following
+   */
+  private isPlainUnion(type: ts.Type): boolean {
+    const simple = (t: ts.Type, depth: number): boolean => {
+      if (t.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike |
+        ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.BigIntLike)) return true;
+      if (t.isUnion()) return t.types.length <= 16 && t.types.every(m => simple(m, depth));
+      if (depth > 2) return false;
+      if (this.typeChecker.isArrayType(t) || this.typeChecker.isTupleType(t) ||
+          ['Map', 'Set'].includes(t.symbol?.name ?? '')) {
+        return this.typeChecker.getTypeArguments(t as ts.TypeReference).every(m => simple(m, depth + 1));
+      }
+      const declarations = t.symbol?.declarations ?? [];
+      return declarations.length > 0 && declarations.every(d => !d.getSourceFile().isDeclarationFile);
+    };
+    return simple(type, 0);
+  }
+
+  /** A union of two or more types besides null and undefined: a std::variant */
+  private isVariantUnion(type: IRType): type is Extract<IRType, { kind: 'union' }> {
+    return type.kind === 'union' && type.types.filter(t => !isAbsentType(t)).length >= 2;
+  }
+
+  /** The member of a union that is the type, if there is one */
+  private alternativeOf(union: Extract<IRType, { kind: 'union' }>, type: IRType): IRType | undefined {
+    const same = (a: IRType, b: IRType): boolean => {
+      if (a.kind !== b.kind) return false;
+      if (a.kind === 'primitive') return a.type === (b as typeof a).type ||
+        ([PrimitiveType.Number, PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(a.type) &&
+        ([PrimitiveType.Number, PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes((b as typeof a).type);
+      if (a.kind === 'class' || a.kind === 'interface') return a.name === (b as typeof a).name;
+      if (a.kind === 'array') return same(a.element, (b as typeof a).element);
+      return typeKey(a) === typeKey(b);
+    };
+    return union.types.find(t => !isAbsentType(t) && same(t, type));
+  }
+
+  /**
+   * A variable or property as the union it is declared to be, whatever TypeScript has found out
+   * about it at this place: a check has to ask what the value is, not what TypeScript knows
+   */
+  private asUnion(node: ts.Expression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) {
+      const value = this.lowerExpr(node, sourceFile);
+      return this.isVariantUnion(value.type) ? value : undefined;
+    }
+    const symbol = this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
+    const declaredTs = symbol && this.typeChecker.getTypeOfSymbol(symbol);
+    if (declaredTs?.isUnion() && !(declaredTs.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.EnumLike))) {
+      const declared = this.convertTsTypeToIRType(declaredTs);
+      if (this.isVariantUnion(declared)) return { ...this.lowerValue(node, sourceFile), type: declared } as IRExpr;
+    }
+    const value = this.lowerExpr(node, sourceFile);
+    return this.isVariantUnion(value.type) ? value : undefined;
+  }
+
+  /** gs_is<T>(v) tells whether the union holds a T, and gs_as<T>(v) is that T */
+  private variantCall(name: 'gs_is' | 'gs_as', value: IRExpr, alternative: IRType, result: IRType): IRExpr {
+    const callee = { ...expr.variable(name, 0, types.function([value.type], result)), typeArgs: [alternative] };
+    return expr.call(callee as IRExpr, [value], result);
+  }
+
+  /**
+   * The test that a union holds the type a check names: `typeof v === "string"`, `v.kind === "a"`,
+   * `v instanceof C` and `"k" in v`. It is the alternatives together that the check lets through.
+   */
+  private variantTest(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    const kind = node.operatorToken.kind;
+    const equal = kind === ts.SyntaxKind.EqualsEqualsEqualsToken || kind === ts.SyntaxKind.EqualsEqualsToken;
+    const unequal = kind === ts.SyntaxKind.ExclamationEqualsEqualsToken || kind === ts.SyntaxKind.ExclamationEqualsToken;
+    const negate = (test: IRExpr) => expr.unary(UnaryOp.Not, test, types.boolean());
+    const anyOf = (value: IRExpr, union: Extract<IRType, { kind: 'union' }>, alternatives: IRType[]): IRExpr | undefined => {
+      const tests = alternatives.map(a => this.alternativeOf(union, a)).filter((a): a is IRType => !!a)
+        .map(a => this.variantCall('gs_is', value, a, types.boolean()));
+      if (tests.length === 0) return expr.literal(false, types.boolean());
+      return tests.reduce((all, one) => expr.binary(BinaryOp.Or, all, one, types.boolean()));
+    };
+    const parts = (type: ts.Type) => type.isUnion() ? type.types : [type];
+    const toIR = (type: ts.Type) => this.convertTsTypeToIRType(type);
+
+    if (equal || unequal) {
+      // typeof v === "string"
+      const [first, second] = [node.left, node.right];
+      const typeofSide = ts.isTypeOfExpression(first) ? first : ts.isTypeOfExpression(second) ? second : undefined;
+      const wordSide = typeofSide === first ? second : first;
+      if (typeofSide && ts.isStringLiteralLike(wordSide)) {
+        const value = this.asUnion(typeofSide.expression, sourceFile);
+        if (!value || !this.isVariantUnion(value.type)) return undefined;
+        const wanted: Record<string, (t: IRType) => boolean> = {
+          string: t => t.kind === 'primitive' && t.type === PrimitiveType.String,
+          number: t => t.kind === 'primitive' && ([PrimitiveType.Number, PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(t.type),
+          boolean: t => t.kind === 'primitive' && t.type === PrimitiveType.Boolean,
+          bigint: t => t.kind === 'bigint',
+          object: t => ['class', 'interface', 'struct', 'array', 'map', 'set', 'tuple'].includes(t.kind),
+          function: t => t.kind === 'function',
+        };
+        const test = wanted[wordSide.text];
+        if (!test) return undefined;
+        const found = anyOf(value, value.type, value.type.types.filter(t => !isAbsentType(t) && test(t)));
+        return found && (unequal ? negate(found) : found);
+      }
+      // v.kind === "a": the members whose `kind` can be "a"
+      for (const [access, word] of [[node.left, node.right], [node.right, node.left]]) {
+        if (!ts.isPropertyAccessExpression(access) || !ts.isStringLiteralLike(word) && !ts.isNumericLiteral(word)) continue;
+        const owner = this.typeChecker.getTypeAtLocation(access.expression);
+        if (!owner.isUnion()) continue;
+        const value = this.asUnion(access.expression, sourceFile);
+        if (!value || !this.isVariantUnion(value.type)) continue;
+        const members = owner.types.filter(member => {
+          const property = this.typeChecker.getPropertyOfType(member, access.name.text);
+          if (!property) return false;
+          const propertyType = this.typeChecker.getTypeOfSymbolAtLocation(property, access);
+          return parts(propertyType).some(t => t.isLiteral() ? String(t.value) === word.text : !(t.flags & ts.TypeFlags.Literal));
+        });
+        const found = anyOf(value, value.type, members.map(toIR));
+        return found && (unequal ? negate(found) : found);
+      }
+      // v === "a", where v holds a string among others
+      for (const [side, other] of [[node.left, node.right], [node.right, node.left]]) {
+        if (!ts.isIdentifier(side) && !ts.isPropertyAccessExpression(side)) continue;
+        const value = this.asUnion(side, sourceFile);
+        if (!value || !this.isVariantUnion(value.type)) continue;
+        const otherType = this.typeChecker.getTypeAtLocation(other);
+        if (otherType.isUnion() || (otherType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))) continue;
+        const alternative = this.alternativeOf(value.type, toIR(this.typeChecker.getBaseTypeOfLiteralType(otherType)));
+        if (!alternative) return expr.literal(unequal, types.boolean());
+        const same = expr.binary(BinaryOp.And, this.variantCall('gs_is', value, alternative, types.boolean()),
+          expr.binary(BinaryOp.Eq, this.variantCall('gs_as', value, alternative, alternative), this.lowerExpr(other, sourceFile), types.boolean()),
+          types.boolean());
+        return unequal ? negate(same) : same;
+      }
+    }
+    if (kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.right)) {
+      const value = this.asUnion(node.left, sourceFile);
+      if (!value || !this.isVariantUnion(value.type)) return undefined;
+      const target = value.type.types.filter(t => (t.kind === 'class' || t.kind === 'interface') && t.name === (node.right as ts.Identifier).text);
+      return anyOf(value, value.type, target);
+    }
+    return undefined;
   }
 
   private unwrap(value: IRExpr): IRExpr {
@@ -1826,6 +2008,12 @@ export class IRLowering {
       }
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
+      // A property every member of a union has: read from whichever one it holds
+      if (this.isVariantUnion(object.type) && !node.questionDotToken) {
+        const type = this.inferType(node);
+        const callee = expr.variable('gs_field', 0, types.function([object.type], type));
+        return expr.call(callee, [object, expr.literal(property, types.string())], type);
+      }
       const optional = !!node.questionDotToken;  // true for optional chaining (obj?.field)
       if (this.accessorOf(node)) {
         const type = this.inferType(node);
@@ -1846,7 +2034,10 @@ export class IRLowering {
       if (node.elements.some(ts.isSpreadElement)) {
         return this.lowerSpreadArray(node, sourceFile, expectedType);
       }
-      const elements = node.elements.map(el => this.lowerExpr(el, sourceFile));
+      // (an element is lowered for the type its array is declared to hold)
+      const declaredArray = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
+      const elementWanted = declaredArray?.kind === 'array' && declaredArray.element.kind === 'struct' ? declaredArray.element : undefined;
+      const elements = node.elements.map(el => this.lowerExpr(el, sourceFile, elementWanted));
       
       // Determine element type:
       // 1. Use expectedType if provided (from variable declaration, parameter, etc.)
@@ -2011,7 +2202,8 @@ export class IRLowering {
         const value = this.lowerExpr(initializer, sourceFile);
         put(key, value);
       }
-      const type = this.inferType(node);
+      const wantedObject = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
+      const type = wantedObject?.kind === 'struct' ? wantedObject : this.inferType(node);
       const object = expr.object(properties, type);
       return named.length > 0
         ? this.immediately([...named, stmts.return(this.convertExprToExpression(object))], type)
@@ -2369,10 +2561,17 @@ export class IRLowering {
       this.unsupported(node, sourceFile, 'in needs the property name written as a string');
     }
     const owner = this.typeChecker.getTypeAtLocation(node.right);
-    if (owner.isUnion()) {
-      this.unsupported(node, sourceFile, 'in on a union of object types is not supported yet');
-    }
     const key = node.left.text;
+    if (owner.isUnion()) {
+      const value = this.asUnion(node.right, sourceFile);
+      if (!value) this.unsupported(node, sourceFile, 'in on this union is not supported yet');
+      const holders = owner.types.filter(member => !!this.typeChecker.getPropertyOfType(member, key))
+        .map(member => this.alternativeOf(value.type as Extract<IRType, { kind: 'union' }>, this.convertTsTypeToIRType(member)))
+        .filter((a): a is IRType => !!a);
+      if (holders.length === 0) return expr.literal(false, types.boolean());
+      return holders.map(a => this.variantCall('gs_is', value, a, types.boolean()))
+        .reduce((all, one) => expr.binary(BinaryOp.Or, all, one, types.boolean()));
+    }
     const property = this.typeChecker.getPropertyOfType(owner, key);
     const yes = expr.literal(true, types.boolean());
     if (!property) return expr.literal(false, types.boolean());
@@ -2385,6 +2584,8 @@ export class IRLowering {
   private lowerBinaryExpr(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
     const accessor = this.lowerAccessorAssignment(node, sourceFile);
     if (accessor) return accessor;
+    const test = this.variantTest(node, sourceFile);
+    if (test) return test;
     if (node.operatorToken.kind === ts.SyntaxKind.InKeyword) return this.lowerIn(node, sourceFile);
     const compound = this.getCompoundAssignmentOp(node.operatorToken.kind);
     if (compound) {
@@ -2454,7 +2655,9 @@ export class IRLowering {
     if (!this.strictNulls) return undefined;
     const expected = this.typeChecker.getContextualType(node);
     const type = expected && this.convertTsTypeToIRType(expected);
-    return type && isOptionalType(type) ? type : undefined;
+    const variant = type?.kind === 'union' && type.types.some(isAbsentType) &&
+      type.types.filter(t => !isAbsentType(t)).length >= 2;
+    return type && (isOptionalType(type) || variant) ? type : undefined;
   }
 
   private getCompoundAssignmentOp(kind: ts.SyntaxKind): BinaryOp | null {
@@ -2670,7 +2873,14 @@ export class IRLowering {
       
       // Get signature to extract contextual types for callback arguments
       const args = this.lowerCallArguments(node, sourceFile);
-      
+
+      // A method every member of a union has: called on whichever one it holds
+      if (this.isVariantUnion(object.type) && !optional && !this.isLibraryCall(node)) {
+        const resultType = this.inferType(node);
+        const callee = expr.variable('gs_call', 0, types.function([object.type], resultType));
+        return expr.call(callee, [object, expr.literal(method, types.string()), ...args], resultType);
+      }
+
       let type = this.inferType(node);
       // the matches of matchAll are read one after another, which an array does as well
       if (method === 'matchAll' && object.type.kind === 'primitive') type = types.array(types.array(types.string()));
@@ -2783,6 +2993,15 @@ export class IRLowering {
 
     if (ts.isParenthesizedTypeNode(typeNode)) {
       return this.lowerTypeNode(typeNode.type, sourceFile);
+    }
+
+    // 'circle', 42 and true are a string, a number and a boolean that hold one value
+    if (ts.isLiteralTypeNode(typeNode)) {
+      const literal = typeNode.literal;
+      if (ts.isStringLiteralLike(literal)) return types.string();
+      if (ts.isNumericLiteral(literal) || ts.isPrefixUnaryExpression(literal)) return types.number();
+      if (literal.kind === ts.SyntaxKind.TrueKeyword || literal.kind === ts.SyntaxKind.FalseKeyword) return types.boolean();
+      return types.void();
     }
 
     // Handle union types (A | B)
@@ -3096,11 +3315,14 @@ export class IRLowering {
     }
 
     // Check primitive types AFTER custom types
-    if (tsType.flags & ts.TypeFlags.Number) {
+    if (tsType.flags & (ts.TypeFlags.Number | ts.TypeFlags.NumberLiteral)) {
       return types.number();
     }
-    if (tsType.flags & ts.TypeFlags.String) {
+    if (tsType.flags & (ts.TypeFlags.String | ts.TypeFlags.StringLiteral)) {
       return types.string();
+    }
+    if (tsType.flags & ts.TypeFlags.BooleanLiteral) {
+      return types.boolean();
     }
     if (tsType.flags & ts.TypeFlags.BigIntLike) {
       return { kind: 'bigint' };
@@ -3127,6 +3349,23 @@ export class IRLowering {
       }
     }
     
+    // A union of several types: each alternative once ('a' | 'b' is a string, and so is string)
+    if (tsType.isUnion() && !(tsType.flags & ts.TypeFlags.BooleanLike) && this.isPlainUnion(tsType)) {
+      // (a union that contains itself, through some object, is cut where it comes round)
+      if (this.convertingUnions.has(tsType)) return types.void();
+      this.convertingUnions.add(tsType);
+      try {
+        const alternatives: IRType[] = [];
+        for (const member of tsType.types) {
+          const converted = this.convertTsTypeToIRType(member, visited);
+          if (!alternatives.some(t => typeKey(t) === typeKey(converted))) alternatives.push(converted);
+        }
+        return alternatives.length === 1 ? alternatives[0] : types.union(alternatives);
+      } finally {
+        this.convertingUnions.delete(tsType);
+      }
+    }
+
     // Cycle detection for STRUCTURAL types only (functions, objects, etc.)
     if (visited.has(tsType)) {
       return types.void(); // Break cycles

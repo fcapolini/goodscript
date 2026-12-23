@@ -6,6 +6,7 @@
 #include <optional>
 // String and Array come from the runtime of the memory mode
 #include <type_traits>
+#include "union.hpp"
 
 namespace gs {
 
@@ -215,6 +216,12 @@ private:
     requires (!std::is_pointer_v<T>)
   static void log_impl(const T& value) {
     std::cout << value;
+  }
+
+  // A union prints the value it holds
+  template<typename... Ts>
+  static void log_impl(const Union<Ts...>& value) {
+    std::visit([](const auto& item) { log_impl(item); }, static_cast<const std::variant<Ts...>&>(value));
   }
 
   // Support for arrays - print in JavaScript format

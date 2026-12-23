@@ -49,6 +49,7 @@
 #include "../shared/object.hpp"
 #include "../shared/number.hpp"
 #include "../shared/tuple.hpp"
+#include "../shared/union.hpp"
 #include "../shared/date.hpp"
 #include "../shared/error.hpp"
 #include "../shared/timer.hpp"

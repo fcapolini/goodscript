@@ -1,6 +1,6 @@
 # Remaining language work
 
-What the compiler still rejects with `cannot compile …: not supported yet`, why, and how it could be done. Each case below stops with a message that names the construct; none of them miscompiles silently. General union types are the largest open item and have their own plan: [PHASE-8-UNION-TYPES-PLAN.md](PHASE-8-UNION-TYPES-PLAN.md).
+What the compiler still rejects with `cannot compile …: not supported yet`, why, and how it could be done. Each case below stops with a message that names the construct; none of them miscompiles silently. General union types now compile (see below); how they work is in [PHASE-8-UNION-TYPES-PLAN.md](PHASE-8-UNION-TYPES-PLAN.md).
 
 ## Blocked by the runtime design
 
@@ -16,8 +16,10 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | A tuple with a rest element (`[number, ...string[]]`) | `std::tuple` has no rest; a trailing `Array` could stand for it. Optional elements (`[number, string?]`) work |
 | A class in a function that uses the function's variables, has static members, or whose name is taken | Such a class is moved to the module as it is, so what it captures has to be passed in; a name clash needs the class to be renamed along with every use |
 | Destructuring with a computed property `{ [k]: v }` | Needs a lookup on the object, so only a `Map` or an index signature can support it |
-| `"x" in o` where `o` is a union of object types | Needs the union representation from the union-types plan |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
+| Narrowing a union by truthiness (`if (v)`), by a type guard function (`v is T`) or by `switch (typeof v)` | Only `typeof v === ...`, `instanceof`, `in`, a literal property and `===` narrow a union; the others need the test to name the member it lets through |
+| `instanceof` of a base class on a subclass held in a union | `gs::is<T>` asks for exactly the type that was written in the union; asking the class hierarchy needs a dynamic test per member |
+| A default value for a parameter (`function f(n = 5)`) | Found while testing unions: the parameter is declared without its default, so a call that leaves it out stops in the C++ compiler, not in `gsc`. A parameter that may be left out should become an optional with the default read at the top of the body |
 | Two namespaces declaring the same name | Namespaces are flattened into the module, so the names collide; mangle with the namespace path on a clash |
 | `index`, `groups` and `input` of a regular expression match | The match is an `Array<String>`; a match type with those fields is needed, and `exec` would give it |
 

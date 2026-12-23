@@ -1,7 +1,7 @@
 # Phase 8: Union Types Implementation Plan
 
 **Date**: December 9, 2025  
-**Status**: In Progress  
+**Status**: Done for `T | null`, `T | undefined` and general unions (see "As built" at the end)  
 **Goal**: Implement union type support (T | null, T | undefined) for optional values
 
 ## Overview
@@ -354,3 +354,14 @@ For `string | number`, use:
 ---
 
 Last Updated: December 9, 2025
+
+
+---
+
+## As built (general unions)
+
+- **Type**: `{ kind: 'union', types }` in the IR. A union of several types besides null/undefined is a *variant union*; with null it is an `std::optional` of that.
+- **C++**: `gs::Union<A, B, ...>` (`runtime/cpp/shared/union.hpp`), a `std::variant` that also takes a number of any C++ type as the number among its members, converts from a union of the same types in another order, and assigns any member. `gs::is<T>(v)` tells whether it holds a T, `gs::as<T>(v)` is that T.
+- **Narrowing**: TypeScript's checker says what a variable is at each place. A read of a union variable or property where it knows a single member becomes `gs::as<T>(v)` (`narrowed()` in `lowering.ts`). A test that narrows (`typeof v === "string"`, `v instanceof C`, `"k" in v`, `v.kind === "a"`, `v === 3`) becomes `gs::is<T>(v)` for each member it lets through (`variantTest()`); it asks what the value *is*, not what TypeScript knows, so it also works where the checker has already decided.
+- **Members everyone has**: `v.field` and `v.method(args)` on a whole union are `gs::visit` over the members (`gs_field`, `gs_call` in the generated code), so a `switch (v.kind)` works.
+- **Literal types** (`'circle'`, `42`, `true`) are the string, number and boolean they stand for.

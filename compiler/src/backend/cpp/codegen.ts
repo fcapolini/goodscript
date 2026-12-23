@@ -1067,7 +1067,7 @@ export class CppCodegen {
 
         if (stmt.cell) {
           this.emitCell(stmt.name, stmt.variableType, stmt.initializer ? initValue : '');
-        } else if (needsExplicitType || isOptionalType || isSharedOrBorrowed ||
+        } else if (needsExplicitType || isOptionalType || isSharedOrBorrowed || stmt.variableType.kind === 'union' ||
             this.isNullableReference(stmt.variableType)) {
           const cppType = this.generateCppType(stmt.variableType);
           this.emit(`${constQualifier}${cppType} ${this.sanitizeIdentifier(stmt.name)} = ${initValue};`);
@@ -1994,6 +1994,22 @@ export class CppCodegen {
         }
 
         // BigInt(x) makes a bigint, and Number(x) of a bigint a number
+        if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_is' || expr.callee.name === 'gs_as') && expr.arguments.length === 1) {
+          const alternative = this.generateCppType(expr.callee.typeArgs![0]);
+          return `gs::${expr.callee.name === 'gs_is' ? 'is' : 'as'}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_field' && expr.arguments.length === 2) {
+          const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
+          // (a field of a class has an underscore after its name, one of a struct has none)
+          return `gs::visit(${this.generateExpression(expr.arguments[0])}, [&](auto& gs_a) { ` +
+            `if constexpr (requires { gs::deref(gs_a).${name}_; }) return gs::deref(gs_a).${name}_; ` +
+            `else return gs::deref(gs_a).${name}; })`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_call' && expr.arguments.length >= 2) {
+          const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
+          const args = expr.arguments.slice(2).map(a => this.generateExpression(a)).join(', ');
+          return `gs::visit(${this.generateExpression(expr.arguments[0])}, [&](auto& gs_a) { return gs::deref(gs_a).${name}(${args}); })`;
+        }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_toArray' && expr.arguments.length === 1) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::toArray<${element}>(${this.generateExpression(expr.arguments[0])})`;
@@ -2705,7 +2721,7 @@ export class CppCodegen {
     const held = this.generateCppType(type);
     // (f?.(x) of a function that gives nothing: the else is the absent call)
     if (held === 'void' && whenFalse === 'nullptr') return `(${condition} ? (void)(${whenTrue}) : (void)0)`;
-    if (held.startsWith('std::optional<')) {
+    if (held.startsWith('std::optional<') || held.startsWith('gs::Union<')) {
       return `(${condition} ? ${held}(${whenTrue}) : ${held}(${whenFalse}))`;
     }
     return `(${condition} ? ${whenTrue} : ${whenFalse})`;
@@ -2899,8 +2915,13 @@ export class CppCodegen {
           return `std::optional<${this.generateCppType(nonNullTypes[0])}>`;
         }
         
+        // string | number | null is an optional variant
+        if (hasNull && nonNullTypes.length > 1) {
+          return `std::optional<gs::Union<${nonNullTypes.map(t => this.generateCppType(t)).join(', ')}>>`;
+        }
+
         // General unions require std::variant
-        return `std::variant<${type.types.map(t => this.generateCppType(t)).join(', ')}>`;
+        return `gs::Union<${type.types.map(t => this.generateCppType(t)).join(', ')}>`;
       }
       case 'nullable':
         // Nullable in C++ is std::optional or raw pointer
