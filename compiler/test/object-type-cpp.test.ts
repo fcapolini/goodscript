@@ -121,6 +121,26 @@ console.log(new P()); console.log(JSON.stringify(new P()), Object.keys(new P()))
 const o: object = { n: 0, s: '', t: true, z: 'y' };
 for (const v of Object.values(o)) console.log(typeof v, v ? 'yes' : 'no', v === 0, v === 'y');
 `, ['number no true false', 'string no false false', 'boolean yes false false', 'string yes false true']],
+  ['build an object with a null field of a class', `
+class P { n = 1; }
+interface Q { p?: P; q: P | null }
+const q: Q = { q: null }; console.log(q.q === null, q);
+const r: Q = { p: new P(), q: new P() }; console.log(r, r.q?.n);
+function f(x: Q): void { console.log(x.q === null, JSON.stringify(x)); }
+f({ q: null }); f({ q: new P() });
+`, ['true { q: null }', '{ p: P { n: 1 }, q: P { n: 1 } } 1', 'true {"q":null}', 'false {"q":{"n":1}}']],
+  ['give an object literal the shape of where it goes', `
+class P { n = 2; }
+interface Q { q: P | null }
+function mk(): Q { return { q: null }; }
+const list: Q[] = [{ q: null }, { q: new P() }]; list.push({ q: null }); list[0] = { q: null };
+console.log(list, mk());
+type R = { a: null; b: number }; const x: R = { a: null, b: 1 }; console.log(x);
+const y = { z: null, w: 1 }; console.log(y, y.z === null);
+let m: Q = mk(); m = { q: null }; m.q = new P(); m.q = null; console.log(m);
+class H { q: Q = { q: null }; } console.log(new H());
+console.log({ e: null }, [{ e: null }]);
+`, ['[ { q: null }, { q: P { n: 2 } }, { q: null } ] { q: null }', '{ a: null, b: 1 }', '{ z: null, w: 1 } true', '{ q: null }', 'H { q: { q: null } }', '{ e: null } [ { e: null } ]']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('The type object (%s)', mode => {

@@ -3660,7 +3660,9 @@ export class CppCodegen {
       this.emit(`struct ${structInfo.name} {`);
       this.indent++;
       for (const field of structInfo.fields) {
-        this.emit(`${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)};`);
+        // (a field that only ever holds null has nothing else to be)
+        const held = this.generateCppType(field.type);
+        this.emit(`${held === 'void' ? 'std::nullptr_t' : held} ${this.sanitizeIdentifier(field.name)};`);
       }
       for (const line of this.jsonMember(structInfo.fields, '', false)) this.emit(line);
       for (const line of this.inspectMember('', structInfo.fields, '', false)) this.emit(line);

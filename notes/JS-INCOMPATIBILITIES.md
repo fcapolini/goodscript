@@ -1,0 +1,60 @@
+# JavaScript incompatibilities
+
+Where a program that compiles behaves differently from the same program under Node. Add to this file
+whenever a change introduces or uncovers a difference, and remove an entry once it is gone.
+
+Not listed here: what the compiler refuses (see [planning/REMAINING-LANGUAGE-WORK.md](planning/REMAINING-LANGUAGE-WORK.md))
+and what the language leaves out on purpose (`var`, `==`, `any`, implicit truthiness checks and the
+other GS1xx rules of the validator).
+
+## `null` and `undefined` are one value
+
+This is by design.
+
+- `null === undefined` of two variables is true.
+- Passing `null` for a parameter with a default takes the default.
+- An optional field given `undefined` outright is taken as left out, so it is not among the object's keys.
+- A field typed `T | undefined` that holds nothing is written as `null`.
+- `console.log` writes `null` for some values that are `undefined`.
+
+## Missing elements
+
+- An element that is not there reads as the default of its type (`0`, `""`, `false`). `console.log`,
+  templates, `String(x)`, string `+`, `=== undefined` and `??` see that it was missing. Arithmetic
+  (`xs[9] + 1` is `NaN` in JavaScript), an array or object built from it and the parameter of another
+  function get the default.
+- `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript
+  leaves `undefined`.
+- A group of a regular expression that did not take part in a match reads as `""`, not `undefined`.
+
+## Objects
+
+- A plain object (not of a class), including one typed by an interface that extends nothing, is a
+  value: assigning it copies it, where JavaScript shares the reference. Kept twice as an `object`, the
+  two are not `===`.
+- `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as,
+  not those a subclass adds. (Held as an `object`, it lists them all.)
+- A record (`{ [key: string]: V }`) inside an array reads as `[object Map]` in the array's text, not
+  `[object Object]`.
+
+## Text and printing
+
+- A tuple's optional element that was left out still has its comma (`1,` where JavaScript writes `1`).
+- `console.log(42n)` prints `42n` as Node does, but `console.log([1n, 2n])` prints `[ 1, 2 ]` where
+  Node prints `[ 1n, 2n ]`.
+- `console.log` writes an `Error` inside an array or object as `[message]`.
+- `toString()` of a `Date` gives the ISO text, where JavaScript gives a local one.
+- `toUpperCase` and `toLowerCase` map one letter to one letter, so `'ß'.toUpperCase()` stays `ß`.
+- `localeCompare` orders letters before their case but puts accented letters after `z`.
+
+## Async and errors
+
+- An async function that returns a promise settles one microtask sooner than in JavaScript, so the
+  order of two chains running side by side can differ by a step.
+- What `reject` is given, or `throw`, arrives as an `Error`: a string becomes its message.
+- A rejection nothing handles prints `Uncaught (in promise)` and the error on one line, without Node's
+  stack.
+
+## Tooling
+
+- `watch` mode of `gsc` is a stub.

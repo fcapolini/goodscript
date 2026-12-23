@@ -1914,6 +1914,21 @@ export class IRLowering {
     return this.unwrap(value);
   }
 
+  /**
+   * The shape an object literal is to have where it goes (returned, assigned, passed on): its
+   * own type says only what it was given, and `{ q: null }` says nothing of what q holds
+   */
+  private shapeWanted(node: ts.ObjectLiteralExpression): IRType | undefined {
+    const contextual = this.typeChecker.getContextualType(node);
+    if (!contextual) return undefined;
+    const wanted = this.typeChecker.getNonNullableType(contextual);
+    if (wanted.isUnion() || !(wanted.flags & ts.TypeFlags.Object)) return undefined;
+    const type = this.convertTsTypeToIRType(wanted);
+    if (type.kind !== 'struct' || type.settled) return undefined;
+    const fields = new Set(type.fields.map(f => f.name));
+    return node.properties.every(p => p.name && fields.has(p.name.getText())) ? type : undefined;
+  }
+
   /** Is it an `object` of which nothing more is known here, so that only itself can say what it has? */
   private isUnknownObject(node: ts.Expression): boolean {
     const here = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node));
@@ -2609,7 +2624,7 @@ export class IRLowering {
         body.push(stmts.return(this.convertExprToExpression(target)));
         return this.immediately(body, mapType);
       }
-      const type = wantedObject?.kind === 'struct' ? wantedObject : this.inferType(node);
+      const type = wantedObject?.kind === 'struct' ? wantedObject : this.shapeWanted(node) ?? this.inferType(node);
       const object = expr.object(properties, type);
       return named.length > 0
         ? this.immediately([...named, stmts.return(this.convertExprToExpression(object))], type)
@@ -4613,7 +4628,15 @@ export class IRLowering {
       return types.void(); // Break cycles
     }
     visited.add(tsType);
-    
+    // (only what contains it comes round to it: a second field of the same type is no cycle)
+    try {
+      return this.convertStructuralType(tsType, visited);
+    } finally {
+      visited.delete(tsType);
+    }
+  }
+
+  private convertStructuralType(tsType: ts.Type, visited: Set<ts.Type>): IRType {
     // Check for function types (call signatures)
     const callSignatures = tsType.getCallSignatures();
     if (callSignatures && callSignatures.length > 0) {

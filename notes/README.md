@@ -9,6 +9,7 @@ This directory contains implementation details, planning documents, and technica
 - **`guides/`** - User-facing guides for specific features
 
 - Open language work: [`planning/REMAINING-LANGUAGE-WORK.md`](planning/REMAINING-LANGUAGE-WORK.md)
+- Differences from JavaScript: [`JS-INCOMPATIBILITIES.md`](JS-INCOMPATIBILITIES.md)
 
 ## Main Documentation
 
