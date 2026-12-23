@@ -1834,6 +1834,23 @@ export class IRLowering {
     const toIR = (type: ts.Type) => this.convertTsTypeToIRType(type);
 
     if (equal || unequal) {
+      // m.groups === undefined: a match has groups when the pattern names any
+      const isGroups = (n: ts.Expression): n is ts.PropertyAccessExpression => {
+        while (ts.isNonNullExpression(n) || ts.isParenthesizedExpression(n)) n = n.expression;
+        return ts.isPropertyAccessExpression(n) && n.name.text === 'groups' &&
+          ['RegExpExecArray', 'RegExpMatchArray'].includes(this.typeChecker.getTypeAtLocation(n.expression).symbol?.name ?? '');
+      };
+      const isAbsent = (n: ts.Expression) => n.kind === ts.SyntaxKind.NullKeyword ||
+        (ts.isIdentifier(n) && n.text === 'undefined');
+      const groups = isGroups(node.left) && isAbsent(node.right) ? node.left
+        : isGroups(node.right) && isAbsent(node.left) ? node.right : undefined;
+      if (groups) {
+        let owner: ts.Expression = groups;
+        while (ts.isNonNullExpression(owner) || ts.isParenthesizedExpression(owner)) owner = owner.expression;
+        const match = this.lowerExpr((owner as ts.PropertyAccessExpression).expression, sourceFile);
+        const has = expr.call(expr.fieldAccess(match, 'matchHasGroups', types.function([], types.boolean()), false), [], types.boolean());
+        return equal ? negate(has) : has;
+      }
       // typeof v === "string"
       const [first, second] = [node.left, node.right];
       const typeofSide = ts.isTypeOfExpression(first) ? first : ts.isTypeOfExpression(second) ? second : undefined;

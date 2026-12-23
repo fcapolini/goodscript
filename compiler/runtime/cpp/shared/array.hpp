@@ -62,6 +62,8 @@ public:
     this->matchInput_ = input;
     this->matchNames_ = std::move(names);
   }
+  /** `m.groups !== undefined`: the pattern names a group */
+  bool matchHasGroups() const requires std::is_same_v<T, String> { return this->matchList_ && !this->matchList_().empty(); }
   /** `m.groups` as a whole: the named groups, by name */
   template<typename M = Map<String, String>>
   M matchGroups() const requires std::is_same_v<T, String> {
