@@ -76,11 +76,11 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * two namespaces that declare the same name (a namespace is only a name for a group of declarations: its members are declared once, in the module)
 * destructuring with a computed property of an object that is not a map (a map, and a name that is known such as a `const`, do compile), and a tuple whose rest element is not the last
 * a class declared inside a function that uses the function's variables, has static members, or has a name already taken in the module
-* the `groups` of a regular expression match as a whole (`m.groups.year` works), and a method of an object literal that uses `this`
+* a method of an object literal that uses `this` (write a class)
 
 **Strings are UTF-16**, as in JavaScript: `'é'.length` is 1, `'😀'.length` is 2, and every index and position (`indexOf`, `slice`, `charCodeAt`, regular expression matches) counts 16-bit code units. Text is converted to UTF-8 only at the edges: the console, files, HTTP and JSON text. Case conversion covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic, one letter for one letter (`'ß'.toUpperCase()` stays `ß`, where JavaScript gives `SS`). Numbers are written as JavaScript writes them (`0.1 + 0.2` prints `0.30000000000000004`).
 
-**Regular expressions** compile to the vendored PCRE2 (linked only into programs that use them): literals, `new RegExp`, `test`, `exec`, `lastIndex`, the flags `g i m s u y`, named groups, lookbehind, and `match`, `matchAll`, `replace`, `replaceAll` (with a string or a function), `search` and `split`. Positions are UTF-16 code units, as in JavaScript; a group that did not take part in a match reads as `""` instead of `undefined`; `index` and `input` of a match work, its `groups` are not available yet.
+**Regular expressions** compile to the vendored PCRE2 (linked only into programs that use them): literals, `new RegExp`, `test`, `exec`, `lastIndex`, the flags `g i m s u y`, named groups, lookbehind, and `match`, `matchAll`, `replace`, `replaceAll` (with a string or a function), `search` and `split`. Positions are UTF-16 code units, as in JavaScript; a group that did not take part in a match reads as `""` instead of `undefined`; `index`, `input` and `groups` of a match work (`groups` is a map of the named groups; comparing it with `undefined` is not supported).
 
 Structural interfaces (no `extends`) are compiled as plain structs, so assigning one copies it, unlike JavaScript, which shares the reference. Use a class when you need shared identity.
 
@@ -470,7 +470,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1579 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1585 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -487,7 +487,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1579 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1585 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -608,9 +608,10 @@ pnpm dev
 - [x] A union of subclasses asked with `instanceof` of their base class, and a union narrowed to some of its members (`typeof v !== 'boolean'`)
 - [x] `Error`, `TypeError` and `RangeError` as types, in unions (`Error | string`), fields (`Error | null`) and `instanceof`
 - [x] `Date` as a value: `new Date(ms)`, `new Date(y, m, d, ...)`, `new Date('2024-02-29T12:30:00Z')`, the getters and setters (UTC), `toISOString()`, in unions and fields
+- [x] Index signatures (`{ [key: string]: T }`, `Record<string, T>`) as maps: `o['a']`, `o.a`, `o['a'] = v`, object literals given where one is wanted, and `m.groups` as a whole
 - [x] Destructuring with a computed property of a map or by a known name (`const { [k]: v } = map`)
 - [ ] Not compiled yet: unions with other library types; `Date` in local time and `toLocaleString` formatting
-- [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index`, `input` and its groups by name, as in `m.groups!.year`, but `groups` is not an object you can pass around; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
+- [x] Regular expressions on the vendored PCRE2 (16-bit), and `T[] | null` for arrays (a match has `index`, `input` and its groups by name, as in `m.groups!.year`; an unmatched group reads as `""`; `toUpperCase`/`toLowerCase` map one letter to one letter)
 - [x] `**`, bitwise operators, `??=`/`||=`/`&&=`, `do … while`, labeled statements, `static` properties, `enum`, `instanceof`, `in`, getters/setters, generators (`cppcoro::generator`), tagged templates and `String.raw`
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`
 - [x] Arrays of promises (`Promise<T>[]`, `push`, `map` to promises, `for await`) and `Promise.all` (a list written in the call, giving a tuple, or an array); the promises run one after another as each is awaited

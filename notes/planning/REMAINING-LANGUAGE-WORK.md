@@ -16,7 +16,6 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | Destructuring with a computed property `{ [k]: v }` | A `Map` and a key TypeScript knows (`const k = 'x'`) compile; any other object has no lookup to translate it to |
 | `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
 | Two namespaces declaring the same name | Namespaces are flattened into the module, so the names collide; mangle with the namespace path on a clash |
-| `m.groups` as a value (`console.log(m.groups)`, passing it on) | Only `m.groups.name`, `m.groups!.name`, `m.groups?.name` and `m.groups['name']` are read; the object itself would need an index signature type |
 
 ## Known approximations (they compile, but differ from JavaScript)
 

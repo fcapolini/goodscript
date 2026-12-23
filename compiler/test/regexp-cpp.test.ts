@@ -126,9 +126,4 @@ console.log(f(0) === null);
 `, mode)).toEqual(['2', 'b', 'true']);
     });
   });
-
-  it('should reject the named groups of a match', () => {
-    expect(() => cpp.generate("const m = /b/.exec('abc'); console.log(m!.groups);", 'gc'))
-      .toThrow(/main-gs\.ts:1:\d+: cannot compile .*groups of a match is not supported yet/);
-  });
 });

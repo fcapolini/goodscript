@@ -130,6 +130,21 @@ public:
     return number < 0 ? -1 : number;
   }
 
+  /** The named groups: each name with the number of its group */
+  std::vector<std::pair<std::u16string, int>> groupList() const {
+    std::vector<std::pair<std::u16string, int>> list;
+    uint32_t count = 0, size = 0;
+    PCRE2_SPTR table = nullptr;
+    pcre2_pattern_info(code_->code, PCRE2_INFO_NAMECOUNT, &count);
+    pcre2_pattern_info(code_->code, PCRE2_INFO_NAMEENTRYSIZE, &size);
+    pcre2_pattern_info(code_->code, PCRE2_INFO_NAMETABLE, &table);
+    for (uint32_t i = 0; i < count; i++) {
+      const char16_t* entry = reinterpret_cast<const char16_t*>(table) + i * size;
+      list.emplace_back(std::u16string(entry + 1), static_cast<int>(entry[0]));
+    }
+    return list;
+  }
+
   bool global() const { return has('g'); }
   bool sticky() const { return has('y'); }
 
@@ -185,6 +200,7 @@ public:
     }
     RegExp self = *this;
     result.setMatch(static_cast<int>(found.start()), subject, [self](const std::u16string& name) { return self.groupNamed(name); });
+    result.matchList_ = [self]() { return self.groupList(); };
     return result;
   }
 

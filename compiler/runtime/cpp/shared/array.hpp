@@ -39,6 +39,7 @@ template<> struct MatchInfo<String> {
   int matchIndex_ = -1;
   String matchInput_;
   std::function<int(const std::u16string&)> matchNames_;  // the number of a group of a name, or -1
+  std::function<std::vector<std::pair<std::u16string, int>>()> matchList_;  // the named groups
 };
 }  // namespace detail
 
@@ -60,6 +61,18 @@ public:
     this->matchIndex_ = index;
     this->matchInput_ = input;
     this->matchNames_ = std::move(names);
+  }
+  /** `m.groups` as a whole: the named groups, by name */
+  template<typename M = Map<String, String>>
+  M matchGroups() const requires std::is_same_v<T, String> {
+    M groups;
+    if (this->matchList_) {
+      for (const auto& entry : this->matchList_()) {
+        int number = entry.second;
+        groups.set(String(entry.first.c_str()), number >= 0 && number < length() ? (*this).get_or_default(number) : String(""));
+      }
+    }
+    return groups;
   }
   /** `m.groups.name`: the group of that name, which reads as "" when there is none */
   String matchGroup(const String& name) const requires std::is_same_v<T, String> {

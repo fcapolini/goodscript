@@ -1806,6 +1806,13 @@ export class CppCodegen {
         // Reading an element gives a copy, so writing one is a call that also
         // grows the array
         if (expr.operator === BinaryOp.Assign && expr.left.kind === 'indexAccess' &&
+            expr.left.object.type.kind === 'map') {
+          const map = this.generateExpression(expr.left.object);
+          const key = this.generateExpression(expr.left.index);
+          const value = this.generateExpression(expr.right);
+          return `(${map}.set(${key}, ${value}), ${value})`;
+        }
+        if (expr.operator === BinaryOp.Assign && expr.left.kind === 'indexAccess' &&
             expr.left.object.type.kind === 'array') {
           const array = this.generateExpression(expr.left.object);
           const index = this.generateExpression(expr.left.index);
@@ -2315,6 +2322,10 @@ export class CppCodegen {
           }
           return `std::get<${expr.index.value}>(${obj})`;
         }
+        // A map read at a key ({ [key: string]: T }): the value, or an empty one
+        if (expr.object.type.kind === 'map') {
+          return `${obj}.get_or_default(${index}, ${this.generateCppType(expr.object.type.value)}())`;
+        }
         // Use safe get_or_default() method instead of operator[] to match JavaScript semantics
         // Cast index to int if it's a number type to avoid ambiguous overload
         const finalIndex = `static_cast<int>(${index})`;
@@ -2467,6 +2478,10 @@ export class CppCodegen {
         const obj = this.generateExpr(inst.object);
         const index = this.generateExpr(inst.index);
         const value = this.generateExpr(inst.value);
+        if (inst.object.type.kind === 'map') {
+          this.emit(`${obj}.set(${index}, ${value});`);
+          break;
+        }
         this.emit(`${obj}.set(static_cast<int>(${index}), ${value});`);
         break;
       }
@@ -2650,6 +2665,9 @@ export class CppCodegen {
       case 'index': {
         const obj = this.generateExpr(expr.object);
         const indexExpr = this.generateExpr(expr.index);
+        if (expr.object.type.kind === 'map') {
+          return `${obj}.get_or_default(${indexExpr}, ${this.generateCppType(expr.object.type.value)}())`;
+        }
         // If index is a number (double), cast to int to avoid ambiguous overload
         const indexType = expr.index.type;
         const finalIndex = (indexType.kind === 'primitive' && indexType.type === PrimitiveType.Number) 

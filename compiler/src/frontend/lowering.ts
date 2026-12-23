@@ -2097,10 +2097,19 @@ export class IRLowering {
         return expr.call(expr.fieldAccess(object, read, types.function([], type), false), [], type);
       }
       if ((owner === 'RegExpExecArray' || owner === 'RegExpMatchArray') && node.name.text === 'groups') {
-        this.unsupported(node, sourceFile, 'groups of a match is not supported yet: use the array of the match and its groups');
+        // m.groups as a whole: a map of the named groups
+        const mapType = types.map(types.string(), types.string());
+        const match = this.lowerExpr(node.expression, sourceFile);
+        return expr.call(expr.fieldAccess(match, 'matchGroups', types.function([], mapType), false), [], mapType);
       }
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
+      // o.name of an index signature is the entry of that name
+      if (object.type.kind === 'map' && !(ts.isCallExpression(node.parent) && node.parent.expression === node) &&
+          this.typeChecker.getIndexInfoOfType(this.typeChecker.getTypeAtLocation(node.expression), ts.IndexKind.String) &&
+          !this.typeChecker.getPropertyOfType(this.typeChecker.getTypeAtLocation(node.expression), property)) {
+        return expr.index(object, expr.literal(property, types.string()), this.inferType(node));
+      }
       // A property every member of a union has: read from whichever one it holds
       if (this.isVariantUnion(object.type) && !node.questionDotToken) {
         const type = this.inferType(node);
@@ -2307,6 +2316,22 @@ export class IRLowering {
         put(key, value);
       }
       const wantedObject = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
+      // An object where a map is wanted ({ [key: string]: T }): the map with those entries
+      if (wantedObject?.kind === 'map' && named.length === 0) {
+        const mapType = wantedObject;
+        const name = this.freshName();
+        this.declaredVariables.set(name, mapType);
+        const made = expr.new('Map', [], mapType);
+        const body: IRStatement[] = [stmts.variableDeclaration(name, mapType, this.convertExprToExpression(made), false)];
+        const target = expr.variable(name, 0, mapType);
+        for (const property of properties) {
+          const set = expr.call(expr.fieldAccess(target, 'set', types.function([mapType.key, mapType.value], types.void()), false),
+            [expr.literal(property.key, mapType.key), property.value], types.void());
+          body.push(stmts.expressionStatement(this.convertExprToExpression(set)));
+        }
+        body.push(stmts.return(this.convertExprToExpression(target)));
+        return this.immediately(body, mapType);
+      }
       const type = wantedObject?.kind === 'struct' ? wantedObject : this.inferType(node);
       const object = expr.object(properties, type);
       return named.length > 0
@@ -2821,6 +2846,12 @@ export class IRLowering {
         );
         return this.lowerArrowFunction(arg, sourceFile, paramType);
       }
+      // An object given where a map is wanted ({ [key: string]: T })
+      if (ts.isObjectLiteralExpression(arg) && signature && signature.parameters[i]) {
+        const wanted = this.convertTsTypeToIRType(
+          this.typeChecker.getTypeOfSymbolAtLocation(signature.parameters[i], node.expression));
+        if (wanted.kind === 'map') return this.lowerExpr(arg, sourceFile, wanted);
+      }
       return this.lowerExpr(arg, sourceFile);
     };
 
@@ -3126,6 +3157,20 @@ export class IRLowering {
 
   private lowerTypeNode(typeNode: ts.TypeNode | undefined, sourceFile: ts.SourceFile): IRType {
     if (!typeNode) return types.void();
+
+    // { [key: string]: T } and Record<string, T> are maps
+    if (ts.isTypeLiteralNode(typeNode) && typeNode.members.length === 1 && ts.isIndexSignatureDeclaration(typeNode.members[0])) {
+      const signature = typeNode.members[0];
+      const key = this.lowerTypeNode(signature.parameters[0]?.type, sourceFile);
+      return types.map(key, this.lowerTypeNode(signature.type, sourceFile));
+    }
+    if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName) && typeNode.typeName.text === 'Record' &&
+        typeNode.typeArguments?.length === 2) {
+      const key = this.lowerTypeNode(typeNode.typeArguments[0], sourceFile);
+      if (key.kind === 'primitive' && (key.type === PrimitiveType.String || key.type === PrimitiveType.Number)) {
+        return types.map(key, this.lowerTypeNode(typeNode.typeArguments[1], sourceFile));
+      }
+    }
 
     // Handle keyword types (number, string, boolean, void)
     switch (typeNode.kind) {
@@ -3650,6 +3695,11 @@ export class IRLowering {
           return types.void();
         }
         
+        // { [key: string]: T } is a map
+        const indexed = this.typeChecker.getIndexInfoOfType(tsType, ts.IndexKind.String);
+        if (indexed && properties.length === 0) {
+          return types.map(types.string(), this.convertTsTypeToIRType(indexed.type, visited));
+        }
         if (properties.length > 0) {
           const fields = properties.map(prop => {
             const propType = this.typeChecker.getTypeOfSymbolAtLocation(prop, prop.valueDeclaration!);

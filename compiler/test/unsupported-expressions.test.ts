@@ -11,7 +11,6 @@ describe('Expressions the compiler cannot translate', () => {
   const generate = (source: string) => () => cpp.generate(source, 'gc');
 
   it.each([
-    ['the groups of a match', "const m = /b/.exec('abc'); const g = m!.groups;", 'm!.groups'],
     ['a tuple with a rest element that is not the last', 'const t: [...string[], number] = [1];', '[...string[], number]'],
     ['a spread of a number', 'const n = 5; const b = [...(n as any)];', '...'],
     ['a method of an object literal that uses this', 'const o = { n: 1, f() { return this.n; } };', 'f()'],
