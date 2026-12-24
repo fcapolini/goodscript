@@ -258,6 +258,8 @@ class OwnershipModelBuilder {
     switch (name) {
       case 'Array':
       case 'ReadonlyArray':
+      case 'ArrayLike':
+      case 'Iterable':
       case 'Set':
       case 'ReadonlySet':
         return types.array(read(0));

@@ -40,6 +40,7 @@
 #include "gs_string_builder.hpp"
 #include "gs_array.hpp"
 #include "../shared/map.hpp"
+#include "../shared/iterable.hpp"
 #include "../gs_recursive.hpp"
 #include "../shared/iterator.hpp"
 #include "../shared/property.hpp"

@@ -103,6 +103,17 @@ Behaviour that matches JavaScript because of something the generated code relies
   (use `x86_64-windows-gnu`). C++ does not promise any order: the generated code built by hand with
   another compiler, GCC for one, may evaluate `f(next(), next())` the other way round.
 
+## `ArrayLike` and `Iterable`
+
+- Only an array or a string can be given as an `ArrayLike`: an object made by hand, such as
+  `{ length: 1, 0: 'a' }`, is refused.
+- Only an array, a set, a map, a string, a generator or an instance of a class with
+  `*[Symbol.iterator]()` can be given as an `Iterable`.
+- Giving a generator for an `Iterable` hands it over: the generator itself then has nothing left,
+  even if nothing has looped over the `Iterable`.
+- An `Iterable` can only be walked (`for`-`of`, `...`, `Array.from`, `new Set`). Calling its
+  `[Symbol.iterator]()` or printing it does not compile.
+
 ## Bytes (`Uint8Array`)
 
 - A `Uint8Array` is what `FileSystem.readBytes` gives, and can be read and passed to `writeBytes`.

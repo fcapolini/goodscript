@@ -788,7 +788,7 @@ export class CppCodegen {
     this.emit(`${returnType} ${this.sanitizeIdentifier(func.name)}(${params}) {`);
     this.indent++;
     this.emitCellParams(func.params);
-    this.generateFunctionBody(func.body, func.async, func.returnType.kind === 'generator');
+    this.generateFunctionBody(func.body, func.async, func.returnType.kind === 'generator' && !func.returnType.iterable);
     this.indent--;
     this.emit('}');
     
@@ -1064,7 +1064,7 @@ export class CppCodegen {
     this.emit(`${returnType} ${staticMod}${name}(${params}) {`);
     this.indent++;
     this.emitCellParams(method.params);
-    this.generateFunctionBody(method.body, method.async, method.returnType.kind === 'generator');
+    this.generateFunctionBody(method.body, method.async, method.returnType.kind === 'generator' && !method.returnType.iterable);
     this.indent--;
     this.emit('}');
 
@@ -1188,7 +1188,9 @@ export class CppCodegen {
                             stmt.variableType.kind === 'set' || 
                             stmt.variableType.kind === 'array' ||
                             stmt.variableType.kind === 'class' ||
-                            stmt.variableType.kind === 'struct';
+                            stmt.variableType.kind === 'struct' ||
+                            // reading a generator moves it on
+                            stmt.variableType.kind === 'generator';
         
         // Use const for immutable variables (const in source), but skip for object types
         const constQualifier = (stmt.mutable === false && !isObjectType) ? 'const ' : '';
@@ -2290,8 +2292,25 @@ export class CppCodegen {
           const element = this.elementCppType(expr.callee.typeArgs![0]);
           return `gs::Array<${element}>(static_cast<int>(${this.generateExpression(expr.arguments[0])}))`;
         }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_units') {
+          return `gs::units(${this.generateExpression(expr.arguments[0])})`;
+        }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_rawText') {
           return `gs::rawText(${expr.arguments.map(a => this.generateExpression(a)).join(', ')})`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_iterable') {
+          const element = this.generateCppType(expr.callee.typeArgs![0]);
+          return `gs::iterable<${element}>(${this.generateExpression(expr.arguments[0])})`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_iterableFrom') {
+          // the object is evaluated once, and asked for its items by each loop
+          const element = this.generateCppType(expr.callee.typeArgs![0]);
+          const items = expr.arguments[0] as Extract<IRExpression, { kind: 'call' }>;
+          const method = items.callee as Extract<IRExpression, { kind: 'memberAccess' }>;
+          const held: IRExpression = { kind: 'identifier', name: 'gs_source', type: method.object.type };
+          const call = this.generateExpression({ ...items, callee: { ...method, object: held } });
+          return `[&] { auto gs_source = ${this.generateExpression(method.object)}; ` +
+            `return gs::iterableFrom<${element}>([gs_source] { return ${call}; }); }()`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_toArray' && expr.arguments.length === 1) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
@@ -3255,6 +3274,7 @@ export class CppCodegen {
         return 'gs::BigInt';
       case 'generator':
         if (type.async) return `cppcoro::async_generator<${this.generateCppType(type.element)}>`;
+        if (type.iterable) return `gs::Iterable<${this.generateCppType(type.element)}>`;
         return `cppcoro::generator<${this.generateCppType(type.element)}>`;
       case 'promise':
         return `gs::Promise<${this.generateCppType(type.resultType)}>`;

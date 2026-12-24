@@ -29,6 +29,7 @@
 #include "../shared/error.hpp"
 #include "../shared/promise.hpp"  // Promise wrapper for async operations
 #include "../shared/iterator.hpp"
+#include "../shared/iterable.hpp"
 #include "../shared/timer.hpp"
 #include "../shared/process.hpp"
 #include "../shared/console.hpp"

@@ -26,6 +26,7 @@ function isAmbient(node: ts.Statement): boolean {
 function isValueType(type: IRType): boolean {
   // Arrays, maps and the like are handles with no null of their own
   if (['array', 'map', 'set', 'tuple', 'promise', 'regexp', 'bigint', 'struct'].includes(type.kind)) return true;
+  if (type.kind === 'generator' && type.iterable) return true;
   // A T may turn out to be anything, so room has to be made for nothing
   if (type.kind === 'typeParam' && !type.constraint) return true;
   // Error is held as a value of the runtime's
@@ -261,6 +262,85 @@ export class IRLowering {
     const symbol = this.typeChecker.getNonNullableType(type).symbol;
     return symbol?.name === 'Uint8Array' &&
       !!symbol.declarations?.every(d => d.getSourceFile().isDeclarationFile);
+  }
+
+  /** The language's ArrayLike<T> itself (not one of several types, as Array.from takes) */
+  private arrayLikeElement(type: ts.Type): ts.Type | undefined {
+    const present = this.typeChecker.getNonNullableType(type);
+    const symbol = present.symbol;
+    if (symbol?.name !== 'ArrayLike' || !symbol.declarations?.every(d => d.getSourceFile().isDeclarationFile)) return undefined;
+    return this.typeChecker.getIndexTypeOfType(present, ts.IndexKind.Number);
+  }
+
+  /**
+   * An ArrayLike<T> is held as an array. What is given for one has to be an array already,
+   * or a string, whose characters are put in one
+   */
+  private asArrayLike(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
+    const wanted = this.typeChecker.getContextualType(node);
+    if (!wanted || !this.arrayLikeElement(wanted)) return value;
+    const given = presentType(value.type);
+    if (given.kind === 'array' || this.arrayLikeElement(this.typeChecker.getTypeAtLocation(node))) return value;
+    if (this.isCharacters(this.typeChecker.getTypeAtLocation(node)) && !isOptionalType(value.type)) {
+      const list = types.array(types.string());
+      const callee = expr.variable('gs_units', 0, types.function([value.type], list));
+      return expr.call(callee, [value], list);
+    }
+    if (value.kind === 'literal' && value.value === null) return value;
+    this.unsupported(node, sourceFile, 'only an array or a string can be given as an ArrayLike');
+  }
+
+  /** The element of the library's Iterable<T>, if that is what the type is */
+  private iterableElement(type: ts.Type): ts.Type | undefined {
+    const present = this.typeChecker.getNonNullableType(type);
+    const symbol = present.symbol;
+    if (symbol?.name !== 'Iterable' || !symbol.declarations?.every(d => d.getSourceFile().isDeclarationFile)) return undefined;
+    return this.typeChecker.getTypeArguments(present as ts.TypeReference)[0];
+  }
+
+  /**
+   * A parameter of a library function written as Iterable or ArrayLike takes what that
+   * function takes, which is lowered for the function itself
+   */
+  private isForLibrary(node: ts.Expression): boolean {
+    const call = node.parent;
+    if (!(ts.isCallExpression(call) || ts.isNewExpression(call))) return false;
+    const at = call.arguments?.indexOf(node) ?? -1;
+    const declaration = at < 0 ? undefined : this.typeChecker.getResolvedSignature(call)?.declaration;
+    if (!declaration || !declaration.getSourceFile().isDeclarationFile) return false;
+    const parameter = (declaration as ts.SignatureDeclaration).parameters[at];
+    return /Iterable|ArrayLike/.test(parameter?.type?.getText() ?? '');
+  }
+
+  /** What is given for an Iterable<T> is wrapped, so that a loop need not know what it was */
+  private asIterable(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
+    const wanted = this.typeChecker.getContextualType(node);
+    const element = wanted && this.iterableElement(wanted);
+    if (!element || this.isForLibrary(node)) return value;
+    if (value.kind === 'literal' && (value.value === null || value.value === undefined)) return value;
+    const item = this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element));
+    const result: IRType = { kind: 'generator', element: item, iterable: true };
+    const wrap = (name: string, given: IRExpr) => {
+      const callee = { ...expr.variable(name, 0, types.function([given.type], result)), typeArgs: [item] };
+      return expr.call(callee as IRExpr, [given], result);
+    };
+    const own = this.walked(node, value);
+    if (own !== value) return wrap('gs_iterableFrom', own);
+    // Something that may be missing is wrapped when it is there. A generator that may be is
+    // moved on by reading it, so it cannot be taken out of where it is
+    const given = presentType(value.type);
+    const optional = isOptionalType(value.type);
+    if (given.kind === 'generator' && given.iterable && optional) return value;
+    if (given.kind === 'array' || given.kind === 'set' || given.kind === 'map' || (given.kind === 'generator' && !optional) ||
+        this.isCharacters(this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node)))) {
+      const wrapped = wrap('gs_iterable', value);
+      return optional ? { ...wrapped, type: optionalOf(result) } : wrapped;
+    }
+    this.unsupported(node, sourceFile, 'only an array, a set, a map, a string or a generator can be given as an Iterable');
+  }
+
+  private isCharacters(type: ts.Type): boolean {
+    return type.isUnion() ? type.types.every(t => this.isCharacters(t)) : !!(type.flags & ts.TypeFlags.StringLike);
   }
 
   /**
@@ -817,7 +897,12 @@ export class IRLowering {
     const root = ts.isMethodDeclaration(node) ? this.thisRoot(node) : undefined;
     if (root && root !== node.parent) return types.class(root.name!.text, Ownership.Own);
     const signature = !node.type && this.typeChecker.getSignatureFromDeclaration(node);
-    if (!signature) return this.lowerTypeNode(node.type, sourceFile);
+    if (!signature) {
+      const written = this.lowerTypeNode(node.type, sourceFile);
+      // A function* declared Iterable<T> gives a generator, which is wrapped where one is wanted
+      const gives = written.kind === 'generator' && written.iterable && 'asteriskToken' in node && node.asteriskToken;
+      return gives ? { kind: 'generator', element: written.element } : written;
+    }
     const inferred = this.typeChecker.getReturnTypeOfSignature(signature);
     // `return x ? 1 : 2` is inferred as 1 | 2, which is just a number here
     return this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(inferred));
@@ -2002,7 +2087,7 @@ export class IRLowering {
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
     const value = this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
-    const guarded = this.asGuarded(node, value);
+    const guarded = this.asIterable(node, this.asArrayLike(node, this.asGuarded(node, value), sourceFile), sourceFile);
     // (an element past the end, returned where nothing may be, is nothing)
     return this.asShown(node, this.returnedMissing(node) ? this.orMissing(node, guarded, sourceFile) : guarded, sourceFile);
   }
@@ -3643,7 +3728,7 @@ export class IRLowering {
   private elementsHeld(node: ts.ElementAccessExpression): 'positions' | 'map' | undefined {
     if (this.isCharacterRead(node)) return 'positions';
     const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
-    if (this.typeChecker.isArrayType(owner)) return 'positions';
+    if (this.typeChecker.isArrayType(owner) || this.arrayLikeElement(owner)) return 'positions';
     return this.convertTsTypeToIRType(owner).kind === 'map' ? 'map' : undefined;
   }
 
@@ -4816,9 +4901,17 @@ export class IRLowering {
       if (name === 'RegExp') return { kind: 'regexp' };
       if (name === 'RegExpExecArray' || name === 'RegExpMatchArray') return types.array(types.string());
 
+      if (name === 'ArrayLike' && typeNode.typeArguments?.length === 1 &&
+          this.arrayLikeElement(this.typeChecker.getTypeFromTypeNode(typeNode))) {
+        return types.array(this.lowerTypeNode(typeNode.typeArguments[0], sourceFile), Ownership.Value);
+      }
+
       // A generator: the sequence a function* gives
-      if (['Generator', 'IterableIterator', 'Iterable', 'IterableIterator'].includes(name) && typeNode.typeArguments?.length) {
-        return { kind: 'generator', element: this.lowerTypeNode(typeNode.typeArguments[0], sourceFile) };
+      if (['Generator', 'IterableIterator', 'Iterable'].includes(name) && typeNode.typeArguments?.length) {
+        return {
+          kind: 'generator', element: this.lowerTypeNode(typeNode.typeArguments[0], sourceFile),
+          ...(this.iterableElement(this.typeChecker.getTypeFromTypeNode(typeNode)) ? { iterable: true } : {}),
+        };
       }
       if (['AsyncGenerator', 'AsyncIterableIterator', 'AsyncIterable'].includes(name) && typeNode.typeArguments?.length) {
         return { kind: 'generator', element: this.lowerTypeNode(typeNode.typeArguments[0], sourceFile), async: true };
@@ -5127,6 +5220,8 @@ export class IRLowering {
     const runtime = this.runtimeType(tsType, visited);
     if (runtime) return runtime;
     if (tsType.symbol?.name === 'Uint8Array' && this.isBytes(tsType)) return types.array(types.number());
+    const listed = tsType.symbol?.name === 'ArrayLike' && this.arrayLikeElement(tsType);
+    if (listed) return types.array(this.convertTsTypeToIRType(listed, visited));
 
     // Check for custom GoodScript types by name FIRST
     const typeName = this.typeChecker.typeToString(tsType);
@@ -5256,6 +5351,11 @@ export class IRLowering {
         ...(tsType.symbol.name.startsWith('Async') ? { async: true } : {}),
         element: element ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element), visited) : types.void(),
       };
+    }
+
+    const iterated = this.iterableElement(tsType);
+    if (iterated) {
+      return { kind: 'generator', element: this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(iterated), visited), iterable: true };
     }
 
     if (tsType.symbol?.name === 'RegExp') return { kind: 'regexp' };

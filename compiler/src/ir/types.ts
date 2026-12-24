@@ -40,7 +40,7 @@ export type IRType =
   | { kind: 'tuple'; elements: IRType[]; rest?: boolean }  // rest: the last element is an array of all the values from there on
   | { kind: 'bigint' }  // an integer of any size
   | { kind: 'regexp' }  // a regular expression, a handle like in JavaScript
-  | { kind: 'generator'; element: IRType; async?: boolean }  // what a function* gives: a sequence made as it is read
+  | { kind: 'generator'; element: IRType; async?: boolean; iterable?: boolean }  // what a function* gives: a sequence made as it is read. Or, with iterable, an Iterable<T>: anything that can be walked
   | { kind: 'typeParam'; name: string; constraint?: IRType }  // T inside a generic function
   | { kind: 'object' };  // any object, whatever it is: the type `object`
 

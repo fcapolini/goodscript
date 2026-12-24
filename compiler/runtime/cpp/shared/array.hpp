@@ -829,6 +829,13 @@ Array<T> toArray(C&& source) {
   return out;
 }
 
+/** A string given as an ArrayLike: one string for each UTF-16 unit, as `text[i]` reads it */
+inline Array<String> units(const String& text) {
+  Array<String> out;
+  for (int i = 0; i < text.length(); ++i) out.push(text.charAt(i));
+  return out;
+}
+
 /** `[...text]`: one string for each code point, a surrogate pair staying together */
 template<typename T>
 Array<T> toArray(const String& text) {

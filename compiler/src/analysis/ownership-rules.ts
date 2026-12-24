@@ -34,7 +34,7 @@ type Shape =
   | { ref: Kind }
   | { elements: Shape | undefined; fresh?: boolean };
 
-const LIBRARY_CONTAINERS = new Set(['Array', 'ReadonlyArray', 'Set', 'ReadonlySet']);
+const LIBRARY_CONTAINERS = new Set(['Array', 'ReadonlyArray', 'ArrayLike', 'Iterable', 'Set', 'ReadonlySet']);
 const LIBRARY_MAPS = new Set(['Map', 'ReadonlyMap', 'WeakMap', 'Record']);
 
 /** Methods that put their arguments into the container */

@@ -154,7 +154,8 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
   /** May what is read from here not be there, though its type does not say so? */
   const holdsElements = (object: ts.Expression): boolean => {
     const type = checker.getNonNullableType(checker.getTypeAtLocation(object));
-    return checker.isArrayType(type) || !!(type.flags & ts.TypeFlags.StringLike) || !!type.getStringIndexType();
+    return checker.isArrayType(type) || type.symbol?.name === 'ArrayLike' ||
+      !!(type.flags & ts.TypeFlags.StringLike) || !!type.getStringIndexType();
   };
 
   const saysAbsent = (name: ts.Node): boolean => {
