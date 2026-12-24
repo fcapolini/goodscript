@@ -56,7 +56,7 @@ console.log("\n6. Append with matching encoding:");
 FileSystem.writeText("log.txt", "Entry 1: Start\n", "utf-8");
 FileSystem.appendText("log.txt", "Entry 2: Processing\n", "utf-8");
 FileSystem.appendText("log.txt", "Entry 3: Complete\n", "utf-8");
-const logContent = FileSystem.readText("log.txt");
+const logContent: string = FileSystem.readText("log.txt");
 console.log("  Log entries:");
 const lines = logContent.split("\n");
 for (const line of lines) {

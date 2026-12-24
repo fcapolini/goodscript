@@ -1,6 +1,8 @@
 // Example: String Operations
 // Shows string manipulation methods
 
+import type { integer } from 'goodscript';
+
 const text = "  Hello, GoodScript!  ";
 console.log("Original:", text);
 

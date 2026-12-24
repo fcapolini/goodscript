@@ -1,6 +1,8 @@
 // Date.now() demonstration
 // Tests timing measurement in GoodScript
 
+import type { integer } from 'goodscript';
+
 function fibonacci(n: integer): integer {
   if (n <= 1) {
     return n;

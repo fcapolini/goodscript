@@ -1,6 +1,8 @@
 // Example: Variables and Types
 // Shows basic type declarations and type inference
 
+import type { integer, integer53 } from 'goodscript';
+
 // Explicit type annotations
 const message: string = "Hello, GoodScript!";
 const count: number = 42;

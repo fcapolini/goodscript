@@ -1,6 +1,8 @@
 // Example: Async/Await
 // Shows asynchronous programming with Promises
 
+import type { integer } from 'goodscript';
+
 // Async function that simulates a delay
 async function delay(ms: number): Promise<void> {
   return Promise.resolve(undefined);
@@ -48,14 +50,14 @@ async function main(): Promise<void> {
     const age = await fetchUserAge(1);
     console.log("User 1 age:", age);
   } catch (e) {
-    console.log("Error:", e.message);
+    console.log("Error:", (e as Error).message);
   }
   
   try {
     const age = await fetchUserAge(999);
     console.log("Unknown user age:", age);
   } catch (e) {
-    console.log("Expected error:", e.message);
+    console.log("Expected error:", (e as Error).message);
   }
   
   console.log("All async operations complete!");

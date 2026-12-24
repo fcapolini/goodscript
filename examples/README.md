@@ -18,6 +18,20 @@ pnpm install
 pnpm build
 ```
 
+## Opening an Example in an Editor
+
+The examples import types such as `integer` from the `goodscript` package. To open a copy of one
+in your own editor, install the package in it, which `gsc` itself does not need for a native build:
+
+```bash
+npm install --save-dev goodscript
+```
+
+Each example's `tsconfig.json` sets TypeScript to strict mode, as the editor checks it, and
+`goodscript.target` to `cpp`. `10-file-io/src/native.d.ts` tells the editor about `FileSystem`,
+which a native program has without importing it; that example also leaves out TypeScript's browser
+library, which has a `FileSystem` of its own.
+
 ## Running Examples
 
 Each example can be compiled and run using the GoodScript CLI:

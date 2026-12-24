@@ -1,6 +1,8 @@
 // Example: Classes and Methods
 // Shows class declarations, constructors, methods, and inheritance
 
+import type { integer } from 'goodscript';
+
 // Base class
 class Person {
   name: string;

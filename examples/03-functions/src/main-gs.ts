@@ -1,6 +1,8 @@
 // Example: Functions and Arrow Functions
 // Shows function declarations, arrow functions, and lambdas
 
+import type { integer } from 'goodscript';
+
 // Regular function
 function add(a: number, b: number): number {
   return a + b;

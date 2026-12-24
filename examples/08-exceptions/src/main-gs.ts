@@ -20,7 +20,7 @@ try {
   const result2 = riskyOperation(-5);
   console.log("This won't print");
 } catch (e) {
-  console.log("Caught error:", e.message);
+  console.log("Caught error:", (e as Error).message);
 }
 
 // Try-catch-finally
@@ -30,7 +30,7 @@ try {
   const result = riskyOperation(0);
   console.log("Result:", result);
 } catch (e) {
-  console.log("Error caught:", e.message);
+  console.log("Error caught:", (e as Error).message);
 } finally {
   console.log("Finally block always runs");
 }
@@ -44,7 +44,7 @@ for (const val of values) {
     const result = riskyOperation(val);
     console.log(`  riskyOperation(${val}) = ${result}`);
   } catch (e) {
-    console.log(`  riskyOperation(${val}) failed: ${e.message}`);
+    console.log(`  riskyOperation(${val}) failed: ${(e as Error).message}`);
   }
 }
 
