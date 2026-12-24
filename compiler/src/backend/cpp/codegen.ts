@@ -3238,6 +3238,7 @@ export class CppCodegen {
         // (C++ has no tuple of nothing: a void element, as of Promise.all, is an empty value)
         return `std::tuple<${type.elements.map(e => this.isVoidType(e) ? 'std::monostate' : this.generateCppType(e)).join(', ')}>`;
       case 'struct':
+        if (type.runtime) return type.runtime;
         if (type.settled) return `gs::Settled<${this.generateCppType(type.settled)}>`;
         return this.getOrCreateStructType(type.fields);
       case 'array':

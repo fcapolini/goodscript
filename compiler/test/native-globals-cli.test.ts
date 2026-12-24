@@ -1,0 +1,101 @@
+/**
+ * The globals a native program has without importing them: what they give is typed, so
+ * that it can be read without writing the type out. Built by `gsc`, since what it declares
+ * to the program is the point.
+ */
+
+import { execFile, execFileSync } from 'child_process';
+import * as fs from 'fs';
+import { createServer } from 'http';
+import * as os from 'os';
+import * as path from 'path';
+import { promisify } from 'util';
+import { afterAll, describe, expect, it } from 'vitest';
+import { compileCommand } from '../src/cli/commands.js';
+
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-globals-'));
+afterAll(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+async function build(source: string, mode: 'gc' | 'ownership'): Promise<string> {
+  const at = fs.mkdtempSync(path.join(directory, 'case-'));
+  const file = path.join(at, 'main-gs.ts');
+  fs.writeFileSync(file, source);
+  const binary = path.join(at, 'app');
+  const result = await compileCommand({
+    files: [file], gsTarget: 'cpp', gsMemory: mode, outDir: path.join(at, 'out'), output: binary,
+  });
+  expect(result.errors).toEqual([]);
+  return binary;
+}
+
+async function run(source: string, mode: 'gc' | 'ownership'): Promise<string[]> {
+  const binary = await build(source, mode);
+  return execFileSync(binary, { cwd: path.dirname(binary), encoding: 'utf-8' }).trimEnd().split('\n');
+}
+
+describe.each(['gc', 'ownership'] as const)('native globals (%s)', mode => {
+  it('types what FileSystem and FileSystemAsync give', async () => {
+    expect(await run(`
+FileSystem.writeText('a.txt', 'one\\ntwo');
+const text = FileSystem.readText('a.txt');
+for (const line of text.split('\\n')) console.log(line.length, line.toUpperCase());
+FileSystem.mkdir('d');
+FileSystem.writeText('d/x', '1');
+const names = FileSystem.readDir('d');
+console.log(names.length, names.join(',').length);
+async function main(): Promise<void> {
+  const again = await FileSystemAsync.readText('a.txt');
+  console.log(again.length, again.indexOf('two'));
+}
+main();
+`, mode)).toEqual(['3 ONE', '3 TWO', '1 1', '7 4']);
+  }, 120000);
+
+  it('takes FileStat and FileType by name', async () => {
+    expect(await run(`
+function latest(paths: string[]): FileStat | null {
+  let found: FileStat | null = null;
+  for (const p of paths) if (FileSystem.exists(p)) found = FileSystem.stat(p);
+  return found;
+}
+function describe(s?: FileStat): string { return s ? 'size ' + s.size : 'none'; }
+FileSystem.writeText('a.txt', 'abc');
+const all: FileStat[] = [FileSystem.stat('a.txt')];
+const one = latest(['a.txt']);
+console.log(all.length, all[0].size, all[0].path, all[0].type === FileType.File);
+if (one !== null) console.log(describe(one), describe(), latest([])?.size);
+`, mode)).toEqual(['1 3 a.txt true', 'size 3 none undefined']);
+  }, 120000);
+
+  it('types what HTTP and HTTPAsync give, and takes HttpResponse by name', async () => {
+    const web = createServer((_, res) => res.end('hello'));
+    await new Promise<void>(resolve => web.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(web.address() as { port: number }).port}/`;
+    try {
+      const binary = await build(`
+function show(r: HttpResponse): void { console.log(r.status, r.body.length, r.headers.has('content-length')); }
+async function main(): Promise<void> {
+  show(await HTTPAsync.fetch('${url}'));
+}
+const reply = HTTP.syncFetch('${url}');
+console.log(reply.body.toUpperCase());
+main();
+`, mode);
+      const { stdout } = await promisify(execFile)(binary);
+      expect(stdout.trimEnd().split('\n')).toEqual(['HELLO', '200 5 true']);
+    } finally {
+      web.closeAllConnections();
+      web.close();
+    }
+  }, 120000);
+
+  it('leaves a program its own types of those names', async () => {
+    expect(await run(`
+interface HttpResponse { code: number }
+interface FileStat { name: string }
+const reply: HttpResponse = { code: 7 };
+const file: FileStat = { name: 'n' };
+console.log(reply.code, file.name);
+`, mode)).toEqual(['7 n']);
+  }, 120000);
+});

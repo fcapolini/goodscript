@@ -27,7 +27,8 @@ export function checkedProgram(program: ts.Program): ts.Program {
     paths: { goodscript: [GOODSCRIPT_TYPES] },
   };
   return ts.createProgram(
-    [...program.getRootFileNames().filter(name => name !== NATIVE_TYPES), CHECK_TYPES], options, hostWithout(declaredBy(program), options)
+    [...program.getRootFileNames().filter(name => name !== NATIVE_TYPES), NATIVE_TYPES, CHECK_TYPES], options,
+    hostWithout(declaredBy(program), options)
   );
 }
 
@@ -56,12 +57,12 @@ function declaredBy(program: ts.Program): Set<string> {
     .flatMap(name => program.getSourceFile(name)?.statements.flatMap(namesOf) ?? []));
 }
 
-/** Reads CHECK_TYPES leaving out what the program declares for itself */
+/** Reads CHECK_TYPES and NATIVE_TYPES leaving out what the program declares for itself */
 function hostWithout(names: Set<string>, options: ts.CompilerOptions): ts.CompilerHost {
   const host = packageHost(options, true);
   const read = host.getSourceFile.bind(host);
   host.getSourceFile = (fileName, version, ...rest) => {
-    if (fileName !== CHECK_TYPES) return read(fileName, version, ...rest);
+    if (fileName !== CHECK_TYPES && fileName !== NATIVE_TYPES) return read(fileName, version, ...rest);
     const all = ts.createSourceFile(fileName, ts.sys.readFile(fileName)!, version, true);
     const kept = all.statements.filter(s => !namesOf(s).some(name => names.has(name)));
     return ts.createSourceFile(fileName, kept.map(s => s.getText()).join('\n'), version, true);

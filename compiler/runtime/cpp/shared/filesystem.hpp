@@ -149,11 +149,9 @@ namespace detail {
 /**
  * File type enumeration
  */
-enum class FileType {
-  File,
-  Directory,
-  Symlink,
-  Unknown
+struct FileType {
+  // Numbers, as the members of the TypeScript enum are
+  static constexpr double File = 0, Directory = 1, Symlink = 2, Unknown = 3;
 };
 
 /**
@@ -161,7 +159,7 @@ enum class FileType {
  */
 struct FileInfo {
   gs::String path;
-  FileType type;
+  double type;  // one of FileType's
   int64_t size;
   double modified; // Unix timestamp in milliseconds
 };

@@ -4683,6 +4683,8 @@ export class IRLowering {
       if (name === 'boolean') return types.boolean();
       if (name === 'void') return types.void();
 
+      const runtime = this.typeChecker && this.runtimeType(this.typeChecker.getTypeFromTypeNode(typeNode));
+      if (runtime) return runtime;
       // An enum is the number or string its members stand for
       const named = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
       // An interface no class implements describes the shape of an object: it is that shape
@@ -5015,6 +5017,23 @@ export class IRLowering {
     return undefined;
   }
 
+  /**
+   * FileStat and HttpResponse as runtime.d.ts declares them are structs of the runtime's.
+   * A program's own type of the same name is not.
+   */
+  private runtimeType(type: ts.Type, visited: Set<ts.Type> = new Set()): IRType | undefined {
+    const symbol = type.symbol;
+    const cpp = symbol && { FileStat: 'gs::FileInfo', HttpResponse: 'gs::http::HttpResponse' }[symbol.name];
+    const ofRuntime = cpp && symbol.declarations?.every(d =>
+      d.getSourceFile().isDeclarationFile && d.getSourceFile().fileName.endsWith('/types/runtime.d.ts'));
+    if (!ofRuntime) return undefined;
+    const fields = type.getProperties().map(property => ({
+      name: property.getName(),
+      type: this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbol(property), visited),
+    }));
+    return { ...types.struct(fields), runtime: cpp } as IRType;
+  }
+
   private convertTsTypeToIRType(tsType: ts.Type, visited: Set<ts.Type> = new Set()): IRType {
     // (what awaiting a T gives, in a generic function, is the T)
     if (tsType.aliasSymbol?.name === 'Awaited' && tsType.aliasTypeArguments?.length === 1) {
@@ -5022,6 +5041,8 @@ export class IRLowering {
     }
     const settled = this.settledResult(tsType, visited);
     if (settled) return settled;
+    const runtime = this.runtimeType(tsType, visited);
+    if (runtime) return runtime;
 
     // Check for custom GoodScript types by name FIRST
     const typeName = this.typeChecker.typeToString(tsType);

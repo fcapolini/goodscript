@@ -281,9 +281,11 @@ async function compileToBinary(
   
   // Detect which features are used in the generated code
   const cppCode = Array.from(sources.values()).join('\n');
-  const usesHTTP = cppCode.includes('gs::http::HTTP') || cppCode.includes('gs::http::HTTPAsync');
+  // (HTTP, HTTPAsync and HttpResponse)
+  const usesHTTP = cppCode.includes('gs::http::H');
   const usesRegExp = cppCode.includes('gs::RegExp');
-  const usesFileSystem = cppCode.includes('gs::FileSystem');
+  // (FileSystem, FileSystemAsync, FileType and FileStat, which is gs::FileInfo)
+  const usesFileSystem = cppCode.includes('gs::File');
   
   const compileOptions: ZigCompileOptions = {
     sources,
@@ -424,9 +426,10 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
   };
   
   // Only a native build takes a package's native source: JavaScript runs what was built
-  return options.gsTarget === 'cpp'
-    ? ts.createProgram([...files, OWNERSHIP_TYPES, NATIVE_TYPES], compilerOptions, packageHost(compilerOptions))
-    : ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions);
+  if (options.gsTarget !== 'cpp') return ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions);
+  // No browser globals: a native program has none, and one (FileSystem) would hide its own
+  const native: ts.CompilerOptions = { ...compilerOptions, lib: ['lib.es2023.d.ts'], types: [] };
+  return ts.createProgram([...files, OWNERSHIP_TYPES, NATIVE_TYPES], native, packageHost(native));
 }
 
 /**

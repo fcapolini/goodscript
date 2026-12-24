@@ -155,11 +155,10 @@ export declare class JSON {
  * What kind of thing a path names
  */
 export declare enum FileType {
-  File,
-  Directory,
-  Symlink,
-  Unknown
-}
+  File = 0,
+  Directory = 1,
+  Symlink = 2,
+  Unknown = 3}
 
 /**
  * File statistics structure

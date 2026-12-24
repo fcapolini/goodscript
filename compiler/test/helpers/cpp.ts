@@ -112,7 +112,7 @@ export class CppHarness {
     const code = fs.readdirSync(out).filter(f => /\.[ch]pp$/.test(f))
       .map(f => fs.readFileSync(path.join(out, f), 'utf8')).join('\n');
     return [
-      ...(code.includes('gs::FileSystem') ? ['-DGS_ENABLE_FILESYSTEM'] : []),
+      ...(code.includes('gs::File') ? ['-DGS_ENABLE_FILESYSTEM'] : []),
       ...(code.includes('gs::http::') ? ['-DGS_ENABLE_HTTP'] : []),
     ];
   }
