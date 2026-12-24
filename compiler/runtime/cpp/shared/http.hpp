@@ -46,6 +46,14 @@ struct HttpResponse {
   HttpResponse() : status(0) {}
 };
 
+/** What syncFetch and fetch may be told, as runtime.d.ts declares it (and in that order) */
+struct HttpOptions {
+  std::optional<gs::String> method;
+  std::optional<gs::Map<gs::String, gs::String>> headers;
+  std::optional<gs::String> body;
+  std::optional<double> timeout;
+};
+
 // --- request(): what @goodscript/http is written over -----------------------------------
 //
 // It does what `fetch` does with the same arguments: any method and headers, a timeout for
@@ -297,6 +305,16 @@ inline Sent posted(const gs::String& url, const gs::String& body, const gs::Stri
   return out;
 }
 
+/** A GET of the URL, unless the options say otherwise */
+inline Sent asked(const gs::String& url, const std::optional<HttpOptions>& options) {
+  if (!options) return plain("GET", url);
+  Sent out = sent(options->method.value_or(gs::String("GET")), url,
+                  options->headers.value_or(gs::Map<gs::String, gs::String>()),
+                  options->body.value_or(gs::String("")), options->timeout.value_or(0));
+  if (out.timeout == 0) out.timeout = plain("GET", url).timeout;
+  return out;
+}
+
 inline gs::Promise<HttpResponse> later(Sent sent) {
   auto received = co_await gs::inBackground<Received>([sent] { return perform(sent); });
   co_return required(received);
@@ -317,11 +335,11 @@ public:
   }
 
   /**
-   * A GET of the URL, following redirects
+   * A GET of the URL, or what the options ask for, following redirects
    * @throws gs::Error if there is no response
    */
-  static HttpResponse syncFetch(const gs::String& url) {
-    return exchange::required(exchange::perform(exchange::plain("GET", url)));
+  static HttpResponse syncFetch(const gs::String& url, const std::optional<HttpOptions>& options = std::nullopt) {
+    return exchange::required(exchange::perform(exchange::asked(url, options)));
   }
 
   /**
@@ -355,8 +373,8 @@ public:
   }
 
   /** As HTTP::syncFetch, on a thread of its own */
-  static gs::Promise<HttpResponse> fetch(const gs::String& url) {
-    return exchange::later(exchange::plain("GET", url));
+  static gs::Promise<HttpResponse> fetch(const gs::String& url, const std::optional<HttpOptions>& options = std::nullopt) {
+    return exchange::later(exchange::asked(url, options));
   }
 
   /** As HTTP::post, on a thread of its own */

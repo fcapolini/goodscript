@@ -138,6 +138,46 @@ main();
     }
   }, 120000);
 
+  it('asks what the options of syncFetch and fetch say', async () => {
+    const web = createServer((req, res) => {
+      let body = '';
+      req.on('data', data => { body += data; });
+      req.on('end', () => {
+        const answer = () => res.end(`${req.method} ${req.headers['x-a'] ?? '-'} ${body || '-'}`);
+        if (req.url === '/slow') setTimeout(answer, 2000);
+        else answer();
+      });
+    });
+    await new Promise<void>(resolve => web.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(web.address() as { port: number }).port}/`;
+    try {
+      const binary = await build(`
+const url = '${url}';
+const headers = new Map<string, string>();
+headers.set('X-A', '1');
+console.log(HTTP.syncFetch(url).body);
+console.log(HTTP.syncFetch(url, {}).body);
+console.log(HTTP.syncFetch(url, { method: 'PUT', headers, body: 'b', timeout: 5000 }).body);
+const options: HttpOptions = { method: 'DELETE' };
+console.log(HTTP.syncFetch(url, options).body);
+function get(given?: HttpOptions): string { return HTTP.syncFetch(url, given).body; }
+console.log(get(), get({ body: 'z', method: 'POST' }));
+try { HTTP.syncFetch(url + 'slow', { timeout: 50 }); } catch { console.log('timed out'); }
+async function main(): Promise<void> {
+  const reply = await HTTPAsync.fetch(url, { method: 'POST', body: 'q' });
+  console.log(reply.body, options.method);
+}
+main();
+`, mode);
+      const { stdout } = await promisify(execFile)(binary);
+      expect(stdout.trimEnd().split('\n')).toEqual(
+        ['GET - -', 'GET - -', 'PUT 1 b', 'DELETE - -', 'GET - - POST - z', 'timed out', 'POST - q DELETE']);
+    } finally {
+      web.closeAllConnections();
+      web.close();
+    }
+  }, 120000);
+
   it('leaves a program its own types of those names', async () => {
     expect(await run(`
 interface HttpResponse { code: number }

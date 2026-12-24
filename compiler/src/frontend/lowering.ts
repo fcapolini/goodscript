@@ -692,6 +692,7 @@ export class IRLowering {
   /** An Error, Date and the like, for which no C++ type can be written yet */
   private isBuiltInObject(node: ts.VariableDeclaration, type: IRType): boolean {
     if (type.kind !== 'struct' && type.kind !== 'class' && type.kind !== 'interface') return false;
+    if (type.kind === 'struct' && type.runtime) return false;  // (which has a name)
     const symbol = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node)).symbol;
     return !!symbol?.declarations?.some(d => d.getSourceFile().isDeclarationFile);
   }
@@ -5066,18 +5067,21 @@ export class IRLowering {
   }
 
   /**
-   * FileStat and HttpResponse as runtime.d.ts declares them are structs of the runtime's.
+   * FileStat, HttpResponse and HttpOptions as runtime.d.ts declares them are structs of the runtime's.
    * A program's own type of the same name is not.
    */
   private runtimeType(type: ts.Type, visited: Set<ts.Type> = new Set()): IRType | undefined {
     const symbol = type.symbol;
-    const cpp = symbol && { FileStat: 'gs::FileInfo', HttpResponse: 'gs::http::HttpResponse' }[symbol.name];
+    const cpp = symbol && {
+      FileStat: 'gs::FileInfo', HttpResponse: 'gs::http::HttpResponse', HttpOptions: 'gs::http::HttpOptions',
+    }[symbol.name];
     const ofRuntime = cpp && symbol.declarations?.every(d =>
       d.getSourceFile().isDeclarationFile && d.getSourceFile().fileName.endsWith('/types/runtime.d.ts'));
     if (!ofRuntime) return undefined;
     const fields = type.getProperties().map(property => ({
       name: property.getName(),
       type: this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbol(property), visited),
+      ...(property.flags & ts.SymbolFlags.Optional && { optional: true }),
     }));
     return { ...types.struct(fields), runtime: cpp } as IRType;
   }
