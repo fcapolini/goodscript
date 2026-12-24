@@ -124,6 +124,10 @@ public:
   [[noreturn]] void gs_raise() const override { throw *this; }
 };
 
+namespace detail {
+inline void throwEmptyReduce() { throw TypeError(String("Reduce of empty array with no initial value")); }
+}  // namespace detail
+
 /**
  * SyntaxError - parsing/syntax errors
  */

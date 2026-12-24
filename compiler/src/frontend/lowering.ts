@@ -212,6 +212,7 @@ export class IRLowering {
     this.ownershipLookup = undefined;
     this.programClassNames = new Set();
     this.findNominalInterfaces(program);
+    this.refuseSelfHolding(program);
     const modules: IRModule[] = [];
 
     for (const sourceFile of program.getSourceFiles()) {
@@ -221,6 +222,51 @@ export class IRLowering {
     }
 
     return { modules };
+  }
+
+  /**
+   * A plain object is a value, so one of a type that holds itself (a tree, a list of links) has
+   * no size C++ can give it. A class is held by reference, and can
+   */
+  private refuseSelfHolding(program: ts.Program): void {
+    const own = (type: ts.Type) => !!type.symbol?.declarations?.some(d => !d.getSourceFile().isDeclarationFile &&
+      (ts.isInterfaceDeclaration(d) && !this.nominalInterfaces.has(d) || ts.isTypeLiteralNode(d)));
+    /** The types that a value of this one has inside it */
+    const held = (type: ts.Type): readonly ts.Type[] => {
+      if (type.isUnion()) return type.types;
+      if (!(type.flags & ts.TypeFlags.Object)) return [];
+      if (this.typeChecker.isArrayType(type) || this.typeChecker.isTupleType(type) ||
+          ['Map', 'Set'].includes(type.symbol?.name ?? '')) {
+        return this.typeChecker.getTypeArguments(type as ts.TypeReference);
+      }
+      const indexed = type.getStringIndexType();
+      if (!own(type)) return indexed ? [indexed] : [];
+      const fields = type.getProperties().filter(p => !(p.flags & ts.SymbolFlags.Method))
+        .map(p => this.typeChecker.getTypeOfSymbol(p))
+        .filter(t => this.typeChecker.getNonNullableType(t).getCallSignatures().length === 0);
+      return indexed ? [...fields, indexed] : fields;
+    };
+    const visit = (node: ts.Node, sourceFile: ts.SourceFile): void => {
+      if ((ts.isInterfaceDeclaration(node) && !this.nominalInterfaces.has(node) || ts.isTypeAliasDeclaration(node)) &&
+          !node.typeParameters?.length) {
+        const declared = this.typeChecker.getTypeAtLocation(node.name);
+        const seen = new Set<ts.Type>();
+        const reaches = (type: ts.Type): boolean => held(type).some(inner => {
+          if (inner === declared) return true;
+          if (seen.has(inner)) return false;
+          seen.add(inner);
+          return reaches(inner);
+        });
+        if (reaches(declared)) {
+          this.unsupported(node, sourceFile, 'a type that holds itself is not supported for plain objects, ' +
+            'which are values: write it as a class');
+        }
+      }
+      ts.forEachChild(node, child => visit(child, sourceFile));
+    };
+    for (const sourceFile of program.getSourceFiles()) {
+      if (!sourceFile.isDeclarationFile) visit(sourceFile, sourceFile);
+    }
   }
 
   /**
@@ -684,6 +730,10 @@ export class IRLowering {
 
   /** The declared return type, or else the one the type checker infers */
   private lowerReturnType(node: ts.SignatureDeclaration, sourceFile: ts.SourceFile): IRType {
+    // An override of a method that returns `this` returns what the first one does, as C++ has it
+    // (a std::shared_ptr of the subclass is no covariant return type)
+    const root = ts.isMethodDeclaration(node) ? this.thisRoot(node) : undefined;
+    if (root && root !== node.parent) return types.class(root.name!.text, Ownership.Own);
     const signature = !node.type && this.typeChecker.getSignatureFromDeclaration(node);
     if (!signature) return this.lowerTypeNode(node.type, sourceFile);
     const inferred = this.typeChecker.getReturnTypeOfSignature(signature);
@@ -1864,6 +1914,7 @@ export class IRLowering {
    */
   private asGuarded(node: ts.Expression, value: IRExpr): IRExpr {
     if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return value;
+    if (this.givesBaseThis(node)) return this.variantCall('gs_refine', value, value.type, value.type);
     const method = node.expression.name.text;
     if (method !== 'filter' && method !== 'find' && method !== 'findLast') return value;
     const receiver = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression.expression));
@@ -1969,10 +2020,27 @@ export class IRLowering {
         }
       }
     }
+    // A variable written as T | undefined is an optional, which the type of a T cannot tell
+    if (this.strictNulls && isRead && ts.isIdentifier(node) && !isAssignedOrTested(node) && this.isGenericOptional(node) &&
+        !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
+      return this.unwrap(value);
+    }
     if (!this.strictNulls || !isRead || !isOptionalType(value.type)) return value;
     const here = this.typeChecker.getTypeAtLocation(node);
     if (isAssignedOrTested(node) || isUnknown(here) || this.mayBeAbsent(here)) return value;
     return this.unwrap(value);
+  }
+
+  /** Is it a variable or parameter written as `T | undefined`, with T a type parameter? */
+  private isGenericOptional(node: ts.Identifier): boolean {
+    const declaration = this.typeChecker.getSymbolAtLocation(node)?.valueDeclaration;
+    if (!declaration || !ts.isVariableDeclaration(declaration) && !ts.isParameter(declaration) || !declaration.type) return false;
+    const written = this.typeChecker.getTypeFromTypeNode(declaration.type);
+    const optional = ts.isParameter(declaration) && !!declaration.questionToken;
+    const parts = written.isUnion() ? written.types : [written];
+    const present = parts.filter(t => !(t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)));
+    return (optional || present.length < parts.length) && present.length === 1 &&
+      !!(present[0].flags & ts.TypeFlags.TypeParameter);
   }
 
   /** The record an object literal is to be where it goes, as `{}` in `{ tags: {} }` may be */
@@ -2444,6 +2512,15 @@ export class IRLowering {
         return expr.call(getter, [], type);
       }
       let type = this.asDeclared(node.name, this.inferType(node));
+      // (what TypeScript calls any is what the shape it is read from holds, such as a settled reason)
+      if (type.kind === 'primitive' && type.type === PrimitiveType.Void && object.type.kind === 'struct') {
+        type = object.type.fields.find(f => f.name === property)?.type ?? type;
+      }
+      // (of a reason that is any, held as an Error, these are still text)
+      if (type.kind === 'primitive' && type.type === PrimitiveType.Void && ['message', 'name'].includes(property) &&
+          presentType(object.type).kind === 'class' && (presentType(object.type) as { name?: string }).name === 'Error') {
+        type = types.string();
+      }
       // A number, string or boolean read through ?. is empty when the object is
       if (optional && this.strictNulls && this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
         type = optionalOf(presentType(type));
@@ -2540,7 +2617,13 @@ export class IRLowering {
       const condition = this.lowerExpr(node.condition, sourceFile);
       const whenTrue = this.lowerExpr(node.whenTrue, sourceFile, expectedType);
       const whenFalse = this.lowerExpr(node.whenFalse, sourceFile, expectedType);
-      const type = this.inferType(node);
+      let type = this.inferType(node);
+      // c ? s.value : s.reason.message, which TypeScript calls any: one or the other of the two
+      const [first, second] = [presentType(whenTrue.type), presentType(whenFalse.type)];
+      if (this.typeChecker.getTypeAtLocation(node).flags & ts.TypeFlags.Any &&
+          first.kind === 'primitive' && second.kind === 'primitive' && first.type !== second.type) {
+        type = types.union([first, second]);
+      }
       return expr.conditional(condition, whenTrue, whenFalse, type);
     }
 
@@ -3113,6 +3196,8 @@ export class IRLowering {
         }
       }
       
+      // (p?: T may be left out, so it is a T or nothing, as in a function declaration)
+      if (p.questionToken && ts.isIdentifier(p.name)) paramType = optionalOf(paramType);
       if (this.isRejectionReason(p)) paramType = types.class('Error', Ownership.Own);
 
       if (!ts.isIdentifier(p.name)) {
@@ -3386,6 +3471,43 @@ export class IRLowering {
    * there, so what is read has to say when it was not.
    */
   /**
+   * The class that first declares a method that returns `this`, of those the method overrides
+   * or is: the one whose instance the C++ method gives. Not of generic classes
+   */
+  private thisRoot(method: ts.MethodDeclaration): ts.ClassDeclaration | undefined {
+    const signature = this.typeChecker.getSignatureFromDeclaration(method);
+    const returned = signature && this.typeChecker.getReturnTypeOfSignature(signature);
+    if (!(returned as ts.TypeParameter & { isThisType?: boolean } | undefined)?.isThisType) return undefined;
+    let found: ts.ClassDeclaration | undefined;
+    for (let cls = ts.isClassDeclaration(method.parent) ? method.parent : undefined; cls && !cls.typeParameters;) {
+      if (cls.name && cls.members.some(m => ts.isMethodDeclaration(m) && m.name.getText() === method.name.getText())) found = cls;
+      const base: ts.ClassDeclaration | ts.InterfaceDeclaration | undefined =
+        this.baseDeclarations(cls, ts.SyntaxKind.ExtendsKeyword)[0];
+      cls = base && ts.isClassDeclaration(base) ? base : undefined;
+    }
+    return found;
+  }
+
+  /**
+   * Is it a call of a method that returns `this`, which in C++ gives the class that first
+   * declares it: of a subclass, as car.accelerate(1) or super.add()
+   */
+  private givesBaseThis(node: ts.CallExpression): boolean {
+    const callee = node.expression as ts.PropertyAccessExpression;
+    const declaration = this.typeChecker.getResolvedSignature(node)?.declaration;
+    if (!declaration || !ts.isMethodDeclaration(declaration)) return false;
+    const root = this.thisRoot(declaration);
+    if (!root) return false;
+    const around = ts.findAncestor(node, ts.isClassDeclaration);
+    const owner = callee.expression.kind === ts.SyntaxKind.SuperKeyword
+      ? around && this.typeChecker.getTypeAtLocation(around)
+      : this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(callee.expression));
+    const receiver = owner && (owner as ts.TypeParameter & { isThisType?: boolean }).isThisType ? owner.getConstraint() : owner;
+    const declared = receiver?.symbol?.declarations?.find(ts.isClassDeclaration);
+    return !!declared && declared !== root;
+  }
+
+  /**
    * What the function says it gives, where this is returned as it is (by `return`, or as
    * the body of an arrow) and that may be nothing
    */
@@ -3498,6 +3620,12 @@ export class IRLowering {
     const op = this.getUnaryOp(node, sourceFile);
     const type = this.inferType(node);
 
+    // +date and -date are of the milliseconds since 1970
+    if ((node.operator === ts.SyntaxKind.PlusToken || node.operator === ts.SyntaxKind.MinusToken) &&
+        operand.type.kind === 'class' && operand.type.name === 'Date') {
+      const getTime = expr.fieldAccess(operand, 'getTime', types.function([], types.number()), false);
+      return expr.unary(op, expr.call(getTime, [], types.number()), types.number());
+    }
     return expr.unary(op, operand, type);
   }
 
@@ -4631,7 +4759,9 @@ export class IRLowering {
     const type = !node.type && ts.isPropertyDeclaration(node) && node.initializer
       ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(this.typeChecker.getTypeAtLocation(node)))
       : this.lowerTypeNode(node.type, sourceFile);
-    return node.questionToken ? optionalOf(type) : type;
+    if (!node.questionToken) return type;
+    // (x?: T is an optional whatever T turns out to be)
+    return type.kind === 'typeParam' ? types.union([type, types.void()]) : optionalOf(type);
   }
 
   private lowerType(decl: ts.VariableDeclaration, sourceFile: ts.SourceFile): IRType {

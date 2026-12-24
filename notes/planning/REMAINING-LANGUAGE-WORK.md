@@ -29,6 +29,9 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | A generic object type (`Box<T> = { item: T }`) inside a generic function | The struct is not made a C++ template |
 | An array of closures returning different subclasses | The element type is taken from the first |
 | `structuredClone`, `Object.groupBy` | Not in the runtime |
+| A plain object type that holds itself (a tree, a linked list, `Json`) | Refused: plain objects are values. Such types would have to be references, as classes are |
+| `x[key]` with `key: K extends keyof T` on a `T` | Refused, as `t[k]` above |
+| `out[key(x)] ??= []` | Refused since the target is read twice: name the key first |
 | `Intl` | Refused: `toFixed()` and `toLocaleString()` (en-US) are what writes numbers |
 | An object literal where an interface that classes implement is expected, inside a generic function (`Observer<T>`), with optional or generic members, or with methods that use `this` | It is made an instance of a class of the module, which cannot name `T`; does not compile |
 | `every` with a type guard | The array is not held as the narrowed type afterwards |

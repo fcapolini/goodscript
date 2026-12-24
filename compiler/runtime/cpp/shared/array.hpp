@@ -45,6 +45,11 @@ template<> struct MatchInfo<String> {
 };
 }  // namespace detail
 
+namespace detail {
+/** Throws the TypeError of reduce() of nothing (defined in shared/error.hpp, once Error is) */
+[[noreturn]] void throwEmptyReduce();
+}  // namespace detail
+
 template<typename T>
 class Array : public detail::MatchInfo<T> {
   // Allow all Array instantiations to access each other's private members
@@ -380,6 +385,19 @@ public:
     return accumulator;
   }
   
+  /** xs.reduce(f): as with a first value, which is the first element */
+  template<typename Fn>
+  T reduce(Fn&& callback) const {
+    const Array self = *this;
+    if (self.impl_->empty()) detail::throwEmptyReduce();
+    T accumulator = (*self.impl_)[0];
+    for (std::size_t i = 1, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
+      const T element = (*self.impl_)[i];
+      accumulator = callback(std::move(accumulator), element);
+    }
+    return accumulator;
+  }
+
   /**
    * Tests whether all elements in the array pass the test
    * Equivalent to TypeScript: arr.every(callback)
@@ -570,6 +588,19 @@ public:
     const Array self = *this;
     ResultType accumulator = static_cast<ResultType>(std::move(initialValue));
     for (std::size_t i = self.impl_->size(); i > 0; --i) {
+      if (i > self.impl_->size()) continue;
+      const T element = (*self.impl_)[i - 1];
+      accumulator = callback(std::move(accumulator), element);
+    }
+    return accumulator;
+  }
+
+  template<typename Fn>
+  T reduceRight(Fn&& callback) const {
+    const Array self = *this;
+    if (self.impl_->empty()) detail::throwEmptyReduce();
+    T accumulator = (*self.impl_)[self.impl_->size() - 1];
+    for (std::size_t i = self.impl_->size() - 1; i > 0; --i) {
       if (i > self.impl_->size()) continue;
       const T element = (*self.impl_)[i - 1];
       accumulator = callback(std::move(accumulator), element);

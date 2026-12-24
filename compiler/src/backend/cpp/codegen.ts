@@ -716,7 +716,8 @@ export class CppCodegen {
       }
       // Naming these outright keeps them clear of C's own, such as y1 or index
       const arrows = module.declarations.filter(d => d.kind === 'const' && d.value.kind === 'lambda');
-      for (const { name } of [...module.globals ?? [], ...arrows as Array<{ name: string }>]) {
+      const constants = module.declarations.filter(d => d.kind === 'const') as Array<{ name: string }>;
+      for (const name of new Set([...module.globals ?? [], ...arrows as Array<{ name: string }>, ...constants].map(d => d.name))) {
         this.emit(`using ${this.currentNamespace.join('::')}::${this.sanitizeIdentifier(name)};`);
       }
       this.emit('// Execute top-level statements');

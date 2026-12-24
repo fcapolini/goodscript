@@ -348,6 +348,13 @@ export function finiteRecordEdits(program: ts.Program): Map<string, Array<[numbe
   /** What kind of key, if all there can be are literals */
   const keyed = (node: ts.TypeNode): 'string' | 'number' | undefined => {
     const type = checker.getTypeFromTypeNode(node);
+    // (K extends string is some keys of a record's, whichever they are)
+    const bound = type.flags & ts.TypeFlags.TypeParameter ? type.getConstraint() : undefined;
+    if (bound) {
+      const parts = bound.isUnion() ? bound.types : [bound];
+      if (parts.every(m => m.flags & (ts.TypeFlags.String | ts.TypeFlags.StringLiteral))) return 'string';
+      return parts.every(m => m.flags & (ts.TypeFlags.Number | ts.TypeFlags.NumberLiteral)) ? 'number' : undefined;
+    }
     const members = type.isUnion() ? type.types : [type];
     if (members.every(m => m.flags & ts.TypeFlags.StringLiteral)) return 'string';
     return members.every(m => m.flags & ts.TypeFlags.NumberLiteral) ? 'number' : undefined;

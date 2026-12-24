@@ -193,4 +193,7 @@ private:
   }
 };
 
+/** Number(date) is its time */
+inline double toNumber(const Date& date) { return date.getTime(); }
+
 } // namespace gs
