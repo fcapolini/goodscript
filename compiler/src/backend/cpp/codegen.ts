@@ -585,11 +585,12 @@ export class CppCodegen {
     // (what JSON.stringify writes of an instance)
     this.emit('');
     for (const line of this.jsonMember(this.hierarchy.allFields(cls), '_', related)) this.emit(line);
-    for (const line of this.inspectMember(cls.name, this.hierarchy.allFields(cls), '_', related)) this.emit(line);
+    for (const line of this.inspectMember(cls.plain ? '' : cls.name, this.hierarchy.allFields(cls), '_', related)) this.emit(line);
     const listed = this.hierarchy.allFields(cls)
-      .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.sanitizeIdentifier(f.name)}_, false);`);
+      // (a plain object has not the key it was never given)
+      .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.sanitizeIdentifier(f.name)}_, ${!!(cls.plain && (f as { isOptional?: boolean }).isOptional)});`);
     for (const line of this.membersMember(listed, this.hierarchy.allMethods(cls), related)) this.emit(line);
-    this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(shownName(cls.name))}); }`);
+    this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.plain ? 'Object' : shownName(cls.name))}); }`);
     if (this.derivesFromError(cls.name)) {
       this.emit('[[noreturn]] void gs_raise() const override { throw *this; }');
     }
@@ -2601,7 +2602,7 @@ export class CppCodegen {
         }
         // A map read at a key ({ [key: string]: T }): the value, or an empty one
         if (expr.object.type.kind === 'map') {
-          return `${obj}.get_or_default(${index}, ${this.generateCppType(expr.object.type.value)}())`;
+          return `${obj}.get_or_default(${index}, ${this.emptyValue(expr.object.type.value)})`;
         }
         // Use safe get_or_default() method instead of operator[] to match JavaScript semantics
         // Cast index to int if it's a number type to avoid ambiguous overload
@@ -2947,7 +2948,7 @@ export class CppCodegen {
         const obj = this.generateExpr(expr.object);
         const indexExpr = this.generateExpr(expr.index);
         if (expr.object.type.kind === 'map') {
-          return `${obj}.get_or_default(${indexExpr}, ${this.generateCppType(expr.object.type.value)}())`;
+          return `${obj}.get_or_default(${indexExpr}, ${this.emptyValue(expr.object.type.value)})`;
         }
         // If index is a number (double), cast to int to avoid ambiguous overload
         const indexType = expr.index.type;
@@ -3197,6 +3198,12 @@ export class CppCodegen {
       return value ? 'true' : 'false';
     }
     return cppNumber(value);
+  }
+
+  /** What a read of nothing gives: the default of the type, which of a pointer is null */
+  private emptyValue(type: IRType): string {
+    const held = this.generateCppType(type);
+    return held.endsWith('*') ? `static_cast<${held}>(nullptr)` : `${held}()`;
   }
 
   private generateCppType(type: IRType): string {

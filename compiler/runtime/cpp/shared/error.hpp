@@ -125,6 +125,8 @@ public:
 };
 
 namespace detail {
+[[noreturn]] void throwCircularJson();
+inline void throwCircularJson() { throw TypeError(String("Converting circular structure to JSON")); }
 inline void throwEmptyReduce() { throw TypeError(String("Reduce of empty array with no initial value")); }
 }  // namespace detail
 

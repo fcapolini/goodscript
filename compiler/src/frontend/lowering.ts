@@ -6,7 +6,7 @@
 
 import ts from 'typescript';
 import { bundleModules, type Segment } from './bundle.js';
-import { finiteRecordEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
+import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
@@ -202,7 +202,10 @@ export class IRLowering {
     const unclashed = withLocalClassesRenamed(bundle.program);
     // (in this order: what is found to be a record is then read as one)
     const keyed = withEdits(unclashed, finiteRecordEdits(unclashed));
-    const objects = withEdits(keyed, objectClassEdits(keyed));
+    const references = referenceObjectEdits(keyed);
+    this.referenceObjects = references.names;
+    const referred = withEdits(keyed, references.edits);
+    const objects = withEdits(referred, objectClassEdits(referred));
     const spread = withEdits(objects, recordSpreadEdits(objects));
     const renamed = withEdits(spread, recordReadEdits(spread));
     const program = withEdits(renamed, keptElementEdits(renamed));
@@ -900,6 +903,7 @@ export class IRLowering {
 
     return {
       kind: 'class',
+      ...(this.referenceObjects.has(name) && { plain: true }),
       name,
       // Parameter properties first: other initializers may read them
       fields: [...parameterFields, ...fields],
@@ -1296,8 +1300,9 @@ export class IRLowering {
       const iterable = this.convertExprToExpression(this.characters(this.walked(walked, this.lowerExpr(walked, sourceFile))));
       // (a pattern says nothing of what is taken apart: that is the element of what is iterated)
       if (loopPattern && !(varDecl as ts.VariableDeclarationList).declarations[0].type &&
-          ts.isArrayBindingPattern(loopPattern) && (iterable.type.kind === 'array' || iterable.type.kind === 'set') &&
-          iterable.type.element.kind === 'tuple') {
+          (iterable.type.kind === 'array' || iterable.type.kind === 'set') &&
+          // (as is what is held by reference: the pattern's own type would be a copy's shape)
+          (ts.isArrayBindingPattern(loopPattern) ? iterable.type.element.kind === 'tuple' : iterable.type.element.kind === 'class')) {
         varType = iterable.type.element;
         this.declaredVariables.set(varName, varType);
       }
@@ -1603,7 +1608,7 @@ export class IRLowering {
           const type = typeOf(element);
           if (type.kind !== 'struct') this.unsupported(element, sourceFile, 'a rest element needs an object type');
           take(element, exprs.objectLiteral(type.fields.map(f => ({
-            key: f.name, value: exprs.memberAccess(source, f.name, f.type),
+            key: f.name, value: { ...exprs.memberAccess(source, f.name, f.type), field: true } as IRExpression,
           })), type), type);
           continue;
         }
@@ -2596,7 +2601,10 @@ export class IRLowering {
           this.unsupported(node, sourceFile, '?.[] reads an array, a record or a string');
         }
         // (a record's is m?.get(k))
-        const at = expr.fieldAccess(object, held.kind === 'map' ? 'get' : 'try_at', types.function([index.type], type), true);
+        // (of objects held by reference, what is not there is null, which try_at would wrap)
+        const pointers = held.kind === 'array' && held.element.kind === 'class' && !isValueType(held.element);
+        const read = held.kind === 'map' ? 'get' : pointers ? 'get_or_default' : 'try_at';
+        const at = expr.fieldAccess(object, read, types.function([index.type], type), true);
         return expr.call(at, [index], type);
       }
       // s[i] of a string is s.charAt(i): a string of its own, empty past the end
@@ -2725,6 +2733,7 @@ export class IRLowering {
       };
       // what a spread has to name first, when it is not a variable or a field
       const named: IRStatement[] = [];
+      const reference = this.referenceWanted(node, expectedType);
       // the entries of spread records, each before the properties written after it
       const records: Array<{ record: IRExpr; before: number }> = [];
       for (const prop of node.properties) {
@@ -2772,10 +2781,30 @@ export class IRLowering {
         const key = ts.isStringLiteral(prop.name) || ts.isNumericLiteral(prop.name) ? prop.name.text : prop.name.getText(sourceFile);
         const initializer = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
         // ([] says nothing of what it holds: the field it goes to does)
-        const field = ts.isArrayLiteralExpression(initializer) && initializer.elements.length === 0 &&
-          expectedType?.kind === 'struct' ? expectedType.fields.find(f => f.name === key)?.type : undefined;
+        const empty = ts.isArrayLiteralExpression(initializer) && initializer.elements.length === 0;
+        const declared = empty && reference?.shape.getProperty(key);
+        const field = declared ? this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbol(declared))
+          : empty && expectedType?.kind === 'struct' ? expectedType.fields.find(f => f.name === key)?.type : undefined;
         const value = this.lowerExpr(initializer, sourceFile, field && presentType(field));
         put(key, value);
+      }
+      if (reference) {
+        // an instance of the class, given its fields one by one
+        const name = this.freshName();
+        this.declaredVariables.set(name, reference.type);
+        const made = expr.new((reference.type as { name: string }).name, [], reference.type);
+        const object = exprs.identifier(name, reference.type);
+        const body: IRStatement[] = [...named, stmts.variableDeclaration(name, reference.type, this.convertExprToExpression(made), false)];
+        for (const { key, value, computed } of properties) {
+          if (computed) this.unsupported(node, sourceFile, 'write each property by its name');
+          const declared = reference.shape.getProperty(key);
+          const type = declared ? this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbol(declared)) : value.type;
+          // (a function it holds is a field, not a method)
+          const target = { ...exprs.memberAccess(object, key, type), field: true } as IRExpression;
+          body.push(stmts.expressionStatement(exprs.binary(BinaryOp.Assign, target, this.convertExprToExpression(value), type)));
+        }
+        body.push(stmts.return(object));
+        return this.immediately(body, reference.type);
       }
       const expected = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
       const own = records.length > 0 ? this.inferType(node) : undefined;
@@ -2815,6 +2844,36 @@ export class IRLowering {
 
     // Anything left would otherwise turn into some other value
     return this.unsupported(node, sourceFile);
+  }
+
+  /** The classes made of object types that hold themselves */
+  private referenceObjects = new Set<string>();
+
+  /** The class an object literal is to be an instance of, if it goes where such an object type does */
+  private referenceWanted(node: ts.ObjectLiteralExpression, expected?: IRType): { type: IRType; shape: ts.Type } | undefined {
+    const contextual = this.typeChecker.getContextualType(node) ?? this.typeChecker.getTypeAtLocation(node);
+    const wanted = this.typeChecker.getNonNullableType(contextual);
+    const written = new Map(node.properties.map(p => [p.name?.getText(), p]));
+    const spread = node.properties.some(ts.isSpreadAssignment);
+    const candidates = (wanted.isUnion() ? wanted.types : [wanted]).filter(t =>
+      t.symbol && this.referenceObjects.has(t.symbol.name) && t.symbol.declarations?.some(ts.isClassDeclaration));
+    // of a union, the one whose fields these are, and whose literal fields (the kind) agree
+    const shape = candidates.length < 2 ? candidates[0] : candidates.find(candidate => {
+      const properties = candidate.getProperties();
+      return [...written].every(([name, property]) => !property || !name || properties.some(p => p.name === name)) &&
+        properties.every(p => {
+          const given = written.get(p.name);
+          if (!given) return spread || !!(p.flags & ts.SymbolFlags.Optional);
+          const type = this.typeChecker.getTypeOfSymbol(p);
+          if (!type.isStringLiteral() || !ts.isPropertyAssignment(given) || !ts.isStringLiteralLike(given.initializer)) return true;
+          return given.initializer.text === type.value;
+        });
+    });
+    if (shape) return { type: this.convertTsTypeToIRType(shape), shape };
+    // (where nothing says so here, but the place it goes to does)
+    const named = expected && presentType(expected);
+    return named?.kind === 'class' && this.referenceObjects.has(named.name)
+      ? { type: named, shape: this.typeChecker.getTypeAtLocation(node) } : undefined;
   }
 
   /** Where each file starts, when the program's files were joined into one */
@@ -3144,7 +3203,11 @@ export class IRLowering {
               const local = ts.isParameter(decl) || ts.isVariableDeclaration(decl) ||
                 ts.isBindingElement(decl) || nested;
               // A closure reaches itself through a parameter, not a capture
-              if (outside && local && decl !== self && !this.moduleVariableOf(node)) {
+              // (inside a recursive arrow its name is a parameter of C++'s, which one within it captures)
+              const recursed = ts.isVariableDeclaration(decl) && decl.pos < closure.pos && decl.end >= closure.end &&
+                !!decl.initializer && ts.isArrowFunction(decl.initializer) &&
+                selfReference(decl.initializer, this.typeChecker) === decl;
+              if (outside && local && decl !== self && (recursed || !this.moduleVariableOf(node))) {
                 outer = true;
                 // Get the type and convert to IR type
                 const type = this.typeChecker.getTypeAtLocation(node);
@@ -4112,6 +4175,12 @@ export class IRLowering {
       const subject = this.lowerExpr(node.arguments[0], sourceFile);
       if (subject.type.kind === 'map') {
         return expr.call(expr.fieldAccess(subject, which, types.function([], result), false), [], result);
+      }
+      // (a plain object held by reference says itself which keys it was given)
+      const shown = presentType(subject.type);
+      if (which === 'keys' && shown.kind === 'class' && this.referenceObjects.has(shown.name)) {
+        const held = expr.call(expr.variable('gs::AnyObject', 0, types.function([subject.type], { kind: 'object' })), [subject], { kind: 'object' });
+        return expr.call(expr.fieldAccess(held, 'keys', types.function([], result), false), [], result);
       }
       // A struct has the fields its type says
       const instance = subject.type.kind === 'struct' ? undefined : this.instanceFields(node.arguments[0]);

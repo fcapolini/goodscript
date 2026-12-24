@@ -146,6 +146,7 @@ export interface IRClassDecl {
   typeParams?: IRTypeParam[];
   source?: SourceLocation;
   errorName?: IRExpression;  // `name = 'X'` of an Error class: the Error's own name, not a field
+  plain?: boolean;  // an object type that holds itself, held by reference: it shows as a plain object
 }
 
 export interface IRInterfaceDecl {

@@ -339,6 +339,171 @@ function mentionsThis(member: ts.Node): boolean {
 }
 
 /**
+ * A plain object is a value, so one of a type that holds itself (a tree, a list of links) would
+ * have no size. Such a type is held by reference instead, as JavaScript holds every object:
+ * it is written as a class of the same fields, and lowering makes its literals instances.
+ * `names` are the classes so made
+ */
+export function referenceObjectEdits(program: ts.Program): { edits: Map<string, Array<[number, number, string]>>; names: Set<string> } {
+  const checker = program.getTypeChecker();
+  const nominal = implementedInterfaces(program);
+  const edits = new Map<string, Array<[number, number, string]>>();
+  const names = new Set<string>();
+  const files = program.getSourceFiles().filter(f => !f.isDeclarationFile);
+
+  const extended = new Set<ts.Declaration>();
+  const findExtended = (node: ts.Node): void => {
+    if (ts.isInterfaceDeclaration(node)) {
+      for (const type of node.heritageClauses?.flatMap(c => [...c.types]) ?? []) {
+        checker.getTypeAtLocation(type).symbol?.declarations?.forEach(d => extended.add(d));
+      }
+    }
+    ts.forEachChild(node, findExtended);
+  };
+  files.forEach(findExtended);
+
+  const own = (type: ts.Type) => !!type.symbol?.declarations?.some(d => !d.getSourceFile().isDeclarationFile &&
+    (ts.isInterfaceDeclaration(d) && !nominal.has(d) || ts.isTypeLiteralNode(d)));
+  /** The types that a value of this one has inside it */
+  const held = (type: ts.Type): readonly ts.Type[] => {
+    if (type.isUnion()) return type.types;
+    if (!(type.flags & ts.TypeFlags.Object)) return [];
+    if (checker.isArrayType(type) || checker.isTupleType(type) || ['Map', 'Set'].includes(type.symbol?.name ?? '')) {
+      return checker.getTypeArguments(type as ts.TypeReference);
+    }
+    const indexed = type.getStringIndexType();
+    if (!own(type)) return indexed ? [indexed] : [];
+    const fields = type.getProperties().filter(p => !(p.flags & ts.SymbolFlags.Method))
+      .map(p => checker.getTypeOfSymbol(p))
+      .filter(t => checker.getNonNullableType(t).getCallSignatures().length === 0);
+    return indexed ? [...fields, indexed] : fields;
+  };
+  const holdsItself = (declared: ts.Type): boolean => {
+    const same = (type: ts.Type) => type === declared ||
+      !!declared.aliasSymbol && type.aliasSymbol === declared.aliasSymbol ||
+      !!declared.symbol && declared.symbol.name !== '__type' && type.symbol === declared.symbol;
+    const seen = new Set<ts.Type>();
+    // (a generic type may hold ever larger instances of others, which is no end)
+    const reaches = (type: ts.Type, depth: number): boolean => depth < 12 && held(type).some(inner => {
+      if (same(inner)) return true;
+      if (seen.has(inner)) return false;
+      seen.add(inner);
+      return reaches(inner, depth + 1);
+    });
+    return reaches(declared, 0);
+  };
+
+  /** The fields of the class, or nothing if something in the shape cannot be a field */
+  const fields = (members: ts.NodeArray<ts.TypeElement>): string | undefined => {
+    const written: string[] = [];
+    for (const member of members) {
+      if (!member.name || !ts.isIdentifier(member.name)) return undefined;
+      const name = `${member.name.text}${member.questionToken ? '?' : ''}`;
+      if (ts.isPropertySignature(member) && member.type) {
+        written.push(`${name}: ${member.type.getText()};`);
+      } else if (ts.isMethodSignature(member) && member.type && !member.typeParameters) {
+        written.push(`${name}: (${member.parameters.map(p => p.getText()).join(', ')}) => ${member.type.getText()};`);
+      } else return undefined;
+    }
+    return `{ ${written.join(' ')} }`;
+  };
+  const parameters = (list: ts.NodeArray<ts.TypeParameterDeclaration> | undefined) =>
+    list ? `<${list.map(p => p.getText()).join(', ')}>` : '';
+  const exported = (node: ts.InterfaceDeclaration | ts.TypeAliasDeclaration) =>
+    node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) ? 'export ' : '';
+
+  // the object types made classes of, for the literals that nothing names one for
+  const shapes: ts.Type[] = [];
+  let made = 0;
+  for (const file of files) {
+    const found: Array<[number, number, string]> = [];
+    const replace = (node: ts.Node, text: string) => found.push([node.getStart(), node.getEnd(), text]);
+    const visit = (node: ts.Node): void => {
+      if (ts.isInterfaceDeclaration(node)) {
+        if (!node.heritageClauses && !nominal.has(node) && !extended.has(node) &&
+            holdsItself(checker.getTypeAtLocation(node.name))) {
+          const body = fields(node.members);
+          if (body) {
+            replace(node, `${exported(node)}class ${node.name.text}${parameters(node.typeParameters)} ${body}`);
+            names.add(node.name.text);
+            if (!node.typeParameters) shapes.push(checker.getTypeAtLocation(node.name));
+          }
+        }
+      } else if (ts.isTypeAliasDeclaration(node) && holdsItself(checker.getTypeAtLocation(node.name))) {
+        const written = node.type;
+        if (ts.isTypeLiteralNode(written)) {
+          const body = fields(written.members);
+          if (body) {
+            replace(node, `${exported(node)}class ${node.name.text}${parameters(node.typeParameters)} ${body}`);
+            names.add(node.name.text);
+            if (!node.typeParameters) shapes.push(checker.getTypeAtLocation(node.name));
+          }
+        } else if (ts.isUnionTypeNode(written) && !node.typeParameters) {
+          // type Expr = { kind: 'num'; v: number } | { kind: 'add'; l: Expr; r: Expr }
+          for (const member of written.types.filter(ts.isTypeLiteralNode)) {
+            const body = fields(member.members);
+            if (!body) continue;
+            const name = `${node.name.text}__gs${made++}`;
+            found.push([node.getStart(), node.getStart(), `class ${name} ${body} `]);
+            replace(member, name);
+            names.add(name);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    // { ...node, value: 1 } of nothing more than a node has is another node, and so is a
+    // literal with all that a node has, links and all, or one kept in a variable that goes
+    // where a node does. Nothing else may say so: `as Node` does
+    const kept = new Map<ts.Node, ts.Type>();
+    const uses = (node: ts.Node): void => {
+      ts.forEachChild(node, uses);
+      if (!ts.isIdentifier(node)) return;
+      const contextual = checker.getContextualType(node);
+      const wanted = contextual && checker.getNonNullableType(contextual);
+      if (!wanted?.symbol || !names.has(wanted.aliasSymbol?.name ?? wanted.symbol.name)) return;
+      const symbol = ts.isShorthandPropertyAssignment(node.parent)
+        ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+      const declaration = symbol?.valueDeclaration;
+      if (declaration && ts.isVariableDeclaration(declaration) && !declaration.type && declaration.initializer &&
+          ts.isObjectLiteralExpression(declaration.initializer)) {
+        kept.set(declaration.initializer, wanted);
+      }
+    };
+    files.forEach(uses);
+    const copies = (node: ts.Node): void => {
+      ts.forEachChild(node, copies);
+      if (!ts.isObjectLiteralExpression(node) || checker.getContextualType(node)) return;
+      const made = checker.getTypeAtLocation(node).getProperties();
+      const spread = node.properties.filter(ts.isSpreadAssignment)
+        .map(p => checker.getNonNullableType(checker.getTypeAtLocation(p.expression)))
+        .find(t => t.symbol?.declarations?.some(d => ts.isInterfaceDeclaration(d) || ts.isTypeLiteralNode(d)) &&
+          names.has(t.aliasSymbol?.name ?? t.symbol.name) && made.every(p => !!t.getProperty(p.name)));
+      const from = spread ?? kept.get(node) ?? shapes.find(shape => {
+        const literal = checker.getTypeAtLocation(node);
+        return made.every(p => !!shape.getProperty(p.name)) &&
+          shape.getProperties().every(p => p.flags & ts.SymbolFlags.Optional || made.some(m => m.name === p.name)) &&
+          made.some(p => held(checker.getTypeOfSymbol(shape.getProperty(p.name)!)).length > 0) &&
+          checker.isTypeAssignableTo(literal, shape);
+      });
+      if (!from) return;
+      const written = checker.typeToString(from, node, ts.TypeFormatFlags.NoTruncation);
+      found.push([node.getStart(), node.getStart(), '('], [node.getEnd(), node.getEnd(), ` as ${written})`]);
+    };
+    copies(file);
+    // (the classes of a union's members go before it, all at one place)
+    const merged = new Map<string, [number, number, string]>();
+    for (const [from, to, text] of found) {
+      const key = `${from}:${to}`;
+      merged.set(key, [from, to, (merged.get(key)?.[2] ?? '') + text]);
+    }
+    if (merged.size > 0) edits.set(file.fileName, [...merged.values()]);
+  }
+  return { edits, names };
+}
+
+/**
  * Record<'a' | 'b', V> and { [K in Color]: V } have the keys written out, and are records all
  * the same: entries read under a key that is worked out. So the keys are any string (or number)
  */
@@ -455,9 +620,53 @@ export function recordReadEdits(program: ts.Program): Map<string, Array<[number,
   return edits;
 }
 
+/**
+ * A script's `interface Node` is one with the browser's Node, whose members it would have:
+ * such a type of the program's is given a name of its own, wherever the program names it
+ */
+function browserNameRenames(program: ts.Program): Map<string, Array<[number, number, string]>> {
+  const checker = program.getTypeChecker();
+  const files = program.getSourceFiles().filter(f => !f.isDeclarationFile);
+  const clashing = new Set<string>();
+  for (const file of files) {
+    for (const statement of file.statements) {
+      if (!ts.isClassDeclaration(statement) && !ts.isInterfaceDeclaration(statement) &&
+          !ts.isTypeAliasDeclaration(statement) || !statement.name) continue;
+      const global = checker.resolveName(statement.name.text, undefined, ts.SymbolFlags.Type, false);
+      if (global?.declarations?.some(d => /[\\/]lib\.dom[^\\/]*$/.test(d.getSourceFile().fileName))) {
+        clashing.add(statement.name.text);
+      }
+    }
+  }
+  const edits = new Map<string, Array<[number, number, string]>>();
+  if (clashing.size === 0) return edits;
+  for (const file of files) {
+    const found: Array<[number, number, string]> = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && clashing.has(node.text)) {
+        const parent = node.parent;
+        // where it names the type or the class, not a property or a variable of that name
+        const names = ts.isTypeReferenceNode(parent) || ts.isExpressionWithTypeArguments(parent) ||
+          (ts.isClassDeclaration(parent) || ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent)) &&
+            parent.name === node ||
+          ts.isNewExpression(parent) && parent.expression === node ||
+          ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && parent.right === node ||
+          ts.isPropertyAccessExpression(parent) && parent.expression === node ||
+          ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent);
+        if (names) found.push([node.getStart(file), node.getEnd(), renamedTo(node.text, 0)]);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    if (found.length > 0) edits.set(file.fileName, found);
+  }
+  return edits;
+}
+
 /** The program, or another with the same files where the classes in functions have names that are free */
 export function withLocalClassesRenamed(program: ts.Program): ts.Program {
-  return withEdits(program, localClassRenames(program));
+  const unmerged = withEdits(program, browserNameRenames(program));
+  return withEdits(unmerged, localClassRenames(unmerged));
 }
 
 /** The program, or another with the edits made in its files */

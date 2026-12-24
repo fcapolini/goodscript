@@ -15,8 +15,8 @@ describe('Expressions the compiler cannot translate', () => {
     ['a spread of a number', 'const n = 5; const b = [...(n as any)];', '...'],
     ['a method using this in an object literal of a declared type', 'interface I { n: number; f(): number } const o: I = { n: 1, f() { return this.n; } };', 'f()'],
     ['yield* inside an expression', 'function* g(): Generator<number> { const r = yield* h(); } function* h(): Generator<number> { yield 1; }', 'yield* h()'],
-    ['an object type that holds itself', 'interface N { v: number; kids: N[] }', 'write it as a class'],
-    ['a type alias that holds itself', 'type L = { next: L | null };', 'write it as a class'],
+    ['a union that holds itself through arrays only', 'type Json = number | string | Json[];', 'write it as a class'],
+    ['an interface that extends another and holds itself', 'interface A { a: number } interface N extends A { next?: N }', 'write it as a class'],
     ['Intl', 'const f = new Intl.NumberFormat("en-US");', 'there is no Intl'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

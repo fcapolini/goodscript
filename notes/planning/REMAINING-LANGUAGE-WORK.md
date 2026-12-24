@@ -29,7 +29,8 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | A generic object type (`Box<T> = { item: T }`) inside a generic function | The struct is not made a C++ template |
 | An array of closures returning different subclasses | The element type is taken from the first |
 | `structuredClone`, `Object.groupBy` | Not in the runtime |
-| A plain object type that holds itself (a tree, a linked list, `Json`) | Refused: plain objects are values. Such types would have to be references, as classes are |
+| `type Json = number \| string \| Json[]`, or a type that holds itself and `extends` or is extended | Refused. Other self-holding object types are held by reference; a union of arrays and values has no object to refer to |
+| A literal of a self-holding type that nothing says the type of | `const leaf = { value: 1 }` compiles where `leaf` is used as that type; returned from a function with no declared type, or kept in an array of its own, it is a plain object and does not compile there |
 | `x[key]` with `key: K extends keyof T` on a `T` | Refused, as `t[k]` above |
 | `out[key(x)] ??= []` | Refused since the target is read twice: name the key first |
 | `Intl` | Refused: `toFixed()` and `toLocaleString()` (en-US) are what writes numbers |

@@ -32,7 +32,13 @@ This is by design.
 
 - A plain object (not of a class), including one typed by an interface that extends nothing, is a
   value: assigning it copies it, where JavaScript shares the reference. Kept twice as an `object`, the
-  two are not `===`.
+  two are not `===`. The exception is a type that holds itself (a tree, a linked list), whose objects
+  are references as in JavaScript.
+- An object of a type that holds itself has all the type's properties: `Object.values` and
+  `Object.entries` list an optional one it was never given.
+- `console.log` of objects that form a cycle writes them nested down to the usual depth, without
+  Node's `<ref *1>` and `[Circular *1]`.
+- In ownership mode, objects that refer to each other in a cycle are never freed.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as,
   not those a subclass adds. (Held as an `object`, it lists them all.)
 - A record (`{ [key: string]: V }`) lists keys that are whole numbers in the order they were added,

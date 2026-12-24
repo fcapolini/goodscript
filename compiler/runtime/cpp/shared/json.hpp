@@ -8,12 +8,18 @@
 #include <optional>
 #include <tuple>
 #include <type_traits>
+#include <unordered_set>
 #include <variant>
 // String and Array come from the runtime of the memory mode
 // String and Array come from the runtime of the memory mode
 #include "property.hpp"
 
 namespace gs {
+
+namespace detail {
+/** Throws the TypeError of JSON.stringify of a cycle (defined in shared/error.hpp) */
+[[noreturn]] void throwCircularJson();
+}  // namespace detail
 
 // Forward declaration for LiteralObject
 template<typename K, typename V> class Map;
@@ -27,6 +33,24 @@ using LiteralObject = Map<gs::String, Property>;
  * This is a minimal implementation for basic types.
  */
 class JSON {
+  /**
+   * The objects being written, around the one now being written: those of each type apart,
+   * as an object held by value has the address of what it is the first field of
+   */
+  template<typename T>
+  struct Writing {
+    const T* object;
+    static std::unordered_set<const T*>& around() {
+      static thread_local std::unordered_set<const T*> held;
+      return held;
+    }
+    explicit Writing(const T* written) : object(written) {
+      if (!around().insert(written).second) detail::throwCircularJson();
+    }
+    ~Writing() { around().erase(object); }
+    Writing(const Writing&) = delete;
+  };
+
 public:
   /**
    * Converts a JavaScript value to a JSON string
@@ -120,6 +144,8 @@ public:
     if constexpr (std::is_arithmetic_v<T>) {
       return stringify(static_cast<double>(value));
     } else if constexpr (requires { value.gs_json(); }) {
+      // (an object met again inside itself has no end as text)
+      const Writing<T> writing(&value);
       return value.gs_json();
     } else if constexpr (requires { value.toISOString(); }) {
       return stringify(value.toISOString());

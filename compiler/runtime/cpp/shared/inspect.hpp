@@ -78,11 +78,15 @@ public:
   template<typename F>
   std::string object(const std::string& name, int depth, F&& fill) {
     if (depth > 2) return "[" + (name.empty() ? std::string("Object") : name) + "]";
+    int before = current_;
     current_ = depth;
     Entries out;
     fill(out);
     std::string open = name.empty() ? "{" : name + " {";
-    if (out.empty()) return open + "}";
+    if (out.empty()) {
+      current_ = before;
+      return open + "}";
+    }
     return join(out, open, "}", depth);
   }
 
@@ -137,10 +141,13 @@ private:
 
   template<typename A>
   std::string list(const A& array, int depth) {
-    if (depth > 2) return "[Array]";
+    int length = static_cast<int>(array.length());
+    // (nothing is written as it is, however far down)
+    if (depth > 2 && length > 0) return "[Array]";
+    // (and is no level of nesting to what holds it)
+    if (length == 0) return "[]";
     current_ = depth;
     Entries out;
-    int length = static_cast<int>(array.length());
     bool numbers = true;
     for (int i = 0; i < length && i < 100; ++i) {
       auto element = array.get_or_default(i);
