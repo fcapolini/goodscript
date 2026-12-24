@@ -26,8 +26,10 @@ function isAmbient(node: ts.Statement): boolean {
 function isValueType(type: IRType): boolean {
   // Arrays, maps and the like are handles with no null of their own
   if (['array', 'map', 'set', 'tuple', 'promise', 'regexp', 'bigint', 'struct'].includes(type.kind)) return true;
+  // A T may turn out to be anything, so room has to be made for nothing
+  if (type.kind === 'typeParam' && !type.constraint) return true;
   // Error is held as a value of the runtime's
-  if (type.kind === 'class' && ['Error', 'TypeError', 'RangeError', 'Date'].includes(type.name)) return true;
+  if (type.kind === 'class' && ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'Date'].includes(type.name)) return true;
   return type.kind === 'primitive' &&
     type.type !== PrimitiveType.Void && type.type !== PrimitiveType.Never;
 }
@@ -339,7 +341,7 @@ export class IRLowering {
   private errorBase(node: ts.ClassDeclaration): string | undefined {
     const clause = node.heritageClauses?.find(c => c.token === ts.SyntaxKind.ExtendsKeyword);
     const name = clause?.types[0]?.expression;
-    if (!name || !ts.isIdentifier(name) || !['Error', 'TypeError', 'RangeError'].includes(name.text)) return undefined;
+    if (!name || !ts.isIdentifier(name) || !['Error', 'TypeError', 'RangeError', 'SyntaxError'].includes(name.text)) return undefined;
     const symbol = this.typeChecker.getSymbolAtLocation(name);
     return symbol?.declarations?.every(d => d.getSourceFile().isDeclarationFile) ? name.text : undefined;
   }
@@ -2110,7 +2112,7 @@ export class IRLowering {
           ['Map', 'Set'].includes(t.symbol?.name ?? '')) {
         return this.typeChecker.getTypeArguments(t as ts.TypeReference).every(m => simple(m, depth + 1));
       }
-      if (['Error', 'TypeError', 'RangeError', 'Date', 'RegExp'].includes(t.symbol?.name ?? '')) return true;
+      if (['Error', 'TypeError', 'RangeError', 'SyntaxError', 'Date', 'RegExp'].includes(t.symbol?.name ?? '')) return true;
       const declarations = t.symbol?.declarations ?? [];
       return declarations.length > 0 && declarations.every(d => !d.getSourceFile().isDeclarationFile);
     };
@@ -3234,6 +3236,7 @@ export class IRLowering {
     // What the arrow is assigned to can give its parameters their types
     contextualType ??= ts.isMethodDeclaration(node) ? undefined : this.typeChecker.getContextualType(node);
     // Extract parameters with type inference
+    const unwritten = ts.isMethodDeclaration(node) ? [] : this.unwrittenParameters(node, contextualType);
     const params = node.parameters.map((p, paramIndex) => {
       let paramType = this.lowerTypeNode(p.type, sourceFile);
       
@@ -3352,10 +3355,32 @@ export class IRLowering {
     );
     return {
       ...lambda,
+      ...(unwritten.length && {
+        params: [...params, ...unwritten], type: types.function([...paramTypes, ...unwritten.map(p => p.type)], returnType),
+      }),
       // One that may escape has to say that it needs `this`, and keep it alive
       ...(!byReference && usesThis(node) && { capturesThis: true }),
       ...(self && { selfName: self.name!.getText(sourceFile) }),
     } as IRExpr;
+  }
+
+  /**
+   * `v => v * 2` where a `(value, key) => ...` is wanted: C++ calls what it is given
+   * with every argument, so the lambda takes the rest and ignores them. (What the
+   * runtime's own methods are given, they call with as many as it takes.)
+   */
+  private unwrittenParameters(node: ts.ArrowFunction | ts.FunctionExpression, contextualType?: ts.Type) {
+    const wanted = contextualType ?? this.typeChecker.getContextualType(node);
+    const signature = wanted && this.typeChecker.getNonNullableType(wanted).getCallSignatures()[0];
+    const declared = signature?.getDeclaration();
+    if (!signature || !declared || declared === node || declared.getSourceFile().isDeclarationFile ||
+        node.parameters.some(p => p.dotDotDotToken) || declared.parameters.some(p => p.dotDotDotToken)) {
+      return [];
+    }
+    return signature.parameters.slice(node.parameters.length).map((symbol, i) => ({
+      name: `gs_unused${i}`,
+      type: this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration ?? node)),
+    }));
   }
 
   /** `m.groups.name` of a regular expression match: the group of that name */
@@ -4951,6 +4976,11 @@ export class IRLowering {
       if (members.every(m => m.flags & ts.TypeFlags.StringLike)) return types.string();
       return types.number();
     }
+    // NonNullable<T>, which is T & {}, is held as a T is
+    if (tsType.isIntersection()) {
+      const said = tsType.types.filter(t => !(t.flags & ts.TypeFlags.Object && t.getProperties().length === 0));
+      if (said.length === 1 && said[0].flags & ts.TypeFlags.TypeParameter) return this.convertTsTypeToIRType(said[0], visited);
+    }
     if (tsType.flags & ts.TypeFlags.TypeParameter &&
         tsType.symbol?.declarations?.some(ts.isTypeParameterDeclaration)) {
       const bound = tsType.getConstraint();
@@ -5118,7 +5148,7 @@ export class IRLowering {
     
     // Check for class types (BEFORE general Object check!)
     // TypeScript treats class instances as object types, but we need to preserve class semantics
-    if (tsType.symbol && ['Error', 'TypeError', 'RangeError', 'Date'].includes(tsType.symbol.name) &&
+    if (tsType.symbol && ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'Date'].includes(tsType.symbol.name) &&
         (tsType.symbol.getDeclarations() ?? []).every(d => d.getSourceFile().isDeclarationFile)) {
       return types.class(tsType.symbol.name, Ownership.Own);
     }

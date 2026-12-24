@@ -471,7 +471,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1983 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1996 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -488,7 +488,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1983 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1996 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -607,7 +607,7 @@ pnpm dev
 - [x] Union types: `T | null` / `T | undefined` with `?.` and `??`
 - [x] Unions of several types (`string | number`, `Circle | Square`, `A | B | null`), held as `gs::Union` (a `std::variant`) and narrowed by `typeof`, `instanceof`, `"k" in v`, a literal `kind` (also in a `switch`) and `v === 'a'`; a field or method every member has works on the union itself; literal types (`'circle'`, `42`) are the string and number they stand for
 - [x] A union of subclasses asked with `instanceof` of their base class, and a union narrowed to some of its members (`typeof v !== 'boolean'`)
-- [x] `Error`, `TypeError` and `RangeError` as types, in unions (`Error | string`), fields (`Error | null`) and `instanceof`
+- [x] `Error`, `TypeError`, `RangeError` and `SyntaxError` as types, in unions (`Error | string`), fields (`Error | null`) and `instanceof`
 - [x] `Date` as a value: `new Date(ms)`, `new Date(y, m, d, ...)`, `new Date('2024-02-29T12:30:00Z')`, the getters and setters (local time, in the zone of the machine or `TZ`, and the UTC ones), `toISOString()`, in unions and fields
 - [x] Everyday gaps found by running ordinary programs: `Object.keys/values/entries` (of a map, and of an object whose fields are known), `Math.max(...xs)`, `readonly T[]`, private names (`#x`), unions of literals (`'up' | 'down'`), `Number.isInteger` and the other statics of `Number`, `(n).toString(16)`, and errors of the program's own (`class NotFound extends Error`, thrown, caught, with `instanceof` and `message`)
 - [x] `JSON.stringify` of objects: object literals, interfaces, classes (with inherited fields), maps, tuples, optionals, unions and dates, nested to any depth; a field that holds nothing is left out, as `undefined` is. (`JSON.parse` is not implemented in the compiler's runtime: use `@goodscript/json`)
@@ -636,7 +636,8 @@ pnpm dev
 - [x] `this` in the methods of an object literal, `xs.entries()`/`keys()`/`values()`, and errors of the program's own that keep their subclass and `name` when thrown and rethrown
 - [ ] Not compiled yet: a generator's `next()` and return value
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md); what compiles but behaves differently from Node is in [notes/JS-INCOMPATIBILITIES.md](notes/JS-INCOMPATIBILITIES.md))
-- [ ] The standard library in native mode: `@goodscript/core`, `json`, `io` and `http` are TypeScript on Node (`node:fs`, ...) and are not compiled to C++. Native programs get the runtime's own `FileSystem`, `FileSystemAsync` and HTTP classes, with different names and APIs. Make `File`, `Directory`, `Path` and the rest compile natively, by mapping each onto its C++ runtime counterpart or by giving it a C++ implementation
+- [x] `@goodscript/core`, `json` and `io` compile natively: each package names its native source in `package.json` (`goodscript.native`), which `gsc` compiles when a program imports it, while Node runs the built package. `io`'s byte methods (`readBytes`, `writeBytes`) are not there yet
+- [ ] `@goodscript/http` in native mode: native programs have the runtime's own `HTTP` classes, with a different API
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [x] Programs of several files in native mode: imports and exports of every form (default, renamed, `* as`, re-exports), files run in import order, joined into one C++ module before compiling (`compiler/src/frontend/bundle.ts`). A whole module cannot be used as a value
 - [ ] VS Code extension (not started)

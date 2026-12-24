@@ -633,7 +633,9 @@ function browserNameRenames(program: ts.Program): Map<string, Array<[number, num
       if (!ts.isClassDeclaration(statement) && !ts.isInterfaceDeclaration(statement) &&
           !ts.isTypeAliasDeclaration(statement) || !statement.name) continue;
       const global = checker.resolveName(statement.name.text, undefined, ts.SymbolFlags.Type, false);
-      if (global?.declarations?.some(d => /[\\/]lib\.dom[^\\/]*$/.test(d.getSourceFile().fileName))) {
+      // (and a class of its own named JSON, as the standard library's is, is not the built-in)
+      if (global?.declarations?.some(d => /[\\/]lib\.dom[^\\/]*$/.test(d.getSourceFile().fileName)) ||
+          global && statement.name.text === 'JSON') {
         clashing.add(statement.name.text);
       }
     }
@@ -653,7 +655,10 @@ function browserNameRenames(program: ts.Program): Map<string, Array<[number, num
           ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && parent.right === node ||
           ts.isPropertyAccessExpression(parent) && parent.expression === node ||
           ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent);
-        if (names) found.push([node.getStart(file), node.getEnd(), renamedTo(node.text, 0)]);
+        // (a file that does not declare or import it may still mean the built-in one)
+        const meant = names && node.text === 'JSON' ? checker.getSymbolAtLocation(node) : undefined;
+        const builtIn = !!meant && !!meant.declarations?.every(d => d.getSourceFile().isDeclarationFile);
+        if (names && !builtIn) found.push([node.getStart(file), node.getEnd(), renamedTo(node.text, 0)]);
       }
       ts.forEachChild(node, visit);
     };

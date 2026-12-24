@@ -361,6 +361,15 @@ export class Validator {
   }
 
   private isTerminatingStatement(stmt: ts.Statement): boolean {
+    // `case x: { ...; return y; }`, and an if that leaves either way
+    if (ts.isBlock(stmt)) {
+      const last = stmt.statements[stmt.statements.length - 1];
+      return !!last && this.isTerminatingStatement(last);
+    }
+    if (ts.isIfStatement(stmt)) {
+      return !!stmt.elseStatement &&
+        this.isTerminatingStatement(stmt.thenStatement) && this.isTerminatingStatement(stmt.elseStatement);
+    }
     return ts.isBreakStatement(stmt) ||
            ts.isReturnStatement(stmt) ||
            ts.isThrowStatement(stmt) ||

@@ -2,6 +2,7 @@
  * CLI Command Handlers
  */
 
+import { packageHost } from '../frontend/packages.js';
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as os from 'os';
@@ -11,7 +12,7 @@ import { spawn } from 'child_process';
 import ts from 'typescript';
 import { CliOptions } from './options.js';
 import { Validator } from '../frontend/validator.js';
-import { checkTypes } from '../frontend/type-check.js';
+import { checkTypes, checkedProgram } from '../frontend/type-check.js';
 import { IRLowering } from '../frontend/lowering.js';
 import { OWNERSHIP_TYPES } from '../frontend/parser.js';
 import { analyzeProgramOwnership } from '../analysis/ownership-program.js';
@@ -55,8 +56,10 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     
     // The C++ backend relies on the types, and nothing else reports these: the
     // js and ts targets get them from tsc's own emit
-    const typeErrors = options.gsTarget === 'cpp' && !options.gsSkipValidation
-      ? checkTypes(program).map(formatTsDiagnostic)
+    const checked = options.gsTarget === 'cpp' && !options.gsSkipValidation
+      ? checkedProgram(program) : undefined;
+    const typeErrors = checked
+      ? checkTypes(checked).map(formatTsDiagnostic)
       : [];
     errors.push(...typeErrors);
     
@@ -79,7 +82,11 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
       // Phase 1: Validate
       if (!options.gsSkipValidation) {
         const validator = new Validator();
-        const diagnostics = validator.validate(sourceFile, program.getTypeChecker());
+        // (where there is one, the checked program: it knows the runtime's globals)
+        const known = checked?.getSourceFile(sourceFile.fileName);
+        const diagnostics = known
+          ? validator.validate(known, checked!.getTypeChecker())
+          : validator.validate(sourceFile, program.getTypeChecker());
         
         for (const diag of diagnostics) {
           if (diag.severity === 'error') {
@@ -276,7 +283,7 @@ async function compileToBinary(
   const cppCode = Array.from(sources.values()).join('\n');
   const usesHTTP = cppCode.includes('gs::http::HTTP') || cppCode.includes('gs::http::HTTPAsync');
   const usesRegExp = cppCode.includes('gs::RegExp');
-  const usesFileSystem = cppCode.includes('gs::filesystem::FileSystem') || cppCode.includes('gs::filesystem::FileSystemAsync');
+  const usesFileSystem = cppCode.includes('gs::FileSystem');
   
   const compileOptions: ZigCompileOptions = {
     sources,
@@ -408,7 +415,9 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
     ...(options.gsTarget === 'cpp' ? { strictNullChecks: true } : {}),
   };
   
-  return ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions);
+  // Only a native build takes a package's native source: JavaScript runs what was built
+  return ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions,
+    options.gsTarget === 'cpp' ? packageHost(compilerOptions) : undefined);
 }
 
 /**

@@ -37,6 +37,22 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | An object literal where an interface that classes implement is expected, inside a generic function (`Observer<T>`), with optional or generic members, or with methods that use `this` | It is made an instance of a class of the module, which cannot name `T`; does not compile |
 | `every` with a type guard | The array is not held as the narrowed type afterwards |
 
+## Gaps that do not say "not supported yet"
+
+These fail in the C++ compiler instead of naming the construct.
+
+| Construct | Notes |
+|---|---|
+| A named function given where one with more parameters is wanted (`g(inc)`) | A lambda written there takes the extra ones; a reference would need wrapping in one |
+| A member of what a runtime global gives, without a type said for it (`FileSystem.cwd().length`) | The code generator does not see `types/runtime.d.ts`: `const d: string = FileSystem.cwd()` compiles |
+
+## The standard library
+
+| Package | What is left |
+|---|---|
+| `@goodscript/http` | No native source: it is `fetch` under Node. It would be written over the runtime's `HTTP` classes, and tested against a local server |
+| `@goodscript/io` | `readBytes` and `writeBytes`, which need `Uint8Array` to compile |
+
 ## Differences from JavaScript
 
 What compiles but behaves differently is listed in [../JS-INCOMPATIBILITIES.md](../JS-INCOMPATIBILITIES.md).

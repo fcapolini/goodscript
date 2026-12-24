@@ -4,6 +4,7 @@
 
 import ts from 'typescript';
 import { fileURLToPath } from 'node:url';
+import { packageHost } from './packages.js';
 
 const CHECK_TYPES = fileURLToPath(new URL('../../types/check.d.ts', import.meta.url));
 const GOODSCRIPT_TYPES = fileURLToPath(new URL('../../types/index.d.ts', import.meta.url));
@@ -13,7 +14,7 @@ const GOODSCRIPT_TYPES = fileURLToPath(new URL('../../types/index.d.ts', import.
  * declares names that code generation must not see, and leaves out the browser's
  * globals, which a native program neither has nor should clash with.
  */
-export function checkTypes(program: ts.Program): readonly ts.Diagnostic[] {
+export function checkedProgram(program: ts.Program): ts.Program {
   const options: ts.CompilerOptions = {
     ...program.getCompilerOptions(),
     strictNullChecks: true,
@@ -24,10 +25,12 @@ export function checkTypes(program: ts.Program): readonly ts.Diagnostic[] {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     paths: { goodscript: [GOODSCRIPT_TYPES] },
   };
-  const checked = ts.createProgram(
+  return ts.createProgram(
     [...program.getRootFileNames(), CHECK_TYPES], options, hostWithout(declaredBy(program), options)
   );
+}
 
+export function checkTypes(checked: ts.Program): readonly ts.Diagnostic[] {
   return checked.getSourceFiles()
     .filter(file => !file.isDeclarationFile && !checked.isSourceFileFromExternalLibrary(file))
     .flatMap(file => [
@@ -53,7 +56,7 @@ function declaredBy(program: ts.Program): Set<string> {
 
 /** Reads CHECK_TYPES leaving out what the program declares for itself */
 function hostWithout(names: Set<string>, options: ts.CompilerOptions): ts.CompilerHost {
-  const host = ts.createCompilerHost(options, true);
+  const host = packageHost(options, true);
   const read = host.getSourceFile.bind(host);
   host.getSourceFile = (fileName, version, ...rest) => {
     if (fileName !== CHECK_TYPES) return read(fileName, version, ...rest);

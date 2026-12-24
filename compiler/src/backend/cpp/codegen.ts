@@ -35,7 +35,7 @@ type MemoryMode = 'ownership' | 'gc';
 // C++ reserved keywords that need to be sanitized
 // C++ language keywords (not safe as identifiers in any context)
 /** Classes of the runtime that are held by value, not through a pointer */
-const VALUE_CLASSES = new Set(['Error', 'TypeError', 'RangeError', 'Date']);
+const VALUE_CLASSES = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'Date']);
 
 const CPP_KEYWORDS = new Set([
   'alignas', 'alignof', 'and', 'and_eq', 'asm', 'auto', 'bitand', 'bitor',
@@ -2454,7 +2454,8 @@ export class CppCodegen {
 
         // A.make(): a static method of one of the program's classes
         if (expr.object.kind === 'identifier' && this.userClassNames.has(expr.object.name)) {
-          return `${this.sanitizeIdentifier(expr.object.name)}::${member}`;
+          const types = expr.typeArgs?.map((t: IRType) => this.generateCppType(t)).join(', ');
+          return `${this.sanitizeIdentifier(expr.object.name)}::${member}${types ? `<${types}>` : ''}`;
         }
 
         // Special handling for Math static methods
@@ -2581,7 +2582,10 @@ export class CppCodegen {
         // For class types in GC mode, use -> since they're pointers
         // In ownership mode with smart pointers, also use ->
         // Check the unwrapped type to handle nullable class types
-        const accessor = this.isClassType(objectType) ? '->' : '.';
+        // (a value of several types, or none, is a std::optional of a gs::Union, not a pointer)
+        const several = objectType.kind === 'union' &&
+          objectType.types.filter(t => !(t.kind === 'primitive' && t.type === PrimitiveType.Void)).length >= 2;
+        const accessor = !several && this.isClassType(objectType) ? '->' : '.';
         return `${obj}${accessor}${accessExpr}`;
       }
       

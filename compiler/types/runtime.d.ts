@@ -242,6 +242,18 @@ export declare class FileSystem {
    */
   static stat(path: string): FileStat;
 
+  /** Create directory and any parents it needs */
+  static mkdirRecursive(path: string): void;
+
+  /** Is it there, and a file? */
+  static isFile(path: string): boolean;
+
+  /** Is it there, and a directory? */
+  static isDirectory(path: string): boolean;
+
+  /** The directory the program runs in */
+  static cwd(): string;
+
   /**
    * Copy file or directory
    */

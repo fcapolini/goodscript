@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gs_iterate.hpp"
+#include <tuple>
 #include <algorithm>
 #include <memory>
 #include <unordered_map>
@@ -430,10 +431,10 @@ public:
    * Equivalent to TypeScript: Array.from(map.entries())
    * Returns entries in insertion order
    */
-  Array<std::pair<K, V>> entries() const {
-    Array<std::pair<K, V>> result;
+  Array<std::tuple<K, V>> entries() const {
+    Array<std::tuple<K, V>> result;
     for (const auto& [key, value] : *this) {
-      result.push(std::make_pair(key, value));
+      result.push(std::make_tuple(key, value));
     }
     return result;
   }

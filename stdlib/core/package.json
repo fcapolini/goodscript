@@ -3,8 +3,11 @@
   "version": "0.14.1",
   "description": "GoodScript core types and collections",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/index-gs.js",
+  "types": "./dist/index-gs.d.ts",
+  "goodscript": {
+    "native": "./src/index-gs.ts"
+  },
   "files": [
     "dist",
     "src",

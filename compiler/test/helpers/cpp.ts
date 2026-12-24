@@ -3,6 +3,7 @@
  * run it. The TypeScript program is set up like the CLI's.
  */
 
+import { packageHost } from '../../src/frontend/packages.js';
 import ts from 'typescript';
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -12,6 +13,7 @@ import { IRLowering } from '../../src/frontend/lowering.js';
 import { OWNERSHIP_TYPES } from '../../src/frontend/parser.js';
 import { CppCodegen } from '../../src/backend/cpp/codegen.js';
 
+const STDLIB = path.join(import.meta.dirname, '../../../stdlib');
 const root = path.resolve(__dirname, '../..');
 
 export type Mode = 'gc' | 'ownership';
@@ -40,17 +42,23 @@ export class CppHarness {
     const out = path.join(this.dir, `case${this.count++}`);
     fs.mkdirSync(out);
     const sources = typeof source === 'string' ? { 'main-gs.ts': source } : source;
+    // (the standard library's packages, installed where the program is)
+    fs.mkdirSync(path.join(out, 'node_modules', '@goodscript'), { recursive: true });
+    for (const name of fs.readdirSync(STDLIB).filter(n => fs.existsSync(path.join(STDLIB, n, 'package.json')))) {
+      fs.symlinkSync(path.join(STDLIB, name), path.join(out, 'node_modules', '@goodscript', name));
+    }
     for (const [name, text] of Object.entries(sources)) {
       const file = path.join(out, name);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, text);
     }
     const input = path.join(out, typeof source === 'string' ? 'main-gs.ts' : 'main.ts');
-    const program = ts.createProgram([input, OWNERSHIP_TYPES], {
+    const options: ts.CompilerOptions = {
       target: ts.ScriptTarget.ES2023,
       module: ts.ModuleKind.ES2022,
       strictNullChecks: true,
-    });
+    };
+    const program = ts.createProgram([input, OWNERSHIP_TYPES], options, packageHost(options));
     return { out, files: new CppCodegen().generate(new IRLowering().lower(program), mode) };
   }
 
@@ -67,7 +75,7 @@ export class CppHarness {
     }
     const binary = path.join(out, 'main');
     execFileSync('c++', [
-      '-std=c++20', '-w', ...flags, '-I', root, '-I', out,
+      '-std=c++20', '-w', ...flags, ...this.filesystem(out), '-I', root, '-I', out,
       '-I', path.join(root, 'vendor/mps/src'),
       '-I', path.join(root, 'vendor/cppcoro/include'),
       '-I', path.join(root, 'vendor/cpp-httplib'),
@@ -97,6 +105,12 @@ export class CppHarness {
     if (!generated.some(code => code.includes('cppcoro/'))) return [];
     return ['lightweight_manual_reset_event.cpp', 'spin_wait.cpp', 'spin_mutex.cpp']
       .map(file => path.join(root, 'vendor/cppcoro/lib', file));
+  }
+
+  private filesystem(out: string): string[] {
+    const uses = fs.readdirSync(out).filter(f => /\.[ch]pp$/.test(f))
+      .some(f => fs.readFileSync(path.join(out, f), 'utf8').includes('gs::FileSystem'));
+    return uses ? ['-DGS_ENABLE_FILESYSTEM'] : [];
   }
 
   // Programs with regular expressions link the vendored PCRE2

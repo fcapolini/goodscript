@@ -320,12 +320,15 @@ public:
 
   bool includes(const String& search) const { return view().find(search.view()) != std::u16string_view::npos; }
 
-  bool startsWith(const String& search) const {
-    return view().substr(0, search.view().size()) == search.view();
+  bool startsWith(const String& search, int position = 0) const {
+    auto mine = view();
+    mine.remove_prefix(std::clamp<int>(position, 0, static_cast<int>(mine.size())));
+    return mine.substr(0, search.view().size()) == search.view();
   }
 
-  bool endsWith(const String& search) const {
+  bool endsWith(const String& search, std::optional<int> end = std::nullopt) const {
     auto mine = view();
+    if (end) mine = mine.substr(0, std::clamp<int>(*end, 0, static_cast<int>(mine.size())));
     auto theirs = search.view();
     return theirs.size() <= mine.size() && mine.substr(mine.size() - theirs.size()) == theirs;
   }

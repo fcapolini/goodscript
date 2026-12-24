@@ -3,11 +3,15 @@
   "version": "0.14.1",
   "description": "GoodScript file system I/O utilities",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/index-gs.js",
+  "types": "./dist/index-gs.d.ts",
+  "goodscript": {
+    "native": "./native/index-gs.ts"
+  },
   "files": [
     "dist",
     "src",
+    "native",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE"
