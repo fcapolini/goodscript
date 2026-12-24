@@ -43,6 +43,9 @@ function failure(why: string, url: string, timeout: number): never {
   if (why === 'body') {
     throw new TypeError('Request with GET/HEAD method cannot have body.');
   }
+  if (why === 'https') {
+    throw new TypeError('fetch failed: this binary was built without OpenSSL, so it has no HTTPS');
+  }
   throw new TypeError('fetch failed');
 }
 

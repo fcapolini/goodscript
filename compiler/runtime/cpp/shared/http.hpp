@@ -6,23 +6,15 @@
  * Cross-platform HTTP/HTTPS client using cpp-httplib.
  * Provides both synchronous and asynchronous HTTP operations.
  * 
- * Platform support:
- *   - macOS: HTTP always, HTTPS via system OpenSSL/LibreSSL (preferred) or BearSSL fallback
- *   - Windows: HTTP always, HTTPS via vendored BearSSL (fallback)
- *   - Linux: HTTP always, HTTPS via system OpenSSL (preferred) or BearSSL fallback
- * 
- * Note: HTTPS uses system OpenSSL when available, falls back to vendored BearSSL
+ * HTTP works everywhere. HTTPS uses the system's OpenSSL, and a build that found
+ * none (GS_ENABLE_HTTPS unset) refuses https URLs.
  * Requires: cpp-httplib (header-only, MIT license)
  * 
  * Note: This header should be included AFTER gs_string.hpp, gs_map.hpp, and gs_error.hpp
  */
 
-// Conditional HTTPS support based on OpenSSL/BearSSL availability
+// HTTPS needs OpenSSL, and is left out where it is not found
 #ifdef GS_ENABLE_HTTPS
-  #ifdef GS_USE_BEARSSL
-    // Use BearSSL with OpenSSL compatibility shim
-    #include "../bearssl_shim.hpp"
-  #endif
   #define CPPHTTPLIB_OPENSSL_SUPPORT
 #endif
 
@@ -59,7 +51,7 @@ struct HttpResponse {
 // It does what `fetch` does with the same arguments: any method and headers, a timeout for
 // the whole exchange, redirects, and the response's headers lower-cased and in order.
 // A request that gets no response is not thrown: its status is 0, its statusText says what
-// went wrong ('url', 'body', 'header', 'timeout' or 'network').
+// went wrong ('url', 'body', 'header', 'timeout', 'https' or 'network').
 
 namespace exchange {
 
@@ -198,7 +190,7 @@ inline Received perform(Sent sent) {
   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(limit);
   for (int redirects = 0; redirects <= 20; redirects++) {
     #ifndef GS_ENABLE_HTTPS
-    if (url->scheme == "https") return failed("network");
+    if (url->scheme == "https") return failed("https");
     #endif
     auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
     if (left.count() <= 0) return failed("timeout");
@@ -281,6 +273,9 @@ inline HttpResponse response(const Received& received) {
 /** What the plain calls give: the response, or an Error that says why there is none */
 inline HttpResponse required(const Received& received) {
   if (received.status == 0) {
+    if (received.reason == "https") {
+      throw gs::Error("HTTPS not supported: this binary was built without OpenSSL");
+    }
     throw gs::Error(gs::String("HTTP request failed: " + received.reason));
   }
   return response(received);
@@ -291,13 +286,6 @@ inline Sent plain(const char* method, const gs::String& url) {
   out.method = method;
   out.url = url.toUtf8();
   out.timeout = 30000;
-  #ifndef GS_ENABLE_HTTPS
-  if (lower(out.url).rfind("https://", 0) == 0) {
-    throw gs::Error("HTTPS not supported - rebuild with OpenSSL to enable HTTPS\n"
-                    "  macOS:  brew install openssl\n"
-                    "  Linux:  sudo apt install libssl-dev");
-  }
-  #endif
   return out;
 }
 

@@ -17,7 +17,7 @@ This directory contains third-party libraries bundled with GoodScript for ease o
 
 cpp-httplib is header-only and vendored to:
 1. Enable HTTP/HTTPS support with zero external dependencies
-2. Work seamlessly with both system OpenSSL and vendored BearSSL
+2. Work with the system OpenSSL
 3. Provide modern HTTP client without complex build requirements
 
 ### Modifications
@@ -33,22 +33,14 @@ updating.
 **Version:** 0.6  
 **License:** MIT  
 **Source:** https://bearssl.org/  
-**Purpose:** SSL/TLS library (fallback when system OpenSSL unavailable)
+**Purpose:** None at present. It was to be the SSL library where there is no OpenSSL, but
+`runtime/cpp/bearssl_shim.hpp` does not compile, and `gsc` builds without HTTPS there instead.
 
 ### Files Included
 
 - `src/**/*.c` - BearSSL source files (~277 files)
 - `inc/` - Public headers
 - `LICENSE.txt` - MIT license
-
-### Why Vendored?
-
-BearSSL is vendored as a fallback SSL implementation:
-1. **Hybrid approach**: Use system OpenSSL when available (macOS/Linux)
-2. **Fallback**: Use BearSSL when OpenSSL not found (Windows/minimal systems)
-3. **Small footprint**: ~300KB compiled vs OpenSSL's 10MB
-4. **Simple build**: Plain C, no configure scripts
-5. **100% HTTPS coverage**: Works on all platforms
 
 ### Modifications
 

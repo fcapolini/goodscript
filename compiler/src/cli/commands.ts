@@ -306,6 +306,9 @@ async function compileToBinary(
   if (result.success) {
     console.log(`✅ Binary compiled: ${result.outputPath}`);
     console.log(`   Build time: ${result.buildTime}ms`);
+    for (const warning of result.warnings ?? []) {
+      console.warn(`⚠️  ${warning}`);
+    }
     return outputPath;
   }
   

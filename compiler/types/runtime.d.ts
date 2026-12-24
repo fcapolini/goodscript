@@ -342,7 +342,7 @@ export declare class HTTP {
 
   /**
    * A request as `fetch` makes it. One that gets no response has status 0, and
-   * a statusText that says why: 'url', 'body', 'header', 'timeout' or 'network'
+   * a statusText that says why: 'url', 'body', 'header', 'timeout', 'https' or 'network'
    */
   static request(method: string, url: string, headers: Map<string, string>, body: string, timeout: number): HttpResponse;
 

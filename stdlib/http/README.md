@@ -183,7 +183,7 @@ Sync methods have `sync*` prefix (e.g., `syncFetch()`). This makes blocking beha
 |----------|-------|------|----------------|
 | Node.js 18+ | ✅ | ❌ | Native fetch API; `syncFetch` is not written yet |
 | Browser | ✅ | ❌ | Native fetch API |
-| Native (`gsc`) | ✅ | ✅ | cpp-httplib, with OpenSSL or BearSSL for HTTPS. No `fetchJson` methods: parse the body with `@goodscript/json` |
+| Native (`gsc`) | ✅ | ✅ | cpp-httplib; HTTPS needs OpenSSL where the program is built. No `fetchJson` methods: parse the body with `@goodscript/json` |
 | Haxe | ✅ | ✅ | haxe.Http callbacks → Promise (async), sys.Http (sync) |
 
 ## Examples

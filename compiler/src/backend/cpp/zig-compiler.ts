@@ -59,6 +59,8 @@ export interface CompileResult {
   success: boolean;
   outputPath?: string;
   diagnostics: string[];
+  /** What the program was built without, which whoever asked should know */
+  warnings?: string[];
   buildTime?: number;
 }
 
@@ -96,19 +98,17 @@ export class ZigCompiler {
       // Ensure directories exist
       await this.ensureDirectories(options);
 
-      // Detect OpenSSL if HTTP is enabled
+      // HTTPS needs OpenSSL. Without it the program is still built, and an https
+      // request in it fails
+      const warnings: string[] = [];
       let hasHTTPS = false;
-      let useBearSSL = false;
       if (options.enableHTTP) {
-        hasHTTPS = await this.detectOpenSSL(diagnostics);
+        hasHTTPS = await this.detectOpenSSL();
         if (hasHTTPS) {
           diagnostics.push('HTTPS support: enabled (system OpenSSL detected)');
         } else {
-          // Fall back to BearSSL
-          diagnostics.push('HTTPS support: enabled (using vendored BearSSL)');
-          diagnostics.push('  System OpenSSL not found - using BearSSL fallback');
-          hasHTTPS = true;
-          useBearSSL = true;
+          warnings.push('OpenSSL was not found, so this binary has no HTTPS: an https request fails. ' +
+            'Install the OpenSSL development files and build again (macOS: brew install openssl; Debian: apt install libssl-dev).');
         }
       }
 
@@ -123,21 +123,16 @@ export class ZigCompiler {
       // Always compile cppcoro when using async/await
       await this.compileVendoredDep('cppcoro', vendorDir, options, diagnostics);
       
-      // Compile BearSSL if using it for HTTPS
-      if (useBearSSL) {
-        await this.compileVendoredDep('bearssl', vendorDir, options, diagnostics);
-      }
-      
       // PCRE2 is only needed by programs with regular expressions
       if (options.enableRegExp) {
         await this.compileVendoredDep('pcre2', vendorDir, options, diagnostics);
       }
 
       // Compile GoodScript-generated C++ files
-      const objectFiles = await this.compileGeneratedCode(options, hasHTTPS, useBearSSL, diagnostics);
+      const objectFiles = await this.compileGeneratedCode(options, hasHTTPS, diagnostics);
 
       // Link everything into final binary
-      await this.link(objectFiles, options, hasHTTPS, useBearSSL, diagnostics);
+      await this.link(objectFiles, options, hasHTTPS, diagnostics);
 
       const buildTime = Date.now() - startTime;
 
@@ -145,6 +140,7 @@ export class ZigCompiler {
         success: true,
         outputPath: options.output,
         diagnostics,
+        warnings,
         buildTime,
       };
     } catch (error) {
@@ -245,64 +241,6 @@ export class ZigCompiler {
         sourceFile = path.join(vendorDir, 'pcre2/src/pcre2_all.c');
         flags.push('-DPCRE2_CODE_UNIT_WIDTH=16', `-I${path.join(vendorDir, 'pcre2/src')}`, '-Wno-everything');
         break;
-      case 'bearssl': {
-        // BearSSL has many .c files - compile them all
-        diagnostics.push('Compiling BearSSL (~277 files, may take 20-30 seconds)...');
-        
-        const bearSSLDir = path.join(vendorDir, 'bearssl');
-        const srcDirs = [
-          'src/ssl',
-          'src/x509',
-          'src/hash',
-          'src/kdf',
-          'src/mac',
-          'src/codec',
-          'src/ec',
-          'src/rsa',
-          'src/rand',
-          'src/symcipher',
-          'src/int',
-        ];
-        
-        flags.push(`-I${path.join(bearSSLDir, 'inc')}`);
-        flags.push('-Wno-everything'); // Suppress warnings for vendored code
-        
-        const objectFiles: string[] = [];
-        for (const dir of srcDirs) {
-          const dirPath = path.join(bearSSLDir, dir);
-          try {
-            const files = await fs.readdir(dirPath);
-            for (const file of files) {
-              if (file.endsWith('.c')) {
-                const sourceFile = path.join(dirPath, file);
-                const objFile = path.join(
-                  path.dirname(outputPath),
-                  `bearssl_${dir.replace(/\//g, '_')}_${file.replace('.c', '.o')}`
-                );
-                
-                await this.runZigCC([
-                  ...flags,
-                  '-c',
-                  sourceFile,
-                  '-o', objFile,
-                ]);
-                
-                objectFiles.push(objFile);
-              }
-            }
-          } catch (err) {
-            // Directory might not exist, skip it
-            diagnostics.push(`  Skipping ${dir} (not found)`);
-          }
-        }
-        
-        // Create marker file and store object file list
-        await fs.writeFile(outputPath, ''); // Create empty marker file
-        await fs.writeFile(outputPath + '.files', objectFiles.join('\n'));
-        
-        diagnostics.push(`  Compiled ${objectFiles.length} BearSSL object files`);
-        return outputPath;
-      }
       default:
         throw new Error(`Unknown vendored dependency: ${name}`);
     }
@@ -322,7 +260,6 @@ export class ZigCompiler {
   private async compileGeneratedCode(
     options: CompileOptions,
     hasHTTPS: boolean,
-    useBearSSL: boolean,
     diagnostics: string[]
   ): Promise<string[]> {
     const objectFiles: string[] = [];
@@ -353,9 +290,6 @@ export class ZigCompiler {
         flags.push('-DGS_ENABLE_HTTP');  // Enable HTTP API (cpp-httplib, header-only)
         if (hasHTTPS) {
           flags.push('-DGS_ENABLE_HTTPS');  // Enable HTTPS support
-          if (useBearSSL) {
-            flags.push('-DGS_USE_BEARSSL');  // Use BearSSL instead of OpenSSL
-          }
         }
       }
 
@@ -369,9 +303,6 @@ export class ZigCompiler {
         flags.push('-I', path.join(this.vendorDir, 'mps/src'));
       }
       flags.push('-I', path.join(this.vendorDir, 'cpp-httplib')); // For httplib.h
-      if (useBearSSL) {
-        flags.push('-I', path.join(this.vendorDir, 'bearssl/inc')); // For BearSSL headers
-      }
       
       for (const includePath of options.includePaths ?? []) {
         flags.push('-I', includePath);
@@ -398,7 +329,6 @@ export class ZigCompiler {
     objectFiles: string[],
     options: CompileOptions,
     hasHTTPS: boolean,
-    useBearSSL: boolean,
     diagnostics: string[]
   ): Promise<void> {
     diagnostics.push('Linking...');
@@ -429,26 +359,13 @@ export class ZigCompiler {
       objectFiles.push(path.join(this.cacheDir, 'vendor', 'pcre2.o'));
     }
 
-    // Link BearSSL if using it
-    if (useBearSSL) {
-      const bearSSLFilesPath = path.join(this.cacheDir, 'vendor', 'bearssl.o.files');
-      try {
-        const bearSSLFiles = (await fs.readFile(bearSSLFilesPath, 'utf-8')).trim().split('\n');
-        objectFiles.push(...bearSSLFiles);
-        diagnostics.push(`  Linking ${bearSSLFiles.length} BearSSL object files`);
-      } catch {
-        // Fallback if .files doesn't exist
-        objectFiles.push(path.join(this.cacheDir, 'vendor', 'bearssl.o'));
-      }
-    }
-
     // Target specification
     if (options.target) {
       flags.push('-target', options.target);
     }
 
-    // Link OpenSSL libraries if HTTPS is enabled and not using BearSSL
-    if (hasHTTPS && options.enableHTTP && !useBearSSL) {
+    // Link OpenSSL libraries if HTTPS is enabled
+    if (hasHTTPS && options.enableHTTP) {
       flags.push('-lssl', '-lcrypto');
     }
 
@@ -544,14 +461,14 @@ export class ZigCompiler {
   /**
    * Detect if OpenSSL is available on the system
    */
-  private async detectOpenSSL(_diagnostics: string[]): Promise<boolean> {
+  private async detectOpenSSL(): Promise<boolean> {
     const cacheFile = path.join(this.cacheDir, 'openssl-detect.json');
     
-    // Check cache first
+    // Only that it was found is remembered: it may be installed by the next build
     try {
       const cached = JSON.parse(await fs.readFile(cacheFile, 'utf-8'));
-      if (cached.detected !== undefined) {
-        return cached.detected;
+      if (cached.detected === true) {
+        return true;
       }
     } catch {
       // Cache miss, proceed with detection
@@ -581,9 +498,7 @@ int main() {
       // Success - OpenSSL found
       await fs.writeFile(cacheFile, JSON.stringify({ detected: true }), 'utf-8');
       return true;
-    } catch (error) {
-      // Failed - OpenSSL not found
-      await fs.writeFile(cacheFile, JSON.stringify({ detected: false }), 'utf-8');
+    } catch {
       return false;
     }
   }

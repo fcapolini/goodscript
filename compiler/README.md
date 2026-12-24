@@ -153,8 +153,8 @@ pnpm dev
 - **Built-in globals**: console, Math, JSON, Promise, FileSystem, HTTP, HTTPAsync, String, Array, Map
 
 **HTTPS Support**:
-- **macOS/Linux**: Uses system OpenSSL (zero overhead, automatic)
-- **Without OpenSSL** (Windows, minimal systems): the vendored BearSSL fallback does not compile yet, so programs that make HTTP requests do not build there
+- **macOS/Linux**: Uses system OpenSSL (automatic)
+- **Without OpenSSL** (Windows, minimal systems): programs still build and `http` works, but an `https` request fails; `gsc` warns when it builds one
 - **Auto-detection**: Compiler detects OpenSSL at build time
 
 **Working Examples** (11 out of 12):
