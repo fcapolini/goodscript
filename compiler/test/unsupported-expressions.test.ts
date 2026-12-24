@@ -13,7 +13,7 @@ describe('Expressions the compiler cannot translate', () => {
   it.each([
     ['a tuple with a rest element that is not the last', 'const t: [...string[], number] = [1];', '[...string[], number]'],
     ['a spread of a number', 'const n = 5; const b = [...(n as any)];', '...'],
-    ['a method of an object literal that uses this', 'const o = { n: 1, f() { return this.n; } };', 'f()'],
+    ['a method using this in an object literal of a declared type', 'interface I { n: number; f(): number } const o: I = { n: 1, f() { return this.n; } };', 'f()'],
     ['yield* inside an expression', 'function* g(): Generator<number> { const r = yield* h(); } function* h(): Generator<number> { yield 1; }', 'yield* h()'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

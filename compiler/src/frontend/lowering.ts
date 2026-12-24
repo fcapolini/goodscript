@@ -5,7 +5,7 @@
  */
 
 import ts from 'typescript';
-import { recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
+import { objectClassEdits, recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
@@ -197,7 +197,8 @@ export class IRLowering {
   lower(original: ts.Program): IRProgram {
     const unclashed = withLocalClassesRenamed(original);
     // (in this order: what is found to be a record is then read as one)
-    const spread = withEdits(unclashed, recordSpreadEdits(unclashed));
+    const objects = withEdits(unclashed, objectClassEdits(unclashed));
+    const spread = withEdits(objects, recordSpreadEdits(objects));
     const renamed = withEdits(spread, recordReadEdits(spread));
     const program = withEdits(renamed, keptElementEdits(renamed));
     this.typeChecker = program.getTypeChecker();
@@ -2619,7 +2620,8 @@ export class IRLowering {
         }
         // f() { ... } is f: () => { ... }
         if (ts.isMethodDeclaration(prop)) {
-          if (usesThis(prop)) this.unsupported(prop, sourceFile, 'a method of an object literal cannot use this: write a class');
+          if (usesThis(prop)) this.unsupported(prop, sourceFile, 'a method of an object literal can use this only where the object has no declared type ' +
+            'and needs no local of the function around it: write a class');
           put(prop.name.getText(sourceFile), this.lowerArrowFunction(prop, sourceFile));
           continue;
         }

@@ -3676,7 +3676,8 @@ export class CppCodegen {
   /** What `console.log` writes of an object: its fields, after the name of its class */
   private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, suffix: string, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}std::string gs_inspect(gs::Inspector& in, int depth) const {`,
-      `  return in.object(${JSON.stringify(name)}, depth, [&](gs::Inspector::Entries& out) {`];
+      // (a class made of an object literal has no name of the program's: it prints as the object)
+      `  return in.object(${JSON.stringify(/^GsObject\d+$/.test(name) ? '' : name)}, depth, [&](gs::Inspector::Entries& out) {`];
     for (const field of fields) {
       // (a class has all its fields, and one never given a value is undefined; a plain object has not)
       const nothing = !(field.optional || field.isOptional) ? 'Null' : name ? 'Undefined' : 'Omit';

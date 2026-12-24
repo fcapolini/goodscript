@@ -144,6 +144,91 @@ export function applyRenames(text: string, edits: Array<[number, number, string]
   return result;
 }
 
+/** The classes made of object literals are named with this, which console.log leaves out */
+export const OBJECT_CLASS = 'GsObject';
+
+/**
+ * An object literal whose methods use `this` is an instance of a class made for it: its
+ * properties are what the constructor is given, and its methods are the class's. So `this` is the
+ * object, held by reference as in JavaScript. Left alone (and then refused) where something asks
+ * for a shape, or a method needs a local of the function around it, which a class cannot reach
+ */
+export function objectClassEdits(program: ts.Program): Map<string, Array<[number, number, string]>> {
+  const checker = program.getTypeChecker();
+  const edits = new Map<string, Array<[number, number, string]>>();
+  let made = 0;
+  for (const file of program.getSourceFiles()) {
+    if (file.isDeclarationFile) continue;
+    const found: Array<[number, number, string]> = [];
+    const visit = (node: ts.Node): void => {
+      const written = ts.isObjectLiteralExpression(node) ? asClass(checker, node, `${OBJECT_CLASS}${made}`) : undefined;
+      if (!written) return void ts.forEachChild(node, visit);
+      made++;
+      let statement: ts.Node = node;
+      while (!ts.isSourceFile(statement.parent)) statement = statement.parent;
+      found.push([statement.getStart(), statement.getStart(), `${written.declaration}\n`],
+        [node.getStart(), node.getEnd(), written.value]);
+    };
+    visit(file);
+    if (found.length > 0) edits.set(file.fileName, found);
+  }
+  return edits;
+}
+
+function asClass(checker: ts.TypeChecker, node: ts.ObjectLiteralExpression, name: string) {
+  const members = node.properties.filter(p => ts.isMethodDeclaration(p) || ts.isAccessor(p));
+  if (!members.some(m => mentionsThis(m)) || saysWhatItIs(checker, node)) return undefined;
+  const type = checker.getTypeAtLocation(node);
+  const parameters: string[] = [];
+  const values: string[] = [];
+  for (const property of node.properties) {
+    if (members.includes(property as ts.MethodDeclaration)) continue;
+    if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) return undefined;
+    if (!ts.isIdentifier(property.name)) return undefined;
+    const symbol = checker.getPropertyOfType(type, property.name.text);
+    if (!symbol) return undefined;
+    const held = checker.typeToString(checker.getTypeOfSymbolAtLocation(symbol, node), node, ts.TypeFormatFlags.NoTruncation);
+    if (/\bnever\b|\bany\b/.test(held)) return undefined;
+    parameters.push(`public ${property.name.text}: ${held}`);
+    values.push(ts.isPropertyAssignment(property) ? property.initializer.getText() : property.name.text);
+  }
+  // A class of the module reaches the module's names and no function's
+  let reaches = true;
+  const check = (inner: ts.Node): void => {
+    if (ts.isIdentifier(inner)) {
+      const symbol = ts.isShorthandPropertyAssignment(inner.parent)
+        ? checker.getShorthandAssignmentValueSymbol(inner.parent) : checker.getSymbolAtLocation(inner);
+      for (const declaration of symbol?.declarations ?? []) {
+        if (declaration.getSourceFile() !== node.getSourceFile()) continue;
+        const inside = declaration.pos >= node.pos && declaration.end <= node.end;
+        let scope: ts.Node = declaration.parent;
+        while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
+        if (!inside && !ts.isSourceFile(scope)) reaches = false;
+      }
+    }
+    ts.forEachChild(inner, check);
+  };
+  members.forEach(check);
+  if (!reaches) return undefined;
+  const constructor = parameters.length > 0 ? `constructor(${parameters.join(', ')}) {} ` : '';
+  return {
+    declaration: `class ${name} { ${constructor}${members.map(m => m.getText()).join(' ')} }`,
+    value: `new ${name}(${values.join(', ')})`,
+  };
+}
+
+/** Is there a `this` of the member's own: not one of a function or a class inside it? */
+function mentionsThis(member: ts.Node): boolean {
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (node.kind === ts.SyntaxKind.ThisKeyword) found = true;
+    if (!ts.isFunctionExpression(node) && !ts.isFunctionDeclaration(node) && !ts.isClassLike(node) &&
+        !ts.isObjectLiteralExpression(node)) ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(member, visit);
+  return found;
+}
+
 /** Is an object literal written where a shape or a record is asked for? (`object` and `any` ask for neither) */
 export function saysWhatItIs(checker: ts.TypeChecker, node: ts.ObjectLiteralExpression): boolean {
   const contextual = checker.getContextualType(node);

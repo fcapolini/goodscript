@@ -304,6 +304,9 @@ public:
     return deleted;
   }
   
+  /** splice(start): everything from there on */
+  Array<T> splice(int start) const { return splice(start, static_cast<int>(impl_->size())); }
+
   // splice(start, deleteCount, a, b, ...) also puts the items in the gap
   template <typename... Items>
   Array<T> splice(int start, int deleteCount, const Items&... items) const {

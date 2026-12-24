@@ -23,7 +23,7 @@ What the compiler still rejects with `cannot compile …: not supported yet`, wh
 | `let x = xs[9]; x = 3; x === undefined`, and `x ?? d` | A variable given an element keeps whether there was one, but not once it is given another value: the question is refused |
 | `(a ?? b) ?? d` with `a` and `b` variables given elements | `a ?? b ?? d` compiles; in parentheses `b` cannot say it was missing, so it is refused |
 | A generic arrow inside a function | Only one that is a module constant compiles |
-| `{ f() { return this.n; } }` | A method that uses `this` needs the object it belongs to; a closure over the object variable would do |
+| `this` in a method of an object literal with a declared type, or one needing a local of the enclosing function | Such a literal is made a class of the module, which cannot reach the local, and is not the declared shape |
 | `xs[9]?.length` of an array of arrays | Does not compile; on a record of arrays (`r.nope?.length`) too |
 | An `Error` subclass held as an `Error`: returned, stored, `const x = e as Error` | `gs::Error` is a value, so the copy forgets the subclass; errors would have to be references |
 | A generic object type (`Box<T> = { item: T }`) inside a generic function | The struct is not made a C++ template |

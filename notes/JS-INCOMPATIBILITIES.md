@@ -39,6 +39,8 @@ This is by design.
 
 ## Text and printing
 
+- `console.log` of an object literal with methods that use `this` lists its fields only, not its
+  methods (`{ n: 0 }` where Node writes `{ n: 0, inc: [Function: inc] }`).
 - A tuple's optional element that was left out still has its comma (`1,` where JavaScript writes `1`).
 - `console.log(42n)` prints `42n` as Node does, but `console.log([1n, 2n])` prints `[ 1, 2 ]` where
   Node prints `[ 1n, 2n ]`.
