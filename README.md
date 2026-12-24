@@ -471,7 +471,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1950 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1960 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -488,7 +488,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1950 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1960 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -622,6 +622,7 @@ pnpm dev
 - [x] `switch` on numbers, strings and enums, with fallthrough, and borrow locks that follow an early exit inside a case
 - [x] Static accessors, lists of declarations (`const a = 1, b = 2`, also in a `for` head), function expressions, methods in object literals, labeled blocks, statements in a namespace, `for await` over an array, `f?.()`, and `&`, `|`, `^` and `~` on a `bigint`
 - [x] `a[i]++` and `a[f()] += x` as statements and as values, spreading a call result, a `Set`, a `Map`, a string or a generator, classes declared inside functions (when they need nothing of the function), and tuples with optional elements (`[number, string?]`) and a rest element (`[number, ...string[]]`)
+- [x] `filter`/`find` with a type guard (written or inferred), `Record` over literal or enum keys, and object literals where an interface that classes implement is expected
 - [x] Destructuring defaults and object rest, tuples, `Map.entries()` in `for … of`, and interface-typed object literals
 - [x] Generics: functions, classes, interfaces and methods, classes with a base (`class D<T> extends B<T>`, `class N extends B<number>`, `implements I<T>`), and defaults for type parameters
 - [x] Everyday built-ins: `String()`, `Number()`, `Boolean()` and unary `+text`, `Array.from/of/isArray`, `new Map([[k, v]])`, `.keys()/.values()/.entries()` as arrays, `f(...tuple)`, `codePointAt`, interfaces that extend others, optional struct fields with `?.`, and `setTimeout`/`setInterval` with a single-threaded event loop (also a self-clearing interval)

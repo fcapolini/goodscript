@@ -47,15 +47,10 @@ public:
     return isInteger(value) && std::abs(value) <= MAX_SAFE_INTEGER;
   }
 
-  // Parsing (basic implementation)
-  static double parseFloat(const char* str) {
-    return std::strtod(str, nullptr);
-  }
+  // Number.parseFloat and Number.parseInt are the global functions (defined below)
+  static double parseFloat(const gs::String& text);
+  static double parseInt(const gs::String& text, int radix = 0);
 
-  static int parseInt(const char* str, int radix = 10) {
-    return static_cast<int>(std::strtol(str, nullptr, radix));
-  }
-  
   // Instance-like methods (for codegen)
   static gs::String toString(double value) {
     return gs::String::from(value);
@@ -215,5 +210,8 @@ inline double parseFloat(const String& text) {
   }
   return std::strtod(s.substr(start, i - start).c_str(), nullptr);
 }
+
+inline double Number::parseFloat(const String& text) { return gs::parseFloat(text); }
+inline double Number::parseInt(const String& text, int radix) { return gs::parseInt(text, radix); }
 
 } // namespace gs

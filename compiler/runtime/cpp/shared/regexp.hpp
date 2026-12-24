@@ -394,6 +394,12 @@ inline Array<String> String::split(const String& separator) const {
   return parts;
 }
 
+template <typename S>
+auto String::split(const S& separator, double limit) const {
+  Array<String> parts = split(separator);
+  return limit >= 0 && limit < parts.length() ? parts.slice(0, static_cast<int>(limit)) : parts;
+}
+
 inline Array<String> String::split(const RegExp& regexp) const {
   Array<String> parts;
   std::u16string text(view());

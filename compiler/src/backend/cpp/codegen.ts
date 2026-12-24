@@ -2251,7 +2251,7 @@ export class CppCodegen {
         }
 
         // BigInt(x) makes a bigint, and Number(x) of a bigint a number
-        if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_is' || expr.callee.name === 'gs_as' || expr.callee.name === 'gs_narrow' || expr.callee.name === 'gs_cast') && expr.arguments.length === 1) {
+        if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_is' || expr.callee.name === 'gs_as' || expr.callee.name === 'gs_narrow' || expr.callee.name === 'gs_cast' || expr.callee.name === 'gs_refine' || expr.callee.name === 'gs_refineAll') && expr.arguments.length === 1) {
           const alternative = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::${expr.callee.name.slice(3)}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
         }

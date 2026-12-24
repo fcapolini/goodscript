@@ -20,7 +20,8 @@ This is by design.
 ## Missing elements
 
 - An element that is not there reads as the default of its type (`0`, `""`, `false`). `console.log`,
-  templates, `String(x)`, string `+`, `=== undefined` and `??` see that it was missing. Arithmetic
+  templates, `String(x)`, string `+`, `=== undefined`, `??` and `return` from a function typed
+  `T | undefined` see that it was missing. Arithmetic
   (`xs[9] + 1` is `NaN` in JavaScript), an array or object built from it and the parameter of another
   function get the default.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript
@@ -36,6 +37,9 @@ This is by design.
   not those a subclass adds. (Held as an `object`, it lists them all.)
 - A record (`{ [key: string]: V }`) lists keys that are whole numbers in the order they were added,
   where JavaScript lists them first, smallest first.
+- A `Record` over literal or enum keys is a record like any other: it cannot be given where an object
+  type with those properties is expected.
+- An object literal made to implement an interface lists its functions under other names when printed.
 
 ## Modules
 

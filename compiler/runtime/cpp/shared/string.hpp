@@ -455,6 +455,9 @@ public:
 
   // Regular expressions, defined in shared/regexp.hpp once RegExp is complete
   Array<String> split(const RegExp& regexp) const;
+  /** At most `limit` of the parts, where the limit is not negative */
+  template <typename S>
+  auto split(const S& separator, double limit) const;
   std::optional<Array<String>> match(const RegExp& regexp) const;
   Array<Array<String>> matchAll(const RegExp& regexp) const;
   int search(const RegExp& regexp) const;

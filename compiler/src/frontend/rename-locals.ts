@@ -168,11 +168,13 @@ export function objectClassEdits(program: ts.Program): Map<string, Array<[number
   const checker = program.getTypeChecker();
   const edits = new Map<string, Array<[number, number, string]>>();
   let made = 0;
+  const nominal = implementedInterfaces(program);
   for (const file of program.getSourceFiles()) {
     if (file.isDeclarationFile) continue;
     const found: Array<[number, number, string]> = [];
     const visit = (node: ts.Node): void => {
-      const written = ts.isObjectLiteralExpression(node) ? asClass(checker, node, `${OBJECT_CLASS}${made}`) : undefined;
+      const written = !ts.isObjectLiteralExpression(node) ? undefined
+        : asClass(checker, node, `${OBJECT_CLASS}${made}`) ?? asImplementation(checker, node, `${OBJECT_CLASS}${made}`, nominal);
       if (!written) return void ts.forEachChild(node, visit);
       made++;
       let statement: ts.Node = node;
@@ -184,6 +186,102 @@ export function objectClassEdits(program: ts.Program): Map<string, Array<[number
     if (found.length > 0) edits.set(file.fileName, found);
   }
   return edits;
+}
+
+/** The interfaces that are used as classes are: those a class implements, and all that 'extends' connects to them */
+function implementedInterfaces(program: ts.Program): Set<ts.Declaration> {
+  const checker = program.getTypeChecker();
+  const linked = new Map<ts.Declaration, ts.Declaration[]>();
+  const implemented: ts.Declaration[] = [];
+  const named = (node: ts.ExpressionWithTypeArguments): ts.Declaration | undefined => {
+    let symbol = checker.getSymbolAtLocation(node.expression);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    return symbol?.declarations?.find(ts.isInterfaceDeclaration);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)) {
+      for (const clause of node.heritageClauses ?? []) {
+        for (const type of clause.types) {
+          const base = named(type);
+          if (!base) continue;
+          if (ts.isClassDeclaration(node)) {
+            if (clause.token === ts.SyntaxKind.ImplementsKeyword) implemented.push(base);
+          } else {
+            linked.set(node, [...(linked.get(node) ?? []), base]);
+            linked.set(base, [...(linked.get(base) ?? []), node]);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const file of program.getSourceFiles()) {
+    if (!file.isDeclarationFile) visit(file);
+  }
+  const found = new Set<ts.Declaration>();
+  while (implemented.length > 0) {
+    const next = implemented.pop()!;
+    if (found.has(next)) continue;
+    found.add(next);
+    implemented.push(...(linked.get(next) ?? []));
+  }
+  return found;
+}
+
+/**
+ * An object literal where an interface that classes implement is expected is an instance of
+ * a class made for it, which holds each method as a function: those are written where the
+ * literal was, and so reach what is around it
+ */
+function asImplementation(checker: ts.TypeChecker, node: ts.ObjectLiteralExpression, name: string,
+                          nominal: Set<ts.Declaration>) {
+  const contextual = checker.getContextualType(node);
+  if (!contextual) return undefined;
+  const wanted = checker.getNonNullableType(contextual);
+  if (!wanted.symbol?.declarations?.some(d => nominal.has(d))) return undefined;
+  // (a class of the module cannot name the type parameters of what is around the literal)
+  if (checker.getTypeArguments(wanted as ts.TypeReference).some(t => t.flags & ts.TypeFlags.TypeParameter)) return undefined;
+  const written = (type: ts.Type) => checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
+  const given = new Map<string, ts.ObjectLiteralElementLike>();
+  for (const property of node.properties) {
+    if (!property.name || !ts.isIdentifier(property.name)) return undefined;
+    given.set(property.name.text, property);
+  }
+  const parameters: string[] = [];
+  const methods: string[] = [];
+  const values: string[] = [];
+  for (const member of checker.getPropertiesOfType(wanted)) {
+    const property = given.get(member.name);
+    if (!property) return undefined;
+    given.delete(member.name);
+    const held = checker.getTypeOfSymbolAtLocation(member, node);
+    let value: string;
+    if (ts.isPropertyAssignment(property)) value = property.initializer.getText();
+    else if (ts.isShorthandPropertyAssignment(property)) value = property.name.text;
+    else if (ts.isMethodDeclaration(property) && property.body && !mentionsThis(property) && !property.asteriskToken) {
+      const async = property.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ? 'async ' : '';
+      value = `${async}(${property.parameters.map(p => p.getText()).join(', ')}) => ${property.body.getText()}`;
+    } else return undefined;
+    values.push(value);
+    if (!(member.flags & ts.SymbolFlags.Method)) {
+      parameters.push(`public ${member.name}: ${written(held)}`);
+      continue;
+    }
+    const signature = held.getCallSignatures()[0];
+    if (!signature || signature.typeParameters?.length) return undefined;
+    const taken = signature.parameters.map(p => ({ name: p.name, type: written(checker.getTypeOfSymbolAtLocation(p, node)) }));
+    const list = taken.map(p => `${p.name}: ${p.type}`).join(', ');
+    const result = written(signature.getReturnType());
+    const field = `gsOwn_${member.name}`;
+    parameters.push(`private ${field}: (${list}) => ${result}`);
+    const call = `this.${field}(${taken.map(p => p.name).join(', ')})`;
+    methods.push(`${member.name}(${list}): ${result} { ${result === 'void' ? '' : 'return '}${call}; }`);
+  }
+  if (given.size > 0) return undefined;
+  return {
+    declaration: `class ${name} implements ${written(wanted)} { constructor(${parameters.join(', ')}) {} ${methods.join(' ')} }`,
+    value: `new ${name}(${values.join(', ')})`,
+  };
 }
 
 function asClass(checker: ts.TypeChecker, node: ts.ObjectLiteralExpression, name: string) {
@@ -238,6 +336,49 @@ function mentionsThis(member: ts.Node): boolean {
   };
   ts.forEachChild(member, visit);
   return found;
+}
+
+/**
+ * Record<'a' | 'b', V> and { [K in Color]: V } have the keys written out, and are records all
+ * the same: entries read under a key that is worked out. So the keys are any string (or number)
+ */
+export function finiteRecordEdits(program: ts.Program): Map<string, Array<[number, number, string]>> {
+  const checker = program.getTypeChecker();
+  const edits = new Map<string, Array<[number, number, string]>>();
+  /** What kind of key, if all there can be are literals */
+  const keyed = (node: ts.TypeNode): 'string' | 'number' | undefined => {
+    const type = checker.getTypeFromTypeNode(node);
+    const members = type.isUnion() ? type.types : [type];
+    if (members.every(m => m.flags & ts.TypeFlags.StringLiteral)) return 'string';
+    return members.every(m => m.flags & ts.TypeFlags.NumberLiteral) ? 'number' : undefined;
+  };
+  for (const file of program.getSourceFiles()) {
+    if (file.isDeclarationFile) continue;
+    const found: Array<[number, number, string]> = [];
+    const visit = (node: ts.Node): void => {
+      ts.forEachChild(node, visit);
+      if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && node.typeName.text === 'Record' &&
+          node.typeArguments?.length === 2) {
+        const key = node.typeArguments[0];
+        const kind = keyed(key);
+        if (kind) found.push([key.getStart(), key.getEnd(), kind]);
+      }
+      // { [K in Color]: V }, where V does not depend on the key
+      if (ts.isMappedTypeNode(node) && node.type && node.typeParameter.constraint && !node.nameType &&
+          !node.questionToken && !new RegExp(`\\b${node.typeParameter.name.text}\\b`).test(node.type.getText())) {
+        const kind = keyed(node.typeParameter.constraint);
+        if (kind) {
+          found.push([node.typeParameter.name.getStart(), node.typeParameter.constraint.getEnd(), `key: ${kind}`]);
+        }
+      }
+    };
+    visit(file);
+    // (edits are made from the end, and none may be inside another)
+    const sorted = found.sort((a, b) => a[0] - b[0]);
+    const outer = sorted.filter(e => !sorted.some(o => o !== e && o[0] <= e[0] && e[1] <= o[1]));
+    if (outer.length > 0) edits.set(file.fileName, outer);
+  }
+  return edits;
 }
 
 /** Is an object literal written where a shape or a record is asked for? (`object` and `any` ask for neither) */

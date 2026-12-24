@@ -6,7 +6,7 @@
 
 import ts from 'typescript';
 import { bundleModules, type Segment } from './bundle.js';
-import { objectClassEdits, recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
+import { finiteRecordEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
@@ -201,7 +201,8 @@ export class IRLowering {
     this.segments = bundle.segments;
     const unclashed = withLocalClassesRenamed(bundle.program);
     // (in this order: what is found to be a record is then read as one)
-    const objects = withEdits(unclashed, objectClassEdits(unclashed));
+    const keyed = withEdits(unclashed, finiteRecordEdits(unclashed));
+    const objects = withEdits(keyed, objectClassEdits(keyed));
     const spread = withEdits(objects, recordSpreadEdits(objects));
     const renamed = withEdits(spread, recordReadEdits(spread));
     const program = withEdits(renamed, keptElementEdits(renamed));
@@ -1520,6 +1521,17 @@ export class IRLowering {
           if (i > 1) this.unsupported(element, sourceFile, 'a Map entry has a key and a value only');
           take(element, exprs.memberAccess(source, i === 0 ? 'first' : 'second', i === 0 ? pair.key : pair.value),
             i === 0 ? pair.key : pair.value);
+        } else if (element.initializer && source.type.kind === 'tuple' && !source.type.rest) {
+          // How long a tuple is, is known: the default is for what it has not got, or may not have
+          const held = source.type.elements[i];
+          if (held === undefined) {
+            take(element, this.lowerExpression(element.initializer, sourceFile, type), type);
+          } else if (isOptionalType(held)) {
+            take(element, exprs.binary(BinaryOp.Coalesce, exprs.indexAccess(source, index, held),
+              this.lowerExpression(element.initializer, sourceFile, type), type), type);
+          } else {
+            take(element, exprs.indexAccess(source, index, type), type);
+          }
         } else if (element.initializer) {
           // The default is for an element past the end
           const present = exprs.binary(BinaryOp.Lt, index,
@@ -1573,8 +1585,11 @@ export class IRLowering {
           const declaredType = property && this.typeChecker.getTypeOfSymbolAtLocation(property, element);
           if (declaredType && this.mayBeAbsent(declaredType)) {
             const read = exprs.memberAccess(source, key.text, this.convertTsTypeToIRType(declaredType));
-            const fallback = this.lowerExpression(element.initializer, sourceFile, type);
-            take(element, exprs.binary(BinaryOp.Coalesce, read, fallback, type), type);
+            // ({ b } = { b: [] } says nothing of what b holds, which the property does)
+            const made = ts.isIdentifier(element.name) ? type
+              : this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(declaredType));
+            const fallback = this.lowerExpression(element.initializer, sourceFile, made);
+            take(element, exprs.binary(BinaryOp.Coalesce, read, fallback, made), made);
             continue;
           }
         }
@@ -1838,7 +1853,32 @@ export class IRLowering {
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
     const value = this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
-    return this.asShown(node, value, sourceFile);
+    const guarded = this.asGuarded(node, value);
+    // (an element past the end, returned where nothing may be, is nothing)
+    return this.asShown(node, this.returnedMissing(node) ? this.orMissing(node, guarded, sourceFile) : guarded, sourceFile);
+  }
+
+  /**
+   * What `filter` and `find` with a type guard give is of the guard's type, where the array
+   * holds the wider one (as with `x => x !== undefined`, which TypeScript takes for a guard)
+   */
+  private asGuarded(node: ts.Expression, value: IRExpr): IRExpr {
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return value;
+    const method = node.expression.name.text;
+    if (method !== 'filter' && method !== 'find' && method !== 'findLast') return value;
+    const receiver = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression.expression));
+    if (!this.typeChecker.isArrayType(receiver)) return value;
+    const held = this.typeChecker.getIndexTypeOfType(receiver, ts.IndexKind.Number);
+    const result = this.typeChecker.getTypeAtLocation(node);
+    const found = method === 'filter'
+      ? this.typeChecker.getIndexTypeOfType(result, ts.IndexKind.Number)
+      : this.typeChecker.getNonNullableType(result);
+    if (!held || !found || found === held) return value;
+    const from = this.convertTsTypeToIRType(method === 'filter' ? held : this.typeChecker.getNonNullableType(held));
+    const to = this.convertTsTypeToIRType(found);
+    if (typeKey(from) === typeKey(to)) return value;
+    if (method === 'filter') return this.variantCall('gs_refineAll', value, to, types.array(to));
+    return this.variantCall('gs_refine', value, value.type, value.type);
   }
 
   /** What is turned into text says when there was nothing, such as an element past the end */
@@ -2043,7 +2083,7 @@ export class IRLowering {
   }
 
   /** gs_is<T>(v) tells whether the union holds a T, and gs_as<T>(v) is that T */
-  private variantCall(name: 'gs_is' | 'gs_as' | 'gs_narrow' | 'gs_cast', value: IRExpr, alternative: IRType, result: IRType): IRExpr {
+  private variantCall(name: 'gs_is' | 'gs_as' | 'gs_narrow' | 'gs_cast' | 'gs_refine' | 'gs_refineAll', value: IRExpr, alternative: IRType, result: IRType): IRExpr {
     const callee = { ...expr.variable(name, 0, types.function([value.type], result)), typeArgs: [alternative] };
     return expr.call(callee as IRExpr, [value], result);
   }
@@ -2304,6 +2344,11 @@ export class IRLowering {
     }
 
     // Variable reference
+    const named = ts.isNewExpression(node) ? node.expression : node;
+    if (ts.isPropertyAccessExpression(named) && ts.isIdentifier(named.expression) && named.expression.text === 'Intl' &&
+        this.typeChecker.getSymbolAtLocation(named.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+      this.unsupported(node, sourceFile, 'there is no Intl here: toFixed() and toLocaleString() write numbers');
+    }
     if (ts.isIdentifier(node)) {
       const name = node.text;
       
@@ -2466,7 +2511,9 @@ export class IRLowering {
       const index = this.lowerExpr(node.argumentExpression, sourceFile);
       const type = this.inferType(node);
       // a?.[i] of what may be absent is a?.at(i), which gives nothing past the end as well
-      if (node.questionDotToken && object.type.kind === 'union') {
+      // (as is what follows a ?. in the same chain, where there may be nothing to read)
+      const skipped = !!node.questionDotToken || ts.isOptionalChain(node) && object.type.kind === 'union' && object.type.types.some(isAbsentType);
+      if (skipped && object.type.kind === 'union') {
         const held = presentType(object.type);
         if (held.kind !== 'array' && held.kind !== 'map' && !(held.kind === 'primitive' && held.type === PrimitiveType.String)) {
           this.unsupported(node, sourceFile, '?.[] reads an array, a record or a string');
@@ -2641,7 +2688,10 @@ export class IRLowering {
         // ('a-b': 1 is the property a-b)
         const key = ts.isStringLiteral(prop.name) || ts.isNumericLiteral(prop.name) ? prop.name.text : prop.name.getText(sourceFile);
         const initializer = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
-        const value = this.lowerExpr(initializer, sourceFile);
+        // ([] says nothing of what it holds: the field it goes to does)
+        const field = ts.isArrayLiteralExpression(initializer) && initializer.elements.length === 0 &&
+          expectedType?.kind === 'struct' ? expectedType.fields.find(f => f.name === key)?.type : undefined;
+        const value = this.lowerExpr(initializer, sourceFile, field && presentType(field));
         put(key, value);
       }
       const expected = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
@@ -3335,6 +3385,24 @@ export class IRLowering {
    * The left of `??`, when it reads an element or a key: TypeScript takes it to be
    * there, so what is read has to say when it was not.
    */
+  /**
+   * What the function says it gives, where this is returned as it is (by `return`, or as
+   * the body of an arrow) and that may be nothing
+   */
+  private returnedMissing(node: ts.Expression): ts.Type | undefined {
+    let at: ts.Node = node;
+    while (ts.isParenthesizedExpression(at.parent) || ts.isConditionalExpression(at.parent) && at.parent.condition !== at) at = at.parent;
+    const returned = ts.isReturnStatement(at.parent) || ts.isArrowFunction(at.parent) && at.parent.body === at;
+    const wanted = returned ? this.typeChecker.getContextualType(at as ts.Expression) : undefined;
+    return wanted && this.mayBeAbsent(wanted) ? wanted : undefined;
+  }
+
+  /** A T | undefined, where converting the type leaves only the T: what a T is, is not known here */
+  private isReturnedMissing(node: ts.Expression): boolean {
+    const wanted = this.returnedMissing(node);
+    return !!wanted?.isUnion() && wanted.types.some(t => t.flags & ts.TypeFlags.TypeParameter);
+  }
+
   private orMissing(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile, anyType = false): IRExpr {
     while (ts.isParenthesizedExpression(node)) node = node.expression;
     // in a ?? b ?? c, what a ?? b comes to is missing when b is
@@ -3350,7 +3418,7 @@ export class IRLowering {
     const variant = type.kind === 'union' && !type.types.some(isAbsentType);
     // (nor is an array, a map or a set ever null: one that was not there is not an empty one)
     const container = type.kind === 'array' || type.kind === 'map' || type.kind === 'set';
-    if (!variant && !container && !isValueType(type) && !(anyType && !(type.kind === 'union' && type.types.some(isAbsentType)))) return value;
+    if (!variant && !container && !isValueType(type) && !this.isReturnedMissing(node) && !(anyType && !(type.kind === 'union' && type.types.some(isAbsentType)))) return value;
     const object = this.lowerExpr(node.expression, sourceFile);
     const index = this.lowerExpr(node.argumentExpression, sourceFile);
     const found = optionalOf(type);
@@ -4145,7 +4213,7 @@ export class IRLowering {
       // (a value of one of several types may be absent too)
       const absentUnion = type.kind === 'union' && type.types.some(isAbsentType) &&
         type.types.filter(t => !isAbsentType(t)).length >= 2;
-      if ((isOptionalType(type) || absentUnion) && this.isLibraryCall(node)) {
+      if ((isOptionalType(type) || absentUnion || this.isReturnedMissing(node)) && this.isLibraryCall(node)) {
         // get(), pop() and shift() can say there was nothing. Under `!` they give
         // the type's default instead, as reading past the end of an array does
         const canSayNothing =
@@ -4672,7 +4740,12 @@ export class IRLowering {
       return types.integer53();
     }
     
-    // (the type of `this` is a type parameter too, but not one anyone declared)
+    // `this`, as a method that returns it is inferred to give, is the class with its type parameters
+    // (it is a type parameter too, but not one anyone declared)
+    if (tsType.flags & ts.TypeFlags.TypeParameter && (tsType as ts.TypeParameter & { isThisType?: boolean }).isThisType) {
+      const own = tsType.getConstraint();
+      if (own) return this.convertTsTypeToIRType(own, visited);
+    }
     // An enum is the number or string its members stand for
     if (tsType.flags & ts.TypeFlags.EnumLike) {
       const members = tsType.isUnion() ? tsType.types : [tsType];
@@ -4893,7 +4966,10 @@ export class IRLowering {
         }
         if (properties.length > 0) {
           const fields = properties.map(prop => {
-            const propType = this.typeChecker.getTypeOfSymbolAtLocation(prop, prop.valueDeclaration!);
+            // (a property made by a spread, of a readonly one, is declared nowhere)
+            const propType = prop.valueDeclaration
+              ? this.typeChecker.getTypeOfSymbolAtLocation(prop, prop.valueDeclaration)
+              : this.typeChecker.getTypeOfSymbol(prop);
             return {
               name: prop.getName(),
               type: this.convertTsTypeToIRType(propType, visited),
