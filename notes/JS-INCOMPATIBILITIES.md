@@ -101,6 +101,14 @@ Behaviour that matches JavaScript because of something the generated code relies
   (use `x86_64-windows-gnu`). C++ does not promise any order: the generated code built by hand with
   another compiler, GCC for one, may evaluate `f(next(), next())` the other way round.
 
+## Bytes (`Uint8Array`)
+
+- A `Uint8Array` is what `FileSystem.readBytes` gives, and can be read and passed to `writeBytes`.
+  Creating one, writing into it and the methods that change it or give a new one of bytes (`set`,
+  `subarray`, `map`, `filter`) are refused.
+- It is held as an array of numbers, and prints as one: `[ 1, 2 ]`, where Node prints
+  `Uint8Array(2) [ 1, 2 ]`.
+
 ## `process`
 
 - Only `argv`, `exit`, `exitCode` and `cwd()` are there: there is no `env`, `stdout` or `on`.

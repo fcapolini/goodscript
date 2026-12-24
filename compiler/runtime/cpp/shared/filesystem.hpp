@@ -257,7 +257,7 @@ public:
   /**
    * Read entire file as bytes
    */
-  static gs::Array<uint8_t> readBytes(const gs::String& path) {
+  static gs::Array<double> readBytes(const gs::String& path) {
     std::filesystem::path p(GS_STRING_CSTR(path));
     std::ifstream file(p, std::ios::binary);
     
@@ -275,7 +275,7 @@ public:
     file.read(reinterpret_cast<char*>(buffer.data()), size);
     
     // Convert to gs::Array
-    gs::Array<uint8_t> result;
+    gs::Array<double> result;
     for (uint8_t byte : buffer) {
       result.push(byte);
     }
@@ -286,7 +286,7 @@ public:
   /**
    * Write bytes to file
    */
-  static void writeBytes(const gs::String& path, const gs::Array<uint8_t>& data,
+  static void writeBytes(const gs::String& path, const gs::Array<double>& data,
                          const std::optional<int>& mode = std::nullopt) {
     std::filesystem::path p(GS_STRING_CSTR(path));
     std::ofstream file(p, std::ios::binary | std::ios::trunc);
@@ -297,7 +297,7 @@ public:
     
     // Write array data
     for (int i = 0; i < data.length(); i++) {
-      uint8_t byte = *data[i]; // Ownership mode: operator[] returns T*
+      uint8_t byte = static_cast<uint8_t>(data.get_or_default(i));
       file.write(reinterpret_cast<const char*>(&byte), 1);
     }
     
@@ -613,11 +613,11 @@ public:
     co_return;
   }
 
-  static gs::Promise<gs::Array<uint8_t>> readBytes(const gs::String& path) {
+  static gs::Promise<gs::Array<double>> readBytes(const gs::String& path) {
     co_return FileSystem::readBytes(path);
   }
 
-  static gs::Promise<void> writeBytes(const gs::String& path, const gs::Array<uint8_t>& data,
+  static gs::Promise<void> writeBytes(const gs::String& path, const gs::Array<double>& data,
                                         const std::optional<int>& mode = std::nullopt) {
     FileSystem::writeBytes(path, data, mode);
     co_return;

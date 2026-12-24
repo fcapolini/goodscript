@@ -164,6 +164,25 @@ function staticName(className: string, property: string): string {
   return `${className}__${property}`;
 }
 
+/** What can be asked of a Uint8Array: what an array answers the same way, changing nothing */
+const READS_OF_BYTES = new Set([
+  'length', 'slice', 'indexOf', 'lastIndexOf', 'includes', 'join', 'every', 'some', 'find', 'findIndex',
+  'forEach', 'reduce',
+]);
+
+/** Is the expression assigned to: `x = 1`, `x += 1`, `x++`, `[x] = pair`? */
+function isWritten(node: ts.Node): boolean {
+  const parent = node.parent;
+  if (ts.isBinaryExpression(parent)) {
+    return parent.left === node && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+  }
+  if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
+    return parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken;
+  }
+  return ts.isArrayLiteralExpression(parent) && isWritten(parent);
+}
+
 /** A statement that only concerns types and names */
 function isTypeOnly(node: ts.Statement): boolean {
   return ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node) ||
@@ -222,11 +241,37 @@ export class IRLowering {
 
     for (const sourceFile of program.getSourceFiles()) {
       if (!sourceFile.isDeclarationFile) {
+        this.refuseChangedBytes(sourceFile, sourceFile);
         modules.push(this.lowerModule(sourceFile));
       }
     }
 
     return { modules };
+  }
+
+  /** A Uint8Array of the language's, not a class of the program that has the name */
+  private isBytes(type: ts.Type): boolean {
+    const symbol = this.typeChecker.getNonNullableType(type).symbol;
+    return symbol?.name === 'Uint8Array' &&
+      !!symbol.declarations?.every(d => d.getSourceFile().isDeclarationFile);
+  }
+
+  /**
+   * A Uint8Array is held as an array of numbers, which reads as one does. Writing into it
+   * would have to keep each number to a byte, so bytes can only be read and passed on
+   */
+  private refuseChangedBytes(node: ts.Node, sourceFile: ts.SourceFile): void {
+    const bytes = (e: ts.Expression) => this.isBytes(this.typeChecker.getTypeAtLocation(e));
+    const refuse = (what: string) => this.unsupported(node, sourceFile, `${what}: the bytes of a Uint8Array can only be read`);
+    // (a type written out names it too, and is not an expression)
+    if (ts.isNewExpression(node) && bytes(node)) refuse('new Uint8Array is not supported yet');
+    if (ts.isElementAccessExpression(node) && bytes(node.expression) && isWritten(node)) {
+      refuse('changing a byte is not supported yet');
+    }
+    if (ts.isPropertyAccessExpression(node) && bytes(node.expression) && !READS_OF_BYTES.has(node.name.text)) {
+      refuse(`Uint8Array.${node.name.text} is not supported yet`);
+    }
+    ts.forEachChild(node, child => this.refuseChangedBytes(child, sourceFile));
   }
 
   /**
@@ -4685,6 +4730,9 @@ export class IRLowering {
 
       const runtime = this.typeChecker && this.runtimeType(this.typeChecker.getTypeFromTypeNode(typeNode));
       if (runtime) return runtime;
+      if (name === 'Uint8Array' && this.isBytes(this.typeChecker.getTypeFromTypeNode(typeNode))) {
+        return types.array(types.number(), Ownership.Value);
+      }
       // An enum is the number or string its members stand for
       const named = this.typeChecker?.getSymbolAtLocation(typeNode.typeName);
       // An interface no class implements describes the shape of an object: it is that shape
@@ -5043,6 +5091,7 @@ export class IRLowering {
     if (settled) return settled;
     const runtime = this.runtimeType(tsType, visited);
     if (runtime) return runtime;
+    if (tsType.symbol?.name === 'Uint8Array' && this.isBytes(tsType)) return types.array(types.number());
 
     // Check for custom GoodScript types by name FIRST
     const typeName = this.typeChecker.typeToString(tsType);

@@ -70,6 +70,36 @@ main();
 `, mode)).toEqual(['no parent', '1234']);
   }, 120000);
 
+  it('reads the bytes of a file, and writes them again', async () => {
+    expect(await run(`
+function total(bytes: Uint8Array): number { let sum = 0; for (const b of bytes) sum += b; return sum; }
+function maybe(path: string): Uint8Array | null { return FileSystem.exists(path) ? FileSystem.readBytes(path) : null; }
+FileSystem.writeText('f', 'abé');
+const bytes = FileSystem.readBytes('f');
+console.log(bytes.length, bytes[0], bytes[3], total(bytes), bytes.slice(0, 2).join(','), bytes.indexOf(98));
+FileSystem.writeBytes('g', bytes);
+console.log(FileSystem.readText('g'), maybe('g')?.length, maybe('none') === null);
+async function main(): Promise<void> {
+  const again: Uint8Array = await FileSystemAsync.readBytes('g');
+  await FileSystemAsync.writeBytes('h', again.slice(1));
+  console.log(await FileSystemAsync.readText('h'), again.length + 1);
+}
+main();
+`, mode)).toEqual(['4 97 169 559 97,98 1', 'abé 4 true', 'bé 5']);
+  }, 120000);
+
+  it.each([
+    ['a new one', 'const a = new Uint8Array(3); console.log(a.length);'],
+    ['writing a byte', 'const a = FileSystem.readBytes("f"); a[0] = 300;'],
+    ['adding to a byte', 'const a = FileSystem.readBytes("f"); a[0]++;'],
+    ['a method that changes it', 'const a = FileSystem.readBytes("f"); a.fill(0);'],
+  ])('says that a Uint8Array can only be read: %s', async (_, source) => {
+    const file = path.join(directory, 'refused-gs.ts');
+    fs.writeFileSync(file, source);
+    const result = await compileCommand({ files: [file], gsTarget: 'cpp', gsMemory: mode, noEmit: true });
+    expect(result.errors.join('\n')).toContain('the bytes of a Uint8Array can only be read');
+  }, 60000);
+
   it('takes FileStat and FileType by name', async () => {
     expect(await run(`
 function latest(paths: string[]): FileStat | null {
