@@ -57,8 +57,13 @@ These fail in the C++ compiler instead of naming the construct.
 
 ## Cross-compiling
 
-`gsc --gsTriple` does not work: only the link step is given `-target`, so the objects it links were
-built for the machine `gsc` runs on.
+`gsc --gsTriple` builds for Linux, macOS and Windows (see the README). What is left:
+
+- GC mode on Windows: MPS is configured for Microsoft's compiler only, and `gsc` builds with zig's
+  MinGW target. So on Windows `gsc` needs `--gsMemory ownership`, though GC is the default.
+- The Windows binaries are built by the tests but have not been run.
+- WebAssembly: the async runtime needs threads.
+- HTTPS in a cross-compiled program needs an OpenSSL built for the target.
 
 ## The runtime's HTTP calls
 

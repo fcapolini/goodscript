@@ -330,7 +330,8 @@ export function validateOptions(options: CliOptions): string[] {
     errors.push('--gsMemory only applies to --gsTarget cpp');
   }
   
-  const refused = refusedTarget(options.gsTriple);
+  const builds = options.gsTarget === 'cpp' && !options.gsCodegen;
+  const refused = options.gsTriple || builds ? refusedTarget(options.gsTriple, options.gsMemory) : undefined;
   if (refused) errors.push(refused);
   
   if (options.gsTriple && options.gsCodegen) {

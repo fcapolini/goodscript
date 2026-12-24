@@ -319,6 +319,10 @@ async function compileToBinary(
   return undefined;
 }
 
+/** Windows runs only what is called .exe: a name given with -o is kept as it is */
+const executableSuffix = (triple: string | undefined): string =>
+  (triple ? /-windows\b/.test(triple) : process.platform === 'win32') ? '.exe' : '';
+
 /**
  * Where the native binary goes (in dist/, not dist/build/)
  */
@@ -339,10 +343,10 @@ function binaryOutputPath(sourceFiles: string[], options: CliOptions): string {
     const basename = path.basename(sourceFiles[0])
       .replace(/-gs\.(tsx?)$/, '')  // Remove -gs.ts or -gs.tsx
       .replace(/\.(ts|tsx|js|jsx)$/, '');  // Remove .ts, .tsx, .js, .jsx
-    return path.join(distDir, basename);
+    return path.join(distDir, basename + executableSuffix(options.gsTriple));
   }
   
-  return path.join(distDir, 'a.out');
+  return path.join(distDir, 'a' + (executableSuffix(options.gsTriple) || '.out'));
 }
 
 /**

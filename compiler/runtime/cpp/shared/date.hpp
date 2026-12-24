@@ -128,8 +128,18 @@ private:
     if (std::isnan(ms)) return ms;
     std::time_t seconds = static_cast<std::time_t>(std::floor(ms / 1000.0));
     std::tm parts{};
+#ifdef _WIN32
+    // (no tm_gmtoff: what the clock shows, read as if it were UTC, says how far ahead it is.
+    // Windows knows no time before 1970, which takes the offset of 1970)
+    if (localtime_s(&parts, &seconds) != 0) {
+      seconds = 86400;
+      localtime_s(&parts, &seconds);
+    }
+    return static_cast<double>(_mkgmtime(&parts) - seconds) * 1000.0;
+#else
     localtime_r(&seconds, &parts);
     return static_cast<double>(parts.tm_gmtoff) * 1000.0;
+#endif
   }
   /** The instant at which the machine's clock shows a time (given as if it were UTC) */
   static double fromLocal(double wall) {

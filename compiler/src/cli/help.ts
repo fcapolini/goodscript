@@ -79,7 +79,7 @@ GOODSCRIPT OPTIONS:
                           Values: 0 (none), 1, 2, 3 (max), s (size), z (size aggressive)
 
   --gsTriple TRIPLE       Target triple for cross-compilation
-                          Examples: x86_64-linux-gnu, aarch64-apple-darwin, wasm32-wasi
+                          Examples: x86_64-linux-gnu, aarch64-linux-musl, aarch64-macos
 
   --gsDebug               Enable debug symbols and source maps
   --gsShowIR              Print intermediate representation (for debugging)
@@ -98,7 +98,7 @@ EXAMPLES:
     gsc --gsTarget cpp --gsCodegen src/main-gs.ts
 
   Cross-compilation:
-    gsc --gsTarget cpp --gsTriple wasm32-wasi -o app.wasm src/main-gs.ts
+    gsc --gsTarget cpp --gsTriple x86_64-linux-musl -o app src/main-gs.ts
 
   Type-check only:
     gsc --noEmit src/**/*-gs.ts

@@ -4,7 +4,8 @@
  * Compiles generated C++ code to native binaries using Zig
  */
 
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
+import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -19,7 +20,7 @@ export interface CompileOptions {
   /** Memory mode: 'gc' or 'ownership' */
   mode: 'gc' | 'ownership';
   
-  /** Target triple (e.g., 'x86_64-linux-gnu', 'wasm32-wasi') */
+  /** Target triple (e.g., 'x86_64-linux-gnu', 'aarch64-macos') */
   target?: string;
   
   /** Optimization level: 0-3 or 's' (size) or 'z' (size aggressive) */
@@ -64,20 +65,44 @@ export interface CompileResult {
   buildTime?: number;
 }
 
+/** What tells zig which machine to build for: nothing, for the one it runs on */
+const targetFlags = (target: string | undefined): string[] => target ? ['-target', target] : [];
+
 /**
- * Why a target is not built for, if it is not. The MSVC ABI has a call's arguments evaluated
- * right to left, where JavaScript, and the generated code with it, goes left to right
+ * Why a target is not built for, if it is not. With no triple the machine is the one
+ * `gsc` runs on
  */
-export function refusedTarget(triple: string | undefined): string | undefined {
-  if (!triple || !/-msvc\b/.test(triple)) return undefined;
-  return `the MSVC target ${triple} is not supported, as it evaluates arguments right to left: ` +
-    `use ${triple.replace('-msvc', '-gnu')}`;
+export function refusedTarget(
+  triple: string | undefined,
+  mode: 'gc' | 'ownership' = 'gc',
+  host: NodeJS.Platform = process.platform
+): string | undefined {
+  // The MSVC ABI has a call's arguments evaluated right to left, where JavaScript,
+  // and the generated code with it, goes left to right
+  if (triple && /-msvc\b/.test(triple)) {
+    return `the MSVC target ${triple} is not supported, as it evaluates arguments right to left: ` +
+      `use ${triple.replace('-msvc', '-gnu')}`;
+  }
+  // The async runtime needs threads
+  if (triple?.startsWith('wasm')) return `WebAssembly (${triple}) is not supported`;
+  if (mode !== 'gc') return undefined;
+  // The garbage collector (MPS) knows Windows only as Microsoft's compiler builds it,
+  // and for macOS needs headers that only Apple's SDK has
+  if (triple ? /-windows\b/.test(triple) : host === 'win32') {
+    return 'GC mode is not available for Windows: build with --gsMemory ownership';
+  }
+  if (triple && /-macos\b/.test(triple) && host !== 'darwin') {
+    return `GC mode for ${triple} can only be built on macOS: build with --gsMemory ownership`;
+  }
+  return undefined;
 }
 
 export class ZigCompiler {
   private buildDir: string;
   private vendorDir: string;
   private cacheDir: string;
+  /** The machine of the build in progress, if it is another */
+  private target: string | undefined;
 
   constructor(buildDir = 'build', vendorDir = 'vendor') {
     this.buildDir = buildDir;
@@ -88,8 +113,10 @@ export class ZigCompiler {
   async compile(options: CompileOptions): Promise<CompileResult> {
     const startTime = Date.now();
     const diagnostics: string[] = [];
-    const refused = refusedTarget(options.target);
+    const refused = refusedTarget(options.target, options.mode);
     if (refused) return { success: false, diagnostics: [refused], buildTime: 0 };
+
+    this.target = options.target;
 
     try {
       // Use vendorDir from options if provided, otherwise use constructor value
@@ -107,8 +134,10 @@ export class ZigCompiler {
         if (hasHTTPS) {
           diagnostics.push('HTTPS support: enabled (system OpenSSL detected)');
         } else {
-          warnings.push('OpenSSL was not found, so this binary has no HTTPS: an https request fails. ' +
-            'Install the OpenSSL development files and build again (macOS: brew install openssl; Debian: apt install libssl-dev).');
+          warnings.push(options.target
+            ? `No OpenSSL built for ${options.target} was found, so this binary has no HTTPS: an https request fails.`
+            : 'OpenSSL was not found, so this binary has no HTTPS: an https request fails. ' +
+              'Install the OpenSSL development files and build again (macOS: brew install openssl; Debian: apt install libssl-dev).');
         }
       }
 
@@ -157,13 +186,18 @@ export class ZigCompiler {
     const dirs = [
       this.buildDir,
       this.cacheDir,
-      path.join(this.cacheDir, 'vendor'),
+      this.vendorCache(),
       path.dirname(options.output),
     ];
 
     for (const dir of dirs) {
       await fs.mkdir(dir, { recursive: true });
     }
+  }
+
+  /** What is kept from one build to the next, apart for each machine it is built for */
+  private vendorCache(): string {
+    return path.join(this.cacheDir, 'vendor', this.target ?? '');
   }
 
   private async writeSources(sources: Map<string, string>): Promise<void> {
@@ -180,7 +214,7 @@ export class ZigCompiler {
     _options: CompileOptions,
     diagnostics: string[]
   ): Promise<string> {
-    const outputPath = path.join(this.cacheDir, 'vendor', `${name}.o`);
+    const outputPath = path.join(this.vendorCache(), `${name}.o`);
 
     // Check if already compiled and cached
     if (await this.isCached(name, outputPath)) {
@@ -198,6 +232,10 @@ export class ZigCompiler {
         sourceFile = path.join(vendorDir, 'mps/src/mps.c');
         // MPS uses __DATE__ and __TIME__ macros, which Zig treats as non-reproducible
         flags.push('-Wno-date-time');
+        // Told a macOS target, zig leaves out the Mach headers its own do not include
+        if (this.target && /-macos\b/.test(this.target)) {
+          flags.push('-isystem', path.join(await this.macSDK(), 'usr/include'));
+        }
         break;
       case 'cppcoro': {
         // cppcoro has multiple .cpp files - compile each separately
@@ -219,6 +257,7 @@ export class ZigCompiler {
           const objFile = path.join(path.dirname(outputPath), file.replace('.cpp', '.o'));
           
           await this.runZigCXX([
+            ...targetFlags(this.target),
             ...flags,
             '-c',
             sourceFile,
@@ -246,6 +285,7 @@ export class ZigCompiler {
     }
 
     await this.runZigCC([
+      ...targetFlags(this.target),
       ...flags,
       sourceFile,
       '-o', outputPath,
@@ -277,6 +317,7 @@ export class ZigCompiler {
       diagnostics.push(`Compiling ${path.basename(cppFile)}...`);
 
       const flags = [
+        ...targetFlags(options.target),
         '-std=c++20',
         `-O${optimize}`,
         '-c',
@@ -333,7 +374,7 @@ export class ZigCompiler {
   ): Promise<void> {
     diagnostics.push('Linking...');
 
-    const flags: string[] = [];
+    const flags: string[] = targetFlags(options.target);
 
     if (options.debug) {
       flags.push('-g');
@@ -341,27 +382,28 @@ export class ZigCompiler {
 
     // Add vendored dependencies
     if (options.mode === 'gc') {
-      objectFiles.push(path.join(this.cacheDir, 'vendor', 'mps.o'));
+      objectFiles.push(path.join(this.vendorCache(), 'mps.o'));
     }
     
     // Always link cppcoro when using async/await
     // Read the list of cppcoro object files
-    const cppcoroFilesPath = path.join(this.cacheDir, 'vendor', 'cppcoro.o.files');
+    const cppcoroFilesPath = path.join(this.vendorCache(), 'cppcoro.o.files');
     try {
       const cppcoroFiles = (await fs.readFile(cppcoroFilesPath, 'utf-8')).trim().split('\n');
       objectFiles.push(...cppcoroFiles);
     } catch {
       // Fallback if .files doesn't exist
-      objectFiles.push(path.join(this.cacheDir, 'vendor', 'cppcoro.o'));
+      objectFiles.push(path.join(this.vendorCache(), 'cppcoro.o'));
     }
 
     if (options.enableRegExp) {
-      objectFiles.push(path.join(this.cacheDir, 'vendor', 'pcre2.o'));
+      objectFiles.push(path.join(this.vendorCache(), 'pcre2.o'));
     }
 
-    // Target specification
-    if (options.target) {
-      flags.push('-target', options.target);
+    // What Windows keeps apart: waiting on an address (cppcoro) and sockets
+    if (options.target ? /-windows\b/.test(options.target) : process.platform === 'win32') {
+      flags.push('-lapi-ms-win-core-synch-l1-2-0');
+      if (options.enableHTTP) flags.push('-lws2_32');
     }
 
     // Link OpenSSL libraries if HTTPS is enabled
@@ -387,7 +429,7 @@ export class ZigCompiler {
       await fs.access(outputPath);
 
       // Check if cache info matches
-      const cacheInfoPath = path.join(this.cacheDir, `${depName}.cache.json`);
+      const cacheInfoPath = path.join(this.vendorCache(), `${depName}.cache.json`);
       const cacheInfo = JSON.parse(await fs.readFile(cacheInfoPath, 'utf-8'));
       
       // Verify source file hasn't changed
@@ -399,7 +441,7 @@ export class ZigCompiler {
   }
 
   private async saveCacheInfo(depName: string, sourcePath: string): Promise<void> {
-    const cacheInfoPath = path.join(this.cacheDir, `${depName}.cache.json`);
+    const cacheInfoPath = path.join(this.vendorCache(), `${depName}.cache.json`);
     const sourceHash = await this.hashFile(sourcePath);
     
     await fs.writeFile(
@@ -412,6 +454,11 @@ export class ZigCompiler {
   private async hashFile(filepath: string): Promise<string> {
     const content = await fs.readFile(filepath);
     return crypto.createHash('sha256').update(content).digest('hex');
+  }
+
+  private async macSDK(): Promise<string> {
+    const { stdout } = await promisify(execFile)('xcrun', ['--show-sdk-path']);
+    return stdout.trim();
   }
 
   private async runZigCC(args: string[]): Promise<void> {
@@ -462,7 +509,7 @@ export class ZigCompiler {
    * Detect if OpenSSL is available on the system
    */
   private async detectOpenSSL(): Promise<boolean> {
-    const cacheFile = path.join(this.cacheDir, 'openssl-detect.json');
+    const cacheFile = path.join(this.vendorCache(), 'openssl-detect.json');
     
     // Only that it was found is remembered: it may be installed by the next build
     try {
@@ -488,11 +535,12 @@ int main() {
 
       // Try to compile and link with OpenSSL
       await this.runZigCXX([
+        ...targetFlags(this.target),
         '-std=c++20',
         testFile,
         '-lssl',
         '-lcrypto',
-        '-o', path.join(this.cacheDir, 'ssl-test'),
+        '-o', path.join(this.vendorCache(), 'ssl-test'),
       ]);
 
       // Success - OpenSSL found

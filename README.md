@@ -317,9 +317,18 @@ scp myapp user@server:/usr/local/bin/
 
 GoodScript uses the **Zig C++ compiler** for native compilation, providing:
 
-* **Zero-config cross-compilation** - Compile for any platform from any platform
+* **Cross-compilation** - Build for another machine with `--gsTriple`
 * **No complex toolchain setup** - Just Zig (a self-contained binary)
-* **Multiple targets** - Linux, Windows, macOS, WebAssembly, and more
+* **Targets** - Linux (x86-64 and arm64, glibc or musl), macOS and Windows
+
+| `--gsTriple` | GC mode | Ownership mode |
+|---|---|---|
+| `x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-linux-musl` | ✅ | ✅ |
+| `x86_64-macos`, `aarch64-macos` | on a Mac only | ✅ |
+| `x86_64-windows-gnu` | ❌ | ✅ |
+
+The MSVC ABI and WebAssembly are not supported. A cross-compiled program has HTTPS only if an OpenSSL
+built for the target is found; otherwise `gsc` says so, and an `https` request fails.
 
 **Prerequisites:**
 ```bash
@@ -353,8 +362,8 @@ gsc --gsTarget cpp -o myapp src/main-gs.ts
 # Compile and run
 gsc run --gsTarget cpp src/main-gs.ts
 
-# Cross-compile to WebAssembly
-gsc --gsTarget cpp --gsTriple wasm32-wasi -o app.wasm src/main-gs.ts
+# Cross-compile: a static Linux binary
+gsc --gsTarget cpp --gsTriple x86_64-linux-musl -o app src/main-gs.ts
 ```
 
 ### Editor support
@@ -471,7 +480,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (2019 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (2024 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -488,7 +497,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 2019 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 2024 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
