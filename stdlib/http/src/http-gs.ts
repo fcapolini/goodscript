@@ -93,7 +93,7 @@ export class Http {
   static async fetch(url: string, options?: HttpOptions): Promise<HttpResponse> {
     // Implementation using native fetch() API (Node.js 18+, browsers)
     // Haxe: Wrap haxe.Http callbacks in Promise
-    // C++: Use libcurl with cppcoro async
+    // Native: ../native/http-gs.ts, over the runtime's cpp-httplib client
     
     const controller = new AbortController();
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -314,7 +314,7 @@ export class Http {
     // TODO: Implementation
     // - TypeScript/Node.js: Use sync HTTP library or child_process + curl
     // - Haxe: Use sys.Http (synchronous)
-    // - C++: Use libcurl synchronous API
+    // - Native: written, in ../native/http-gs.ts
     // - Browser: throw Error('syncFetch not supported in browser')
     throw new Error('Http.syncFetch() not yet implemented');
   }

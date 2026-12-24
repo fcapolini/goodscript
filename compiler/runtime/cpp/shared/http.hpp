@@ -1,40 +1,43 @@
 #pragma once
 
 /**
- * GoodScript HTTP Runtime Library
+ * GoodScript HTTP Runtime Library (cpp-httplib backend), shared by both memory modes
  * 
- * Cross-platform HTTP/HTTPS client using libcurl.
+ * Cross-platform HTTP/HTTPS client using cpp-httplib.
  * Provides both synchronous and asynchronous HTTP operations.
  * 
  * Platform support:
- *   - macOS: HTTPS via Secure Transport (native)
- *   - Windows: HTTPS via Schannel (native)
- *   - Linux: HTTP only (or HTTPS with OpenSSL if available)
+ *   - macOS: HTTP always, HTTPS via system OpenSSL/LibreSSL (preferred) or BearSSL fallback
+ *   - Windows: HTTP always, HTTPS via vendored BearSSL (fallback)
+ *   - Linux: HTTP always, HTTPS via system OpenSSL (preferred) or BearSSL fallback
  * 
- * Requires: libcurl 7.x or later
+ * Note: HTTPS uses system OpenSSL when available, falls back to vendored BearSSL
+ * Requires: cpp-httplib (header-only, MIT license)
  * 
  * Note: This header should be included AFTER gs_string.hpp, gs_map.hpp, and gs_error.hpp
- * It is automatically included by gs_runtime.hpp and gs_gc_runtime.hpp
  */
 
-#include <curl/curl.h>
+// Conditional HTTPS support based on OpenSSL/BearSSL availability
+#ifdef GS_ENABLE_HTTPS
+  #ifdef GS_USE_BEARSSL
+    // Use BearSSL with OpenSSL compatibility shim
+    #include "../bearssl_shim.hpp"
+  #endif
+  #define CPPHTTPLIB_OPENSSL_SUPPORT
+#endif
+
+#include "../../../vendor/cpp-httplib/httplib.h"
+
 #include <string>
-#include <sstream>
-#include <vector>
 #include <optional>
 #include <memory>
-#include <cstdint>
+#include <future>
+#include <thread>
+#include <cctype>
+#include <chrono>
+#include <map>
+#include <vector>
 
-
-// Forward declarations - actual types provided by gs_runtime.hpp or gs_gc_runtime.hpp
-// // String/Array defined by mode-specific runtime
-// #include "gs_map.hpp"
-// #include "gs_error.hpp"
-
-// Helper macros for string access: the C library and the files are UTF-8
-#define GS_STRING_CSTR(s) ((s).toUtf8().c_str())
-#define GS_STRING_TO_STD(s) ((s).toUtf8())
-#define GS_STRING_FROM_STD(s) (gs::String(s))
 
 namespace gs {
 namespace http {
@@ -52,197 +55,260 @@ struct HttpResponse {
 };
 
 /**
- * HTTP Request options
+ * Internal helper to convert httplib response to HttpResponse
  */
-struct HttpOptions {
-  std::optional<gs::String> method;
-  std::optional<gs::Map<gs::String, gs::String>> headers;
-  std::optional<gs::String> body;
-  std::optional<int> timeout; // Timeout in milliseconds
-  
-  HttpOptions() = default;
-};
-
-/**
- * Internal helper for CURL write callback
- */
-static size_t write_callback(char* ptr, size_t size, size_t nmemb, void* userdata) {
-  std::string* response = static_cast<std::string*>(userdata);
-  size_t total_size = size * nmemb;
-  response->append(ptr, total_size);
-  return total_size;
-}
-
-/**
- * Internal helper for CURL header callback
- */
-static size_t header_callback(char* buffer, size_t size, size_t nitems, void* userdata) {
-  std::map<std::string, std::string>* headers = 
-    static_cast<std::map<std::string, std::string>*>(userdata);
-  
-  size_t total_size = size * nitems;
-  std::string header(buffer, total_size);
-  
-  // Parse header line (Format: "Key: Value\r\n")
-  size_t colon_pos = header.find(':');
-  if (colon_pos != std::string::npos) {
-    std::string key = header.substr(0, colon_pos);
-    std::string value = header.substr(colon_pos + 1);
-    
-    // Trim whitespace
-    value.erase(0, value.find_first_not_of(" \t\r\n"));
-    value.erase(value.find_last_not_of(" \t\r\n") + 1);
-    
-    (*headers)[key] = value;
-  }
-  
-  return total_size;
-}
-
-/**
- * Internal helper to perform HTTP request
- */
-static HttpResponse perform_http_request(
-  const std::string& url,
-  const HttpOptions& options
-) {
-  // Initialize curl
-  CURL* curl = curl_easy_init();
-  if (!curl) {
-    throw gs::Error("Failed to initialize libcurl");
-  }
-  
-  // Cleanup guard
-  std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl_guard(curl, curl_easy_cleanup);
-  
-  // Set URL
-  curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-  
-  // Set HTTP method
-  std::string method = "GET";
-  if (options.method.has_value()) {
-    method = GS_STRING_TO_STD(options.method.value());
-  }
-  
-  if (method == "POST") {
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-  } else if (method == "PUT") {
-    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
-  } else if (method == "DELETE") {
-    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
-  } else if (method == "PATCH") {
-    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
-  } else if (method == "HEAD") {
-    curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
-  }
-  // GET is default
-  
-  // Set request body
-  if (options.body.has_value()) {
-    std::string body_str = GS_STRING_TO_STD(options.body.value());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_str.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, body_str.length());
-  }
-  
-  // Set request headers
-  struct curl_slist* curl_headers = nullptr;
-  if (options.headers.has_value()) {
-    const auto& headers_map = options.headers.value();
-    
-    // Convert gs::Map to curl_slist
-    // Note: We need to iterate through the map
-    // For now, assume map has forEach method or we can access entries
-    // This is a simplified version - actual implementation depends on gs::Map API
-    
-    // TODO: Implement proper header iteration once gs::Map API is finalized
-    // For now, we'll leave headers empty in this initial version
-  }
-  
-  if (curl_headers) {
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, curl_headers);
-  }
-  
-  // Set timeout
-  if (options.timeout.has_value()) {
-    long timeout_ms = options.timeout.value();
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
-  }
-  
-  // Set up response buffers
-  std::string response_body;
-  std::map<std::string, std::string> response_headers;
-  
-  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
-  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
-  curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_callback);
-  curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response_headers);
-  
-  // Follow redirects
-  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-  curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
-  
-  // Perform request
-  CURLcode res = curl_easy_perform(curl);
-  
-  // Cleanup headers
-  if (curl_headers) {
-    curl_slist_free_all(curl_headers);
-  }
-  
-  // Check for errors
-  if (res != CURLE_OK) {
-    std::string error_msg = "HTTP request failed: ";
-    error_msg += curl_easy_strerror(res);
-    throw gs::Error(error_msg);
-  }
-  
-  // Get response status code
-  long http_code = 0;
-  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-  
-  // Build response object
+static HttpResponse convertResponse(const httplib::Response& res) {
   HttpResponse response;
-  response.status = static_cast<int>(http_code);
-  response.body = GS_STRING_FROM_STD(response_body);
+  response.status = res.status;
+  response.statusText = gs::String(res.reason);
+  response.body = gs::String(res.body);
   
-  // Convert status code to status text
-  std::string status_text;
-  switch (http_code) {
-    case 200: status_text = "OK"; break;
-    case 201: status_text = "Created"; break;
-    case 204: status_text = "No Content"; break;
-    case 301: status_text = "Moved Permanently"; break;
-    case 302: status_text = "Found"; break;
-    case 304: status_text = "Not Modified"; break;
-    case 400: status_text = "Bad Request"; break;
-    case 401: status_text = "Unauthorized"; break;
-    case 403: status_text = "Forbidden"; break;
-    case 404: status_text = "Not Found"; break;
-    case 500: status_text = "Internal Server Error"; break;
-    case 502: status_text = "Bad Gateway"; break;
-    case 503: status_text = "Service Unavailable"; break;
-    default: status_text = "Unknown"; break;
-  }
-  response.statusText = GS_STRING_FROM_STD(status_text);
-  
-  // Convert headers to gs::Map
-  for (const auto& header : response_headers) {
-    gs::String key = GS_STRING_FROM_STD(header.first);
-    gs::String value = GS_STRING_FROM_STD(header.second);
-    response.headers.set(key, value);
+  // Convert headers
+  for (const auto& header : res.headers) {
+    response.headers.set(gs::String(header.first), gs::String(header.second));
   }
   
   return response;
 }
 
+// --- request(): what @goodscript/http is written over -----------------------------------
+//
+// It does what `fetch` does with the same arguments: any method and headers, a timeout for
+// the whole exchange, redirects, and the response's headers lower-cased and in order.
+// A request that gets no response is not thrown: its status is 0, its statusText says what
+// went wrong ('url', 'body', 'header', 'timeout' or 'network').
+
+namespace exchange {
+
+struct Sent {
+  std::string method, url, body;
+  std::map<std::string, std::string> headers;  // names in lower case
+  long timeout = 0;                            // milliseconds, 0 for none asked for
+};
+
+struct Received {
+  int status = 0;
+  std::string reason, body;
+  std::map<std::string, std::string> headers;
+};
+
+inline Received failed(const char* why) {
+  Received received;
+  received.reason = why;
+  return received;
+}
+
+inline std::string lower(std::string text) {
+  for (auto& c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  return text;
+}
+
+/** A method or header name: nothing that could end the line it is written on */
+inline bool isToken(const std::string& text) {
+  static const std::string marks = "!#$%&'*+-.^_`|~";
+  if (text.empty()) return false;
+  for (unsigned char c : text) {
+    if (!std::isalnum(c) && marks.find(c) == std::string::npos) return false;
+  }
+  return true;
+}
+
+struct Url {
+  std::string scheme, authority, path, query;
+  std::string origin() const { return scheme + "://" + authority; }
+};
+
+inline std::string encoded(const std::string& text) {
+  static const char* digits = "0123456789ABCDEF";
+  std::string out;
+  for (unsigned char c : text) {
+    if (c <= 0x20 || c >= 0x7f || c == '"' || c == '<' || c == '>' || c == '`' || c == '{' || c == '}') {
+      out += '%';
+      out += digits[c >> 4];
+      out += digits[c & 15];
+    } else {
+      out += static_cast<char>(c);
+    }
+  }
+  return out;
+}
+
+/** The path with its `.` and `..` worked out */
+inline std::string dotted(const std::string& path) {
+  std::vector<std::string> parts;
+  bool directory = false;
+  for (size_t at = 1; at <= path.size();) {
+    size_t next = path.find('/', at);
+    if (next == std::string::npos) next = path.size();
+    std::string part = path.substr(at, next - at);
+    directory = part == "." || part == "..";
+    if (part == "..") {
+      if (!parts.empty()) parts.pop_back();
+    } else if (part != ".") {
+      parts.push_back(part);
+    }
+    at = next + 1;
+  }
+  std::string out;
+  for (const auto& part : parts) out += "/" + part;
+  if (directory || out.empty()) out += "/";
+  return out;
+}
+
+inline std::optional<Url> parse(std::string text) {
+  while (!text.empty() && static_cast<unsigned char>(text.front()) <= 0x20) text.erase(text.begin());
+  while (!text.empty() && static_cast<unsigned char>(text.back()) <= 0x20) text.pop_back();
+  text = text.substr(0, text.find('#'));
+  size_t colon = text.find("://");
+  if (colon == std::string::npos) return std::nullopt;
+  Url url;
+  url.scheme = lower(text.substr(0, colon));
+  if (url.scheme != "http" && url.scheme != "https") return std::nullopt;
+  size_t start = colon + 3;
+  size_t end = text.find_first_of("/?", start);
+  if (end == std::string::npos) end = text.size();
+  url.authority = lower(text.substr(start, end - start));
+  if (url.authority.empty() || url.authority.find_first_of("@ \t\r\n\\") != std::string::npos) return std::nullopt;
+  size_t port = url.authority.rfind(':');
+  if (port != std::string::npos && url.authority.find(']', port) == std::string::npos) {
+    std::string digits = url.authority.substr(port + 1);
+    if (digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+    if (!digits.empty() && std::stol(digits) > 65535) return std::nullopt;
+    if (port == 0) return std::nullopt;
+    if (digits.empty()) url.authority.pop_back();
+  }
+  std::string rest = text.substr(end);
+  size_t question = rest.find('?');
+  std::string path = rest.substr(0, question);
+  url.query = question == std::string::npos ? "" : encoded(rest.substr(question));
+  url.path = dotted(encoded(path.empty() ? "/" : path));
+  return url;
+}
+
+/** Where a `Location` header points, seen from the URL that sent it */
+inline std::string against(const Url& from, const std::string& location) {
+  if (location.find("://") != std::string::npos) return location;
+  if (location.rfind("//", 0) == 0) return from.scheme + ":" + location;
+  if (location.rfind("/", 0) == 0) return from.origin() + location;
+  if (location.rfind("?", 0) == 0) return from.origin() + from.path + location;
+  return from.origin() + from.path.substr(0, from.path.rfind('/') + 1) + location;
+}
+
+inline Received perform(Sent sent) {
+  std::string upper = sent.method;
+  for (auto& c : upper) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+  if (upper == "GET" || upper == "HEAD" || upper == "POST" || upper == "PUT" || upper == "DELETE" || upper == "OPTIONS") {
+    sent.method = upper;
+  }
+  if (!isToken(sent.method)) return failed("header");
+  for (auto& [name, value] : sent.headers) {
+    if (!isToken(name) || value.find_first_of(std::string("\r\n\0", 3)) != std::string::npos) return failed("header");
+  }
+  if (!sent.body.empty() && (sent.method == "GET" || sent.method == "HEAD")) return failed("body");
+  auto url = parse(sent.url);
+  if (!url) return failed("url");
+  if (!sent.body.empty()) sent.headers.emplace("content-type", "text/plain;charset=UTF-8");
+  sent.headers.emplace("accept", "*/*");
+  sent.headers.emplace("user-agent", "goodscript");
+
+  long limit = sent.timeout > 0 ? sent.timeout : 300000;
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(limit);
+  for (int redirects = 0; redirects <= 20; redirects++) {
+    #ifndef GS_ENABLE_HTTPS
+    if (url->scheme == "https") return failed("network");
+    #endif
+    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0) return failed("timeout");
+    httplib::Client client(url->origin());
+    if (!client.is_valid()) return failed("network");
+    client.set_path_encode(false);
+    client.set_follow_location(false);
+    client.set_connection_timeout(left);
+    client.set_read_timeout(left);
+    client.set_write_timeout(left);
+    client.set_max_timeout(left);
+
+    httplib::Request request;
+    request.method = sent.method;
+    request.path = url->path + url->query;
+    for (const auto& [name, value] : sent.headers) request.set_header(name, value);
+    request.body = sent.body;
+
+    auto result = client.send(request);
+    if (!result) {
+      return failed(std::chrono::steady_clock::now() >= deadline ? "timeout" : "network");
+    }
+    int status = result->status;
+    bool moved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    if (moved && result->has_header("Location")) {
+      if (((status == 301 || status == 302) && sent.method == "POST") ||
+          (status == 303 && sent.method != "GET" && sent.method != "HEAD")) {
+        sent.method = "GET";
+        sent.body.clear();
+        sent.headers.erase("content-type");
+      }
+      auto next = parse(against(*url, result->get_header_value("Location")));
+      if (!next) return failed("network");
+      // (credentials are not handed on to somewhere else)
+      if (next->origin() != url->origin()) sent.headers.erase("authorization");
+      url = next;
+      continue;
+    }
+    Received received;
+    received.status = status;
+    received.reason = result->reason;
+    received.body = result->body;
+    if (received.body.rfind("\xEF\xBB\xBF", 0) == 0) received.body.erase(0, 3);
+    for (const auto& [name, value] : result->headers) {
+      std::string key = lower(name);
+      auto [at, added] = received.headers.emplace(key, value);
+      if (!added) at->second = key == "set-cookie" ? value : at->second + ", " + value;
+    }
+    return received;
+  }
+  return failed("network");
+}
+
+/** The arguments as plain C++, which another thread may hold: the program's strings are its own */
+inline Sent sent(const gs::String& method, const gs::String& url,
+                 const gs::Map<gs::String, gs::String>& headers, const gs::String& body, double timeout) {
+  Sent out;
+  out.method = method.toUtf8();
+  out.url = url.toUtf8();
+  out.body = body.toUtf8();
+  out.timeout = timeout > 0 ? static_cast<long>(std::min(timeout, 2147483647.0)) : 0;
+  for (const auto& [name, value] : headers) {
+    std::string text = value.toUtf8();
+    size_t first = text.find_first_not_of(" \t\r\n");
+    text = first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+    out.headers[lower(name.toUtf8())] = text;
+  }
+  return out;
+}
+
+inline HttpResponse response(const Received& received) {
+  HttpResponse out;
+  out.status = received.status;
+  out.statusText = gs::String(received.reason);
+  out.body = gs::String(received.body);
+  for (const auto& [name, value] : received.headers) out.headers.set(gs::String(name), gs::String(value));
+  return out;
+}
+
+}  // namespace exchange
+
 /**
  * HTTP - Synchronous HTTP client
  * 
  * Static class providing synchronous (blocking) HTTP operations.
- * Methods block until the request completes.
  */
 class HTTP {
 public:
+  static HttpResponse request(const gs::String& method, const gs::String& url,
+                              const gs::Map<gs::String, gs::String>& headers, const gs::String& body, double timeout) {
+    return exchange::response(exchange::perform(exchange::sent(method, url, headers, body, timeout)));
+  }
+
   /**
    * Perform synchronous HTTP GET request
    * 
@@ -251,81 +317,179 @@ public:
    * @throws gs::Error on network errors or timeouts
    */
   static HttpResponse syncFetch(const gs::String& url) {
-    HttpOptions options;
-    return syncFetch(url, options);
+    std::string url_str = url.toUtf8();
+    
+    // Check for HTTPS without SSL support
+    #ifndef GS_ENABLE_HTTPS
+    if (url_str.find("https://") == 0) {
+      throw gs::Error("HTTPS not supported - rebuild with OpenSSL to enable HTTPS\n"
+                      "  macOS:  brew install openssl\n"
+                      "  Linux:  sudo apt install libssl-dev");
+    }
+    #endif
+    
+    // Parse URL into scheme://host:port/path
+    // For simplicity, assume http://hostname/path format
+    std::string scheme, host, path;
+    int port = 80;
+    
+    // Simple URL parsing
+    size_t scheme_end = url_str.find("://");
+    if (scheme_end != std::string::npos) {
+      scheme = url_str.substr(0, scheme_end);
+      url_str = url_str.substr(scheme_end + 3);
+      
+      // Set default port based on scheme
+      if (scheme == "https") {
+        port = 443;
+      }
+    }
+    
+    size_t path_start = url_str.find('/');
+    if (path_start != std::string::npos) {
+      host = url_str.substr(0, path_start);
+      path = url_str.substr(path_start);
+    } else {
+      host = url_str;
+      path = "/";
+    }
+    
+    // Check for port in host
+    size_t port_pos = host.find(':');
+    if (port_pos != std::string::npos) {
+      port = std::stoi(host.substr(port_pos + 1));
+      host = host.substr(0, port_pos);
+    }
+    
+    // Create client with host and port
+    httplib::Client client(host, port);
+    
+    // Set reasonable timeouts (in seconds)
+    client.set_connection_timeout(10, 0);  // 10 seconds connection timeout
+    client.set_read_timeout(30, 0);         // 30 seconds read timeout
+    client.set_write_timeout(30, 0);        // 30 seconds write timeout
+    
+    // Enable redirect following
+    client.set_follow_location(true);
+    
+    // Perform GET request
+    auto res = client.Get(path);
+    
+    if (!res) {
+      throw gs::Error("HTTP request failed: " + std::string(httplib::to_string(res.error())));
+    }
+    
+    return convertResponse(res.value());
   }
   
   /**
-   * Perform synchronous HTTP request with options
+   * Perform synchronous HTTP POST request
    * 
-   * @param url - The URL to fetch
-   * @param options - Request options (method, headers, body, timeout)
+   * @param url - The URL to post to
+   * @param body - Request body
+   * @param contentType - Content-Type header
    * @returns HttpResponse with status, headers, and body
    * @throws gs::Error on network errors or timeouts
    */
-  static HttpResponse syncFetch(const gs::String& url, const HttpOptions& options) {
-    std::string url_str = GS_STRING_TO_STD(url);
-    return perform_http_request(url_str, options);
-  }
-  
-  /**
-   * Initialize curl library (called automatically, but can be called manually)
-   */
-  static void init() {
-    static bool initialized = false;
-    if (!initialized) {
-      curl_global_init(CURL_GLOBAL_DEFAULT);
-      initialized = true;
+  static HttpResponse post(const gs::String& url, const gs::String& body, const gs::String& contentType) {
+    std::string url_str = url.toUtf8();
+    std::string host, path;
+    int port = 80;
+    
+    // Simple URL parsing (same as above)
+    size_t scheme_end = url_str.find("://");
+    if (scheme_end != std::string::npos) {
+      url_str = url_str.substr(scheme_end + 3);
     }
-  }
-  
-  /**
-   * Cleanup curl library (called automatically at program exit)
-   */
-  static void cleanup() {
-    curl_global_cleanup();
+    
+    size_t path_start = url_str.find('/');
+    if (path_start != std::string::npos) {
+      host = url_str.substr(0, path_start);
+      path = url_str.substr(path_start);
+    } else {
+      host = url_str;
+      path = "/";
+    }
+    
+    size_t port_pos = host.find(':');
+    if (port_pos != std::string::npos) {
+      port = std::stoi(host.substr(port_pos + 1));
+      host = host.substr(0, port_pos);
+    }
+    
+    // Create client with timeouts
+    httplib::Client client(host, port);
+    client.set_connection_timeout(10, 0);
+    client.set_read_timeout(30, 0);
+    client.set_write_timeout(30, 0);
+    client.set_follow_location(true);
+    
+    // Perform POST request
+    auto res = client.Post(path, body.toUtf8(), contentType.toUtf8());
+    
+    if (!res) {
+      throw gs::Error("HTTP POST failed: " + std::string(httplib::to_string(res.error())));
+    }
+    
+    return convertResponse(res.value());
   }
 };
+
 
 /**
  * HTTPAsync - Asynchronous HTTP client
  * 
  * Static class providing asynchronous (non-blocking) HTTP operations.
  * Methods return gs::Promise<T> for use with co_await.
+ * 
+ * Implementation: each request runs on a thread of its own, and the event loop
+ * settles its promise when the thread is done.
  */
 class HTTPAsync {
 public:
+  static gs::Promise<HttpResponse> request(const gs::String& method, const gs::String& url,
+                                           const gs::Map<gs::String, gs::String>& headers, const gs::String& body,
+                                           double timeout) {
+    auto sent = exchange::sent(method, url, headers, body, timeout);
+    // (the response is made into the program's strings here, on the program's own thread)
+    auto received = co_await gs::inBackground<exchange::Received>([sent] { return exchange::perform(sent); });
+    co_return exchange::response(received);
+  }
+
   /**
    * Perform asynchronous HTTP GET request
    * 
+   * Executes the HTTP request on a background thread pool, allowing the calling
+   * coroutine to suspend and resume when the request completes.
+   * 
    * @param url - The URL to fetch
    * @returns gs::Promise<HttpResponse>
+   * 
+   * Example:
+   *   const response = await HTTPAsync.fetch('http://example.com/api/data');
    */
   static gs::Promise<HttpResponse> fetch(const gs::String& url) {
-    HttpOptions options;
-    co_return co_await fetch(url, options);
+    return gs::inBackground<HttpResponse>([url] { return HTTP::syncFetch(url); });
   }
   
   /**
-   * Perform asynchronous HTTP request with options
+   * Perform asynchronous HTTP POST request
    * 
-   * @param url - The URL to fetch
-   * @param options - Request options (method, headers, body, timeout)
+   * Executes the HTTP request on a background thread pool, allowing the calling
+   * coroutine to suspend and resume when the request completes.
+   * 
+   * @param url - The URL to post to
+   * @param body - Request body
+   * @param contentType - Content-Type header
    * @returns gs::Promise<HttpResponse>
+   * 
+   * Example:
+   *   const response = await HTTPAsync.post('http://api.com/data', '{"key":"value"}', 'application/json');
    */
-  static gs::Promise<HttpResponse> fetch(const gs::String& url, const HttpOptions& options) {
-    // For now, async version just wraps the sync version
-    // TODO: Implement true async using libcurl multi interface
-    std::string url_str = GS_STRING_TO_STD(url);
-    co_return perform_http_request(url_str, options);
+  static gs::Promise<HttpResponse> post(const gs::String& url, const gs::String& body, const gs::String& contentType) {
+    return gs::inBackground<HttpResponse>([url, body, contentType] { return HTTP::post(url, body, contentType); });
   }
 };
-
-// Initialize curl at program start
-static struct CurlInitializer {
-  CurlInitializer() { HTTP::init(); }
-  ~CurlInitializer() { HTTP::cleanup(); }
-} curl_initializer;
 
 } // namespace http
 } // namespace gs

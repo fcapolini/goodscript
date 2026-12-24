@@ -10247,7 +10247,11 @@ inline bool ClientImpl::write_request(Stream &strm, Request &req,
     auto path_with_query =
         path_encode_ ? detail::encode_path(path_part) : path_part;
 
-    if (!query_part.empty()) {
+    if (!path_encode_ && !query_part.empty()) {
+      // GoodScript: the caller has encoded the path and query, which go as they are
+      path_with_query = req.path;
+      detail::parse_query_text(query_part, req.params);
+    } else if (!query_part.empty()) {
       // Normalize the query string (decode then re-encode) while preserving
       // the original parameter order.
       auto normalized = detail::normalize_query_string(query_part);

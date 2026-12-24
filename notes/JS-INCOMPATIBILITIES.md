@@ -52,7 +52,7 @@ This is by design.
 - A module cannot be used as a value (`console.log(ns)`, `Object.keys(ns)`): name what is needed
   of it. There is no `import()`.
 
-## Standard library (`@goodscript/json`, `@goodscript/io`)
+## Standard library (`@goodscript/json`, `io` and `http`)
 
 - `JSON.parse` and `tryParse` refuse text nested more than 3000 deep, and `stringify` such a value.
 - `io` has no `readBytes`, `writeBytes` or their variants: a program that names them does not compile.
@@ -60,6 +60,11 @@ This is by design.
 - An encoding is `utf-8`, `ascii`, `latin1` or `utf16le`; `ascii` refuses a byte above 127, and Node's
   other names (`ucs2`, `base64`, `hex`) fail.
 - The async methods of `File` and `Directory` do their work when called, on the program's one thread.
+- `Http` has no `fetchJson` methods: parse the body with `@goodscript/json`. `syncFetch` works, where
+  Node's throws as not written yet.
+- A request sends `User-Agent: goodscript`, asks for no compression, and uses no proxy. An HTTPS
+  certificate is judged by the machine's OpenSSL (or BearSSL), not Node's list of authorities.
+- A URL is taken apart simply: a host that is not ASCII is not converted to punycode.
 
 ## Text and printing
 

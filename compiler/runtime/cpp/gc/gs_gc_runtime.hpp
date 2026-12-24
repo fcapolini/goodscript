@@ -47,7 +47,7 @@
 
 // HTTP support (requires cpp-httplib, header-only)
 #ifdef GS_ENABLE_HTTP
-#include "http-httplib.hpp"
+#include "../shared/http.hpp"
 #endif
 
 // Regular expressions on the vendored PCRE2: link pcre2_all.c when gs::RegExp is used

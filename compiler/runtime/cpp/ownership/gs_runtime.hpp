@@ -68,7 +68,7 @@
 #include "../shared/filesystem.hpp"
 #endif
 
-// HTTP support (requires libcurl)
+// HTTP support (requires cpp-httplib, header-only)
 // Define GS_ENABLE_HTTP to include HTTP support
 #ifdef GS_ENABLE_HTTP
 #include "../shared/http.hpp"

@@ -512,7 +512,7 @@ When async functions are detected, the codegen:
 
 The Zig compiler integration automatically adds required flags:
 - `-DGS_ENABLE_FILESYSTEM` - Always defined (FileSystem API)
-- `-DGS_ENABLE_HTTP` - Disabled temporarily (curl has errors)
+- `-DGS_ENABLE_HTTP` - Added when the program makes HTTP requests
 - `-std=c++20` - Required for coroutines (co_await, co_return)
 
 **Implementation**: `src/backend/cpp/codegen.ts`
@@ -817,7 +817,7 @@ The compiler automatically compiles vendored dependencies on-the-fly:
 2. **Compile vendored dependencies** (once per build, cached):
    - **MPS (GC mode only)**: `zig cc -O2 -c vendor/mps/src/mps.c -o build/mps.o` (~1-2s)
    - **PCRE2 (if RegExp used)**: `zig cc -O2 -DPCRE2_CODE_UNIT_WIDTH=8 -c vendor/pcre2/src/pcre2_all.c -o build/pcre2.o` (~2-3s)
-   - **libcurl (if HTTP used)**: `zig cc -O2 -c vendor/curl/lib/curl_all.c -o build/curl.o` (~3-5s, currently disabled)
+   - **cpp-httplib (if HTTP used)**: header-only, nothing to compile first
    - **cppcoro**: Header-only + 3 `.cpp` files for sync primitives (~1s)
 3. **Compile GoodScript code**: `zig c++ -std=c++20 -O3 -c build/main.cpp -o build/main.o`
 
@@ -843,7 +843,7 @@ The compiler automatically compiles vendored dependencies on-the-fly:
 | **gs_json.hpp** | JSON.stringify | - | GC mode |
 | **gs_math.hpp** | Math object methods | `<cmath>` | Both |
 | **gs_filesystem.hpp** | FileSystem sync/async API | POSIX/Windows | Both |
-| **http-httplib.hpp** | HTTP/HTTPS sync/async client | cpp-httplib, OpenSSL or BearSSL | Both |
+| **shared/http.hpp** | HTTP/HTTPS sync/async client | cpp-httplib, OpenSSL or BearSSL | Both |
 | **bearssl_shim.hpp** | OpenSSL-compatible API for BearSSL | BearSSL | Both |
 | **gs_regexp.hpp** | RegExp support | PCRE2 | Both |
 

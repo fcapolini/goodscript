@@ -1,7 +1,7 @@
 /**
  * HTTP Client API Type Definitions
  * 
- * These types are implemented in C++ runtime (http-httplib.hpp)
+ * These types are implemented in C++ runtime (cpp/shared/http.hpp)
  * but exposed here for TypeScript type checking and IR type inference.
  */
 

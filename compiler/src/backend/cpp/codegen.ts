@@ -3456,6 +3456,7 @@ export class CppCodegen {
   private preScanDeclaration(decl: IRDeclaration): void {
     switch (decl.kind) {
       case 'function':
+        this.preScanSignature(decl);
         // Pre-scan function body (AST-level statements)
         if (decl.body && 'statements' in decl.body) {
           for (const stmt of decl.body.statements) {
@@ -3466,6 +3467,7 @@ export class CppCodegen {
       case 'class':
         // Pre-scan class methods (AST-level)
         for (const method of decl.methods || []) {
+          if (!decl.typeParams?.length) this.preScanSignature(method);
           if (method.body && 'statements' in method.body) {
             for (const stmt of method.body.statements) {
               this.preScanStatement(stmt);
@@ -3479,6 +3481,17 @@ export class CppCodegen {
         // (registers the structs its type is made of, such as the elements of an array)
         this.generateCppType(decl.type);
         break;
+    }
+  }
+
+  /**
+   * Registers the structs a signature is made of: one that nothing builds, as
+   * the type of an options parameter nobody passes, is declared too
+   */
+  private preScanSignature(of: { params: Array<{ type: IRType }>; returnType: IRType; typeParams?: unknown[] }): void {
+    if (of.typeParams?.length) return;
+    for (const type of [...of.params.map(p => p.type), of.returnType]) {
+      if (!JSON.stringify(type).includes('"typeParam"')) this.generateCppType(type);
     }
   }
 

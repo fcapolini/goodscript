@@ -57,7 +57,7 @@ describe('HTTP Integration', () => {
     expect(cppSource).toContain('https://example.com');
   });
   
-  // TODO: Re-enable when HTTP/curl compilation is fixed
+  // TODO: Re-enable (test/stdlib-http-cpp.test.ts covers requests made to a local server)
   it.skip('should compile HTTP.syncFetch with options', async () => {
     const source = `
       const options: any = {

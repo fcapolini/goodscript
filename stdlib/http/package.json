@@ -5,9 +5,13 @@
   "type": "module",
   "main": "./dist/index-gs.js",
   "types": "./dist/index-gs.d.ts",
+  "goodscript": {
+    "native": "./native/index-gs.ts"
+  },
   "files": [
     "dist",
     "src",
+    "native",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE"

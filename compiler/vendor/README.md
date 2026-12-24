@@ -22,7 +22,9 @@ cpp-httplib is header-only and vendored to:
 
 ### Modifications
 
-None. File is copied directly from the upstream repository with no changes.
+One, marked `GoodScript:` in the file: with `set_path_encode(false)`, the query string is sent as
+given too. Upstream decodes and encodes it again, which turns `%20` into `+`. Keep this when
+updating.
 
 ---
 

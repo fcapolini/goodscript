@@ -43,6 +43,7 @@ These fail in the C++ compiler instead of naming the construct.
 
 | Construct | Notes |
 |---|---|
+| `.map` and other array methods on the tuple `await Promise.all([a, b])` gives | Read its elements by position: `all[0]` |
 | A named function given where one with more parameters is wanted (`g(inc)`) | A lambda written there takes the extra ones; a reference would need wrapping in one |
 | A member of what a runtime global gives, without a type said for it (`FileSystem.cwd().length`) | The code generator does not see `types/runtime.d.ts`: `const d: string = FileSystem.cwd()` compiles |
 
@@ -50,7 +51,7 @@ These fail in the C++ compiler instead of naming the construct.
 
 | Package | What is left |
 |---|---|
-| `@goodscript/http` | No native source: it is `fetch` under Node. It would be written over the runtime's `HTTP` classes, and tested against a local server |
+| `@goodscript/http` | The `fetchJson` methods, which give a `T` of whatever the text holds: a native program would need to build a `T` from parsed JSON |
 | `@goodscript/io` | `readBytes` and `writeBytes`, which need `Uint8Array` to compile |
 
 ## Differences from JavaScript

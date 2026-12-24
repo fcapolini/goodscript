@@ -341,6 +341,12 @@ export declare class HTTP {
   static syncFetch(url: string, options?: HttpOptions): HttpResponse;
 
   /**
+   * A request as `fetch` makes it. One that gets no response has status 0, and
+   * a statusText that says why: 'url', 'body', 'header', 'timeout' or 'network'
+   */
+  static request(method: string, url: string, headers: Map<string, string>, body: string, timeout: number): HttpResponse;
+
+  /**
    * Perform synchronous HTTP POST request
    */
   static post(url: string, body: string, contentType: string): HttpResponse;
@@ -366,6 +372,9 @@ export declare class HTTPAsync {
    * Perform an asynchronous HTTP request, a GET unless the options say otherwise
    */
   static fetch(url: string, options?: HttpOptions): Promise<HttpResponse>;
+
+  /** As HTTP.request, without holding the program up */
+  static request(method: string, url: string, headers: Map<string, string>, body: string, timeout: number): Promise<HttpResponse>;
 
   /**
    * Perform asynchronous HTTP POST request

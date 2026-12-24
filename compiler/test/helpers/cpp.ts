@@ -75,7 +75,7 @@ export class CppHarness {
     }
     const binary = path.join(out, 'main');
     execFileSync('c++', [
-      '-std=c++20', '-w', ...flags, ...this.filesystem(out), '-I', root, '-I', out,
+      '-std=c++20', '-w', ...flags, ...this.features(out), '-I', root, '-I', out,
       '-I', path.join(root, 'vendor/mps/src'),
       '-I', path.join(root, 'vendor/cppcoro/include'),
       '-I', path.join(root, 'vendor/cpp-httplib'),
@@ -107,10 +107,14 @@ export class CppHarness {
       .map(file => path.join(root, 'vendor/cppcoro/lib', file));
   }
 
-  private filesystem(out: string): string[] {
-    const uses = fs.readdirSync(out).filter(f => /\.[ch]pp$/.test(f))
-      .some(f => fs.readFileSync(path.join(out, f), 'utf8').includes('gs::FileSystem'));
-    return uses ? ['-DGS_ENABLE_FILESYSTEM'] : [];
+  // The parts of the runtime a program asks for by using them
+  private features(out: string): string[] {
+    const code = fs.readdirSync(out).filter(f => /\.[ch]pp$/.test(f))
+      .map(f => fs.readFileSync(path.join(out, f), 'utf8')).join('\n');
+    return [
+      ...(code.includes('gs::FileSystem') ? ['-DGS_ENABLE_FILESYSTEM'] : []),
+      ...(code.includes('gs::http::') ? ['-DGS_ENABLE_HTTP'] : []),
+    ];
   }
 
   // Programs with regular expressions link the vendored PCRE2

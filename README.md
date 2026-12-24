@@ -471,7 +471,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1996 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (2000 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -488,7 +488,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1996 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 2000 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -636,8 +636,7 @@ pnpm dev
 - [x] `this` in the methods of an object literal, `xs.entries()`/`keys()`/`values()`, and errors of the program's own that keep their subclass and `name` when thrown and rethrown
 - [ ] Not compiled yet: a generator's `next()` and return value
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md); what compiles but behaves differently from Node is in [notes/JS-INCOMPATIBILITIES.md](notes/JS-INCOMPATIBILITIES.md))
-- [x] `@goodscript/core`, `json` and `io` compile natively: each package names its native source in `package.json` (`goodscript.native`), which `gsc` compiles when a program imports it, while Node runs the built package. `io`'s byte methods (`readBytes`, `writeBytes`) are not there yet
-- [ ] `@goodscript/http` in native mode: native programs have the runtime's own `HTTP` classes, with a different API
+- [x] The standard library compiles natively: each package names its native source in `package.json` (`goodscript.native`), which `gsc` compiles when a program imports it, while Node runs the built package. Not there yet: `io`'s byte methods (`readBytes`, `writeBytes`) and `http`'s `fetchJson` methods
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [x] Programs of several files in native mode: imports and exports of every form (default, renamed, `* as`, re-exports), files run in import order, joined into one C++ module before compiling (`compiler/src/frontend/bundle.ts`). A whole module cannot be used as a value
 - [ ] VS Code extension (not started)
