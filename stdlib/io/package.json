@@ -1,6 +1,6 @@
 {
   "name": "@goodscript/io",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "description": "GoodScript file system I/O utilities",
   "type": "module",
   "main": "./dist/index-gs.js",

@@ -1,6 +1,6 @@
 {
   "name": "@goodscript/core",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "description": "GoodScript core types and collections",
   "type": "module",
   "main": "./dist/index-gs.js",
