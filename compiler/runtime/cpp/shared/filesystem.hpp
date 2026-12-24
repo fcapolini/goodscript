@@ -340,50 +340,26 @@ public:
   }
 
   /**
-   * Create a directory
+   * Create a directory; with `recursive`, its parents too. One that exists is left as it is
    */
-  static void mkdir(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
+  static void mkdir(const gs::String& path, bool recursive = false) {
     std::filesystem::path p(GS_STRING_CSTR(path));
     std::error_code ec;
-    
-    if (!std::filesystem::create_directory(p, ec)) {
-      if (ec) {
-        throw gs::Error("Failed to create directory: " + path + " (" + gs::String(ec.message()) + ")");
-      }
+
+    if (recursive) {
+      std::filesystem::create_directories(p, ec);
+    } else {
+      std::filesystem::create_directory(p, ec);
     }
-    
-    // Set permissions if provided (POSIX only)
-    #ifndef _WIN32
-    if (mode.has_value()) {
-      std::filesystem::permissions(p,
-        static_cast<std::filesystem::perms>(mode.value()),
-        std::filesystem::perm_options::replace);
+    if (ec) {
+      throw gs::Error("Failed to create directory: " + path + " (" + gs::String(ec.message()) + ")");
     }
-    #endif
   }
 
   /**
    * Create a directory and all parent directories
    */
-  static void mkdirRecursive(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
-    std::filesystem::path p(GS_STRING_CSTR(path));
-    std::error_code ec;
-    
-    std::filesystem::create_directories(p, ec);
-    
-    if (ec) {
-      throw gs::Error("Failed to create directories: " + path + " (" + gs::String(ec.message()) + ")");
-    }
-    
-    // Set permissions if provided (POSIX only)
-    #ifndef _WIN32
-    if (mode.has_value()) {
-      std::filesystem::permissions(p,
-        static_cast<std::filesystem::perms>(mode.value()),
-        std::filesystem::perm_options::replace);
-    }
-    #endif
-  }
+  static void mkdirRecursive(const gs::String& path) { mkdir(path, true); }
 
   /**
    * List directory entries
@@ -657,13 +633,13 @@ public:
     co_return;
   }
 
-  static gs::Promise<void> mkdir(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
-    FileSystem::mkdir(path, mode);
+  static gs::Promise<void> mkdir(const gs::String& path, bool recursive = false) {
+    FileSystem::mkdir(path, recursive);
     co_return;
   }
 
-  static gs::Promise<void> mkdirRecursive(const gs::String& path, const std::optional<int>& mode = std::nullopt) {
-    FileSystem::mkdirRecursive(path, mode);
+  static gs::Promise<void> mkdirRecursive(const gs::String& path) {
+    FileSystem::mkdirRecursive(path);
     co_return;
   }
 

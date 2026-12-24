@@ -51,6 +51,25 @@ main();
 `, mode)).toEqual(['3 ONE', '3 TWO', '1 1', '7 4']);
   }, 120000);
 
+  it('makes usable directories with mkdir, parents too when asked', async () => {
+    expect(await run(`
+FileSystem.mkdir('a', true);
+FileSystem.writeText('a/x', '1');
+FileSystem.mkdir('b/c/d', true);
+FileSystem.mkdir('b/c/d', true);
+FileSystem.writeText('b/c/d/x', '2');
+FileSystem.mkdir('e', false);
+FileSystem.writeText('e/x', '3');
+try { FileSystem.mkdir('f/g'); console.log('made'); } catch { console.log('no parent'); }
+async function main(): Promise<void> {
+  await FileSystemAsync.mkdir('h/i', true);
+  await FileSystemAsync.writeText('h/i/x', '4');
+  console.log(FileSystem.readText('a/x') + FileSystem.readText('b/c/d/x') + FileSystem.readText('e/x') + FileSystem.readText('h/i/x'));
+}
+main();
+`, mode)).toEqual(['no parent', '1234']);
+  }, 120000);
+
   it('takes FileStat and FileType by name', async () => {
     expect(await run(`
 function latest(paths: string[]): FileStat | null {
