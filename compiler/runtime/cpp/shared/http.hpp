@@ -192,7 +192,8 @@ inline Received perform(Sent sent) {
     #ifndef GS_ENABLE_HTTPS
     if (url->scheme == "https") return failed("https");
     #endif
-    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    // (rounded up: a socket that gave up before the deadline would read as a network error)
+    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
     if (left.count() <= 0) return failed("timeout");
     httplib::Client client(url->origin());
     if (!client.is_valid()) return failed("network");
