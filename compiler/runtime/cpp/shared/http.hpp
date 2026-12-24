@@ -54,23 +54,6 @@ struct HttpResponse {
   HttpResponse() : status(0) {}
 };
 
-/**
- * Internal helper to convert httplib response to HttpResponse
- */
-static HttpResponse convertResponse(const httplib::Response& res) {
-  HttpResponse response;
-  response.status = res.status;
-  response.statusText = gs::String(res.reason);
-  response.body = gs::String(res.body);
-  
-  // Convert headers
-  for (const auto& header : res.headers) {
-    response.headers.set(gs::String(header.first), gs::String(header.second));
-  }
-  
-  return response;
-}
-
 // --- request(): what @goodscript/http is written over -----------------------------------
 //
 // It does what `fetch` does with the same arguments: any method and headers, a timeout for
@@ -295,6 +278,41 @@ inline HttpResponse response(const Received& received) {
   return out;
 }
 
+/** What the plain calls give: the response, or an Error that says why there is none */
+inline HttpResponse required(const Received& received) {
+  if (received.status == 0) {
+    throw gs::Error(gs::String("HTTP request failed: " + received.reason));
+  }
+  return response(received);
+}
+
+inline Sent plain(const char* method, const gs::String& url) {
+  Sent out;
+  out.method = method;
+  out.url = url.toUtf8();
+  out.timeout = 30000;
+  #ifndef GS_ENABLE_HTTPS
+  if (lower(out.url).rfind("https://", 0) == 0) {
+    throw gs::Error("HTTPS not supported - rebuild with OpenSSL to enable HTTPS\n"
+                    "  macOS:  brew install openssl\n"
+                    "  Linux:  sudo apt install libssl-dev");
+  }
+  #endif
+  return out;
+}
+
+inline Sent posted(const gs::String& url, const gs::String& body, const gs::String& contentType) {
+  Sent out = plain("POST", url);
+  out.body = body.toUtf8();
+  out.headers["content-type"] = contentType.toUtf8();
+  return out;
+}
+
+inline gs::Promise<HttpResponse> later(Sent sent) {
+  auto received = co_await gs::inBackground<Received>([sent] { return perform(sent); });
+  co_return required(received);
+}
+
 }  // namespace exchange
 
 /**
@@ -310,128 +328,19 @@ public:
   }
 
   /**
-   * Perform synchronous HTTP GET request
-   * 
-   * @param url - The URL to fetch
-   * @returns HttpResponse with status, headers, and body
-   * @throws gs::Error on network errors or timeouts
+   * A GET of the URL, following redirects
+   * @throws gs::Error if there is no response
    */
   static HttpResponse syncFetch(const gs::String& url) {
-    std::string url_str = url.toUtf8();
-    
-    // Check for HTTPS without SSL support
-    #ifndef GS_ENABLE_HTTPS
-    if (url_str.find("https://") == 0) {
-      throw gs::Error("HTTPS not supported - rebuild with OpenSSL to enable HTTPS\n"
-                      "  macOS:  brew install openssl\n"
-                      "  Linux:  sudo apt install libssl-dev");
-    }
-    #endif
-    
-    // Parse URL into scheme://host:port/path
-    // For simplicity, assume http://hostname/path format
-    std::string scheme, host, path;
-    int port = 80;
-    
-    // Simple URL parsing
-    size_t scheme_end = url_str.find("://");
-    if (scheme_end != std::string::npos) {
-      scheme = url_str.substr(0, scheme_end);
-      url_str = url_str.substr(scheme_end + 3);
-      
-      // Set default port based on scheme
-      if (scheme == "https") {
-        port = 443;
-      }
-    }
-    
-    size_t path_start = url_str.find('/');
-    if (path_start != std::string::npos) {
-      host = url_str.substr(0, path_start);
-      path = url_str.substr(path_start);
-    } else {
-      host = url_str;
-      path = "/";
-    }
-    
-    // Check for port in host
-    size_t port_pos = host.find(':');
-    if (port_pos != std::string::npos) {
-      port = std::stoi(host.substr(port_pos + 1));
-      host = host.substr(0, port_pos);
-    }
-    
-    // Create client with host and port
-    httplib::Client client(host, port);
-    
-    // Set reasonable timeouts (in seconds)
-    client.set_connection_timeout(10, 0);  // 10 seconds connection timeout
-    client.set_read_timeout(30, 0);         // 30 seconds read timeout
-    client.set_write_timeout(30, 0);        // 30 seconds write timeout
-    
-    // Enable redirect following
-    client.set_follow_location(true);
-    
-    // Perform GET request
-    auto res = client.Get(path);
-    
-    if (!res) {
-      throw gs::Error("HTTP request failed: " + std::string(httplib::to_string(res.error())));
-    }
-    
-    return convertResponse(res.value());
+    return exchange::required(exchange::perform(exchange::plain("GET", url)));
   }
-  
+
   /**
-   * Perform synchronous HTTP POST request
-   * 
-   * @param url - The URL to post to
-   * @param body - Request body
-   * @param contentType - Content-Type header
-   * @returns HttpResponse with status, headers, and body
-   * @throws gs::Error on network errors or timeouts
+   * A POST of the body, with the Content-Type given
+   * @throws gs::Error if there is no response
    */
   static HttpResponse post(const gs::String& url, const gs::String& body, const gs::String& contentType) {
-    std::string url_str = url.toUtf8();
-    std::string host, path;
-    int port = 80;
-    
-    // Simple URL parsing (same as above)
-    size_t scheme_end = url_str.find("://");
-    if (scheme_end != std::string::npos) {
-      url_str = url_str.substr(scheme_end + 3);
-    }
-    
-    size_t path_start = url_str.find('/');
-    if (path_start != std::string::npos) {
-      host = url_str.substr(0, path_start);
-      path = url_str.substr(path_start);
-    } else {
-      host = url_str;
-      path = "/";
-    }
-    
-    size_t port_pos = host.find(':');
-    if (port_pos != std::string::npos) {
-      port = std::stoi(host.substr(port_pos + 1));
-      host = host.substr(0, port_pos);
-    }
-    
-    // Create client with timeouts
-    httplib::Client client(host, port);
-    client.set_connection_timeout(10, 0);
-    client.set_read_timeout(30, 0);
-    client.set_write_timeout(30, 0);
-    client.set_follow_location(true);
-    
-    // Perform POST request
-    auto res = client.Post(path, body.toUtf8(), contentType.toUtf8());
-    
-    if (!res) {
-      throw gs::Error("HTTP POST failed: " + std::string(httplib::to_string(res.error())));
-    }
-    
-    return convertResponse(res.value());
+    return exchange::required(exchange::perform(exchange::posted(url, body, contentType)));
   }
 };
 
@@ -456,38 +365,14 @@ public:
     co_return exchange::response(received);
   }
 
-  /**
-   * Perform asynchronous HTTP GET request
-   * 
-   * Executes the HTTP request on a background thread pool, allowing the calling
-   * coroutine to suspend and resume when the request completes.
-   * 
-   * @param url - The URL to fetch
-   * @returns gs::Promise<HttpResponse>
-   * 
-   * Example:
-   *   const response = await HTTPAsync.fetch('http://example.com/api/data');
-   */
+  /** As HTTP::syncFetch, on a thread of its own */
   static gs::Promise<HttpResponse> fetch(const gs::String& url) {
-    return gs::inBackground<HttpResponse>([url] { return HTTP::syncFetch(url); });
+    return exchange::later(exchange::plain("GET", url));
   }
-  
-  /**
-   * Perform asynchronous HTTP POST request
-   * 
-   * Executes the HTTP request on a background thread pool, allowing the calling
-   * coroutine to suspend and resume when the request completes.
-   * 
-   * @param url - The URL to post to
-   * @param body - Request body
-   * @param contentType - Content-Type header
-   * @returns gs::Promise<HttpResponse>
-   * 
-   * Example:
-   *   const response = await HTTPAsync.post('http://api.com/data', '{"key":"value"}', 'application/json');
-   */
+
+  /** As HTTP::post, on a thread of its own */
   static gs::Promise<HttpResponse> post(const gs::String& url, const gs::String& body, const gs::String& contentType) {
-    return gs::inBackground<HttpResponse>([url, body, contentType] { return HTTP::post(url, body, contentType); });
+    return exchange::later(exchange::posted(url, body, contentType));
   }
 };
 

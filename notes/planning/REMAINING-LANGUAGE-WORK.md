@@ -47,6 +47,16 @@ These fail in the C++ compiler instead of naming the construct.
 | A named function given where one with more parameters is wanted (`g(inc)`) | A lambda written there takes the extra ones; a reference would need wrapping in one |
 | A member of what a runtime global gives, without a type said for it (`FileSystem.cwd().length`) | The code generator does not see `types/runtime.d.ts`: `const d: string = FileSystem.cwd()` compiles |
 
+## The runtime's HTTP calls
+
+- Where `gsc` does not find OpenSSL (Windows, or macOS without Homebrew's) it falls back to the
+  vendored BearSSL, and `bearssl_shim.hpp` and `bearssl_certs.hpp` do not compile, so a program that
+  makes HTTP requests does not build there, `https` or not. The shim imitates a small part of
+  OpenSSL, where cpp-httplib uses much more. Building without HTTPS there would at least give plain
+  HTTP.
+- `types/runtime.d.ts` lets `HTTP.syncFetch` and `HTTPAsync.fetch` take options, which type-checks
+  and then fails in the C++ compiler. Use `request`, or `@goodscript/http`.
+
 ## The standard library
 
 | Package | What is left |

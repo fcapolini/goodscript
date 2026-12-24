@@ -145,7 +145,7 @@ pnpm dev
 - **Async/await**: Full Promise<T> support with cppcoro
 - **Exception handling**: try-catch-finally
 - **File I/O**: FileSystem sync/async API
-- **HTTP/HTTPS**: HTTP client with automatic OpenSSL detection and BearSSL fallback
+- **HTTP/HTTPS**: HTTP client with automatic OpenSSL detection
 - **Math operations**: All Math.* methods
 - **String operations**: Concatenation, slice, includes, split, trim, etc.
 - **Type safety**: Compile-time constant detection, union types
@@ -154,9 +154,8 @@ pnpm dev
 
 **HTTPS Support**:
 - **macOS/Linux**: Uses system OpenSSL (zero overhead, automatic)
-- **Windows/minimal systems**: Falls back to vendored BearSSL (~300KB)
+- **Without OpenSSL** (Windows, minimal systems): the vendored BearSSL fallback does not compile yet, so programs that make HTTP requests do not build there
 - **Auto-detection**: Compiler detects OpenSSL at build time
-- **100% coverage**: HTTPS works on all platforms
 
 **Working Examples** (11 out of 12):
 - ✅ 03-functions: Lambda captures, higher-order functions

@@ -59,6 +59,24 @@ async function main(): Promise<void> {
 main();
 `;
 
+// The runtime's own calls, which a program may make without the package
+const RUNTIME = `
+function show(status: number, body: string): void { console.log(status, body); }
+async function main(): Promise<void> {
+  const a = HTTP.syncFetch('BASE_URL/hello');
+  show(a.status, a.body);
+  const b = HTTP.post('BASE_URL/echo?q=a b', 'x', 'text/csv');
+  show(b.status, b.body);
+  const c = await HTTPAsync.fetch('BASE_URL/r302');
+  show(c.status, c.body);
+  const d = await HTTPAsync.post('BASE_URL/echo', '', 'text/plain');
+  show(d.status, d.body);
+  try { HTTP.syncFetch('http://127.0.0.1:1/'); } catch (e) { console.log((e as Error).message); }
+  try { await HTTPAsync.fetch('nowhere'); } catch (e) { console.log((e as Error).message); }
+}
+main();
+`;
+
 const answer = (req: IncomingMessage, res: ServerResponse): void => {
   let body = '';
   req.on('data', (c: string) => { body += c; });
@@ -133,6 +151,17 @@ describe.each(['gc', 'ownership'] as const)('standard library: http (%s)', mode 
       "TypeError: fetch failed",
       "Error Request timeout after 50ms: BASE/delay",
       "200 200",
+    ]);
+  }, 180000);
+
+  it('has the runtime calls HTTP and HTTPAsync', async () => {
+    expect(await run(RUNTIME)).toEqual([
+      '200 Hello, wörld 😀',
+      '200 ["POST","/echo?q=a%20b","x","text/csv",null,"*/*",null]',
+      '200 ["GET","/echo","",null,null,"*/*",null]',
+      '200 ["POST","/echo","","text/plain",null,"*/*",null]',
+      'HTTP request failed: network',
+      'HTTP request failed: url',
     ]);
   }, 180000);
 

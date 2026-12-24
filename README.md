@@ -471,7 +471,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (2000 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (2004 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -488,7 +488,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 2000 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 2004 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -595,7 +595,7 @@ pnpm dev
 - [x] Function hoisting optimization
 - [x] Checked borrows (GS307): a tested `use<T>` is held for the `if` branch or the rest of the block after an early exit, so a call that destroys its owner cannot make a later read fail; the hold ends at an `await`, in a closure, or where the reference is assigned
 - [x] `?.` on numbers, strings, booleans, method calls and chains of calls (`x?.f`, `x?.m()`, `a?.f()?.g()`), and `??`
-- [x] Standard library: `@goodscript/core`, `@goodscript/json`, `@goodscript/io` (sync and async), `@goodscript/http` (HTTP/HTTPS with BearSSL)
+- [x] Standard library: `@goodscript/core`, `@goodscript/json`, `@goodscript/io` (sync and async), `@goodscript/http` (HTTP/HTTPS; native HTTPS needs OpenSSL)
 - [x] `import type { own, share, use } from 'goodscript'` resolves when emitting JavaScript, and the ownership types are also available globally through `types/globals.d.ts`
 - [x] Published to npm (`publish.sh` releases every package)
 
