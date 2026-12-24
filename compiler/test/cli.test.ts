@@ -593,6 +593,21 @@ function total(m: Map<string, number>): number {
     expect(result.wrote).toBe(false);
   });
 
+  it.each([['js'], ['cpp']])('should narrow a union by its flag for the %s target', async target => {
+    const file = nodePath.join(dir, 'main-gs.ts');
+    nodeFs.writeFileSync(file, `
+type Reply = { success: true; body: string } | { success: false; error: string };
+function show(r: Reply): string {
+  if (!r.success) return r.error;
+  return r.body;
+}
+`);
+    const { options } = parseArguments(['--gsTarget', target, '--noEmit', file]);
+    const result = await compileCommand(applyDefaults(options));
+
+    expect(result.errors).toEqual([]);
+  });
+
   it('should leave them out with --gsSkipValidation', async () => {
     const result = await compileSource('const x: number = "one";', ['--gsSkipValidation']);
 

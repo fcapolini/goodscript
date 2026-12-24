@@ -418,8 +418,9 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
     sourceMap: options.sourceMap,
     noEmit: options.noEmit,
     skipLibCheck: true, // Skip type checking of declaration files
-    // The C++ backend reads from the types where a value can be absent
-    ...(options.gsTarget === 'cpp' ? { strictNullChecks: true } : {}),
+    // For both targets, so that one program is judged the same by each: without it a union
+    // is not narrowed by `if (!r.success)`, and C++ reads from the types what can be absent
+    strictNullChecks: true,
   };
   
   // Only a native build takes a package's native source: JavaScript runs what was built
