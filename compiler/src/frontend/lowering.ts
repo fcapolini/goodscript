@@ -439,6 +439,30 @@ export class IRLowering {
     return undefined;
   }
 
+  /**
+   * `process.argv`, `process.exit()` and the rest of what a program has of Node's
+   * `process`. Nothing declares it for the code generator, so its types are said
+   * here. A `process` of the program's own is left as it is.
+   */
+  private processMember(node: ts.Expression): IRExpr | undefined {
+    if (!ts.isPropertyAccessExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== 'process') {
+      return undefined;
+    }
+    const symbol = this.typeChecker.getSymbolAtLocation(node.expression);
+    if (symbol?.declarations?.some(d => !d.getSourceFile().isDeclarationFile)) return undefined;
+    const known: Record<string, IRType> = {
+      argv: types.array(types.string()),
+      exitCode: types.number(),
+      exit: types.function([types.number()], types.void()),
+      cwd: types.function([], types.string()),
+    };
+    const name = node.name.text;
+    if (!known[name]) {
+      this.unsupported(node, node.getSourceFile(), 'of `process`, only argv, exit, exitCode and cwd are there');
+    }
+    return expr.fieldAccess(expr.variable('gs_process', 0, { kind: 'object' }), name, known[name]);
+  }
+
   private lowerModule(sourceFile: ts.SourceFile): IRModule {
     this.builder.resetVersions();
     this.declaredVariables.clear();
@@ -1022,9 +1046,18 @@ export class IRLowering {
     const statements: IRStatement[] = [];
     
     const owner = node.parent;
+    // What is declared here is this function's own: another may use the same name for another
+    // type (an arrow or function expression is seen to where it is lowered)
+    const outer = new Map(this.declaredVariables);
+    if (owner && ts.isFunctionLike(owner) && !ts.isArrowFunction(owner) && !ts.isFunctionExpression(owner)) {
+      for (const p of owner.parameters) {
+        if (ts.isIdentifier(p.name)) this.declaredVariables.delete(p.name.text);
+      }
+    }
     if (owner && ts.isFunctionLike(owner)) statements.push(...this.parameterPrologue(owner, sourceFile));
 
     statements.push(...this.lowerStatements(node.statements));
+    this.declaredVariables = outer;
 
     return this.builder.functionBody(statements);
   }
@@ -1997,7 +2030,8 @@ export class IRLowering {
     }
     // A value of a union of several types, where TypeScript knows which one it is
     if (isRead && !isAssignedOrTested(node)) {
-      const symbol = this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
+      const symbol = ts.isPropertyAccessExpression(node) ? this.typeChecker.getSymbolAtLocation(node.name)
+        : ts.isIdentifier(node) ? this.symbolOf(node) : undefined;
       const declaredTs = symbol && this.typeChecker.getTypeOfSymbol(symbol);
       if (declaredTs?.isUnion() && !(declaredTs.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.EnumLike))) {
         const declared = this.convertTsTypeToIRType(declaredTs);
@@ -2052,12 +2086,21 @@ export class IRLowering {
 
   /** The record an object literal is to be where it goes, as `{}` in `{ tags: {} }` may be */
   private recordWanted(node: ts.ObjectLiteralExpression): IRType | undefined {
-    const contextual = this.typeChecker.getContextualType(node);
-    if (!contextual) return undefined;
-    const wanted = this.typeChecker.getNonNullableType(contextual);
+    const wanted = this.contextWanted(node);
+    if (!wanted) return undefined;
     if (wanted.isUnion() || !wanted.getStringIndexType() || wanted.getProperties().length > 0) return undefined;
     const type = this.convertTsTypeToIRType(wanted);
     return type.kind === 'map' ? type : undefined;
+  }
+
+  /** What the place an object literal goes to takes, leaving out null and, of an async return, the promise */
+  private contextWanted(node: ts.ObjectLiteralExpression): ts.Type | undefined {
+    const contextual = this.typeChecker.getContextualType(node);
+    if (!contextual) return undefined;
+    const wanted = this.typeChecker.getNonNullableType(contextual);
+    if (!wanted.isUnion()) return wanted;
+    const others = wanted.types.filter(t => t.symbol?.name !== 'PromiseLike');
+    return others.length === 1 && others.length < wanted.types.length ? others[0] : wanted;
   }
 
   /**
@@ -2065,9 +2108,8 @@ export class IRLowering {
    * own type says only what it was given, and `{ q: null }` says nothing of what q holds
    */
   private shapeWanted(node: ts.ObjectLiteralExpression): IRType | undefined {
-    const contextual = this.typeChecker.getContextualType(node);
-    if (!contextual) return undefined;
-    const wanted = this.typeChecker.getNonNullableType(contextual);
+    const wanted = this.contextWanted(node);
+    if (!wanted) return undefined;
     if (wanted.isUnion() || !(wanted.flags & ts.TypeFlags.Object)) return undefined;
     const type = this.convertTsTypeToIRType(wanted);
     if (type.kind !== 'struct' || type.settled) return undefined;
@@ -2295,7 +2337,9 @@ export class IRLowering {
    * inferred type, made optional or not as its declaration says
    */
   private asDeclared(name: ts.Node, inferred: IRType): IRType {
-    const symbol = this.strictNulls ? this.typeChecker.getSymbolAtLocation(name) : undefined;
+    // (in { url }, url is the variable read, not the property made of it)
+    const symbol = !this.strictNulls ? undefined
+      : ts.isIdentifier(name) ? this.symbolOf(name) : this.typeChecker.getSymbolAtLocation(name);
     if (!symbol?.valueDeclaration) return inferred;
     const declared = this.typeChecker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration);
     if (isUnknown(declared)) return inferred;
@@ -2453,6 +2497,8 @@ export class IRLowering {
     }
 
     // Property access (including optional chaining)
+    const processValue = this.processMember(node);
+    if (processValue) return processValue;
     if (ts.isPropertyAccessExpression(node)) {
       // (after `'a' in o` TypeScript lets o.a be read, but what an object holds under a name is not kept)
       if (this.isHeldAsObject(node.expression) && this.isUnknownObject(node.expression) &&
@@ -3177,7 +3223,7 @@ export class IRLowering {
     const builtins = new Set([
       'console', 'Math', 'JSON', 'String', 'Number', 'Boolean',
       'Array', 'Map', 'Set', 'Object', 'Error',
-      'FileSystem', 'FileSystemAsync', 'HTTP', 'HTTPAsync',
+      'FileSystem', 'FileSystemAsync', 'HTTP', 'HTTPAsync', 'process',
       'Promise', 'undefined', 'null', 'NaN', 'Infinity'
     ]);
 
@@ -4372,6 +4418,12 @@ export class IRLowering {
     if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
         node.expression.expression.text === 'Promise' && this.isLibraryCall(node)) {
       return this.lowerPromiseStatic(node, node.expression.name.text, sourceFile);
+    }
+    const processCall = this.processMember(node.expression);
+    if (processCall) {
+      const args = node.arguments.map(a => this.lowerExpr(a, sourceFile));
+      return expr.call(processCall, args, (node.expression as ts.PropertyAccessExpression).name.text === 'cwd'
+        ? types.string() : types.void());
     }
     // n.toLocaleString() is written as en-US writes it, and there is no other way to ask
     if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'toLocaleString' &&

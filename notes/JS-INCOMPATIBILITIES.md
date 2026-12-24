@@ -101,6 +101,12 @@ Behaviour that matches JavaScript because of something the generated code relies
   (use `x86_64-windows-gnu`). C++ does not promise any order: the generated code built by hand with
   another compiler, GCC for one, may evaluate `f(next(), next())` the other way round.
 
+## `process`
+
+- Only `argv`, `exit`, `exitCode` and `cwd()` are there: there is no `env`, `stdout` or `on`.
+- `process.argv[0]` and `[1]` are both the program's own name, so that `slice(2)` gives the arguments as
+  under Node.
+
 ## Tooling
 
 - `watch` mode of `gsc` is a stub.

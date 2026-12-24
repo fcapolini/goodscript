@@ -182,13 +182,30 @@ class RuleChecker {
     if (!decl || ts.findAncestor(decl.parent, ts.isFunctionLike) !== fn) return false;
 
     if (ts.isParameter(decl)) {
-      return !!decl.type && wrapperOf(decl.type) === 'own' && !isParameterProperty(decl);
+      return !!decl.type && wrapperOf(decl.type) === 'own' && !isParameterProperty(decl) ||
+        this.isNewAccumulator(decl, fn);
     }
     if (!ts.isVariableDeclaration(decl) || !decl.initializer) return false;
     if (!(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const)) return false;
     if (decl.type && ['share', 'use'].includes(wrapperOf(decl.type) ?? '')) return false;
     const initial = this.shapeOfValue(decl.initializer, new Set());
     return ts.isArrayLiteralExpression(decl.initializer) || isFresh(initial);
+  }
+
+  /**
+   * The accumulator of `xs.reduce((acc, x) => ..., {})`: what the reduce was started with
+   * was made for it, and each call is handed it and hands it back
+   */
+  private isNewAccumulator(param: ts.ParameterDeclaration, fn: ts.SignatureDeclaration): boolean {
+    const call = fn.parent;
+    if (fn.parameters[0] !== param || !ts.isCallExpression(call) || call.arguments[0] !== fn ||
+        !ts.isPropertyAccessExpression(call.expression) ||
+        !['reduce', 'reduceRight'].includes(call.expression.name.text) ||
+        !this.checker.getResolvedSignature(call)?.declaration?.getSourceFile().isDeclarationFile) return false;
+    let initial: ts.Expression | undefined = call.arguments[1];
+    while (initial && isTransparent(initial)) initial = initial.expression;
+    return !!initial && (ts.isObjectLiteralExpression(initial) || ts.isArrayLiteralExpression(initial) ||
+      ts.isNewExpression(initial));
   }
 
   // ---------------------------------------------------------------------------

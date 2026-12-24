@@ -47,6 +47,14 @@ These fail in the C++ compiler instead of naming the construct.
 | A named function given where one with more parameters is wanted (`g(inc)`) | A lambda written there takes the extra ones; a reference would need wrapping in one |
 | A member of what a runtime global gives, without a type said for it (`FileSystem.cwd().length`) | The code generator does not see `types/runtime.d.ts`: `const d: string = FileSystem.cwd()` compiles |
 
+## Found by writing a whole program
+
+`compiler/test/programs/site-checker` is built and run by the tests. Still in the way of such a program:
+
+- Ownership mode refuses `this.items.push(item)` of a parameter. That is the rule, but it is what one
+  writes first: the program copies (`{ ...item }`), or declares the parameter `own<T>`.
+- `process.env` does not compile.
+
 ## Cross-compiling
 
 `gsc --gsTriple` does not work: only the link step is given `-target`, so the objects it links were

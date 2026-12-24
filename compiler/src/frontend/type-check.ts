@@ -5,6 +5,7 @@
 import ts from 'typescript';
 import { fileURLToPath } from 'node:url';
 import { packageHost } from './packages.js';
+import { NATIVE_TYPES } from './parser.js';
 
 const CHECK_TYPES = fileURLToPath(new URL('../../types/check.d.ts', import.meta.url));
 const GOODSCRIPT_TYPES = fileURLToPath(new URL('../../types/index.d.ts', import.meta.url));
@@ -26,7 +27,7 @@ export function checkedProgram(program: ts.Program): ts.Program {
     paths: { goodscript: [GOODSCRIPT_TYPES] },
   };
   return ts.createProgram(
-    [...program.getRootFileNames(), CHECK_TYPES], options, hostWithout(declaredBy(program), options)
+    [...program.getRootFileNames().filter(name => name !== NATIVE_TYPES), CHECK_TYPES], options, hostWithout(declaredBy(program), options)
   );
 }
 
@@ -51,6 +52,7 @@ function namesOf(statement: ts.Statement): string[] {
 function declaredBy(program: ts.Program): Set<string> {
   // Its own files only: library typings it happens to load do not count
   return new Set(program.getRootFileNames()
+    .filter(name => name !== NATIVE_TYPES)
     .flatMap(name => program.getSourceFile(name)?.statements.flatMap(namesOf) ?? []));
 }
 

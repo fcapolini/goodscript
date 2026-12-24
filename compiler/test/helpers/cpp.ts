@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { IRLowering } from '../../src/frontend/lowering.js';
-import { OWNERSHIP_TYPES } from '../../src/frontend/parser.js';
+import { NATIVE_TYPES, OWNERSHIP_TYPES } from '../../src/frontend/parser.js';
 import { CppCodegen } from '../../src/backend/cpp/codegen.js';
 
 const STDLIB = path.join(import.meta.dirname, '../../../stdlib');
@@ -58,7 +58,7 @@ export class CppHarness {
       module: ts.ModuleKind.ES2022,
       strictNullChecks: true,
     };
-    const program = ts.createProgram([input, OWNERSHIP_TYPES], options, packageHost(options));
+    const program = ts.createProgram([input, OWNERSHIP_TYPES, NATIVE_TYPES], options, packageHost(options));
     return { out, files: new CppCodegen().generate(new IRLowering().lower(program), mode) };
   }
 

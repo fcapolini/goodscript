@@ -14,7 +14,7 @@ import { CliOptions } from './options.js';
 import { Validator } from '../frontend/validator.js';
 import { checkTypes, checkedProgram } from '../frontend/type-check.js';
 import { IRLowering } from '../frontend/lowering.js';
-import { OWNERSHIP_TYPES } from '../frontend/parser.js';
+import { NATIVE_TYPES, OWNERSHIP_TYPES } from '../frontend/parser.js';
 import { analyzeProgramOwnership } from '../analysis/ownership-program.js';
 import { CppCodegen } from '../backend/cpp/codegen.js';
 import { ZigCompiler } from '../backend/cpp/zig-compiler.js';
@@ -419,8 +419,9 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
   };
   
   // Only a native build takes a package's native source: JavaScript runs what was built
-  return ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions,
-    options.gsTarget === 'cpp' ? packageHost(compilerOptions) : undefined);
+  return options.gsTarget === 'cpp'
+    ? ts.createProgram([...files, OWNERSHIP_TYPES, NATIVE_TYPES], compilerOptions, packageHost(compilerOptions))
+    : ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions);
 }
 
 /**

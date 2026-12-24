@@ -61,6 +61,8 @@ describe('Ownership derivation rules', () => {
     ['an owner claimed through an assertion', 'h.shared = h.owned as share<N>;'],
     ['a field initializer that copies', 'class C { n: own<N> | null = h.owned; }'],
     ['an object stored in itself', 'class L { next: own<L> | null = null; } const l = new L(); l.next = l;'],
+    ['a borrow a reduce was started with, returned by it',
+      'function f(ns: N[], start: N[]) { ns.reduce((acc, n) => { return acc; }, start); }'],
     ['a returned field', 'function f(): own<N> { return h.owned; }'],
     ['a returned field without a return type', 'function f() { return h.owned; }'],
     ['a returned parameter', 'function f(n: N): N { return n; }'],
@@ -113,6 +115,8 @@ describe('Ownership derivation rules', () => {
       'function make(): N { const n = new N(); return n as N; } h.owned = make();'],
     ['sharers kept by a callback', 'h.sharers.forEach(n => { h.shared = n; });'],
     ['borrows taken by a callback', 'h.owners.forEach(n => { h.borrowed = n; });'],
+    ['a reducer handing back what was made for it',
+      'h.owners.reduce((acc, n) => { acc[n.id] = 1; return acc; }, {} as Record<string, number>);'],
     ['plain values', 'class C { n = 0; set(v: number) { this.n = v; } copy(): number { return this.n; } }'],
   ])('should accept %s', (_, source) => {
     expect(codes(source)).toEqual([]);

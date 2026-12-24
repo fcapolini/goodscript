@@ -11,6 +11,14 @@ type integer = number;
 type integer53 = number;
 
 declare const console: typeof import('./runtime.js').console;
+// (what a native program has of Node's)
+declare const process: {
+  /** As Node lays it out: the program's arguments start at 2 */
+  argv: string[];
+  exit(code?: number): never;
+  exitCode: number;
+  cwd(): string;
+};
 
 declare const FileSystem: typeof import('./runtime.js').FileSystem;
 declare const FileSystemAsync: typeof import('./runtime.js').FileSystemAsync;

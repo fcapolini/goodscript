@@ -738,7 +738,7 @@ export class CppCodegen {
       this.emit('');
       // (the timers a program has set run after its last statement)
       this.emit('gs::runEventLoop();');
-      this.emit('return 0;');
+      this.emit('return static_cast<int>(gs::process::exitCode);');
       this.indent--;
       this.emit('}');
     }
@@ -2097,6 +2097,12 @@ export class CppCodegen {
         if (expr.operator === BinaryOp.Coalesce) {
           const left = this.generateExpression(expr.left);
           const right = this.generateExpression(expr.right);
+          // (number | null ?? '-' comes to a number or a string, which neither side is by itself)
+          const whole = expr.type.kind === 'union' ? this.generateCppType(expr.type) : '';
+          if (whole.startsWith('gs::Union<') && (this.isOptionalField(expr.left) ||
+              this.generateCppType(expr.left.type).startsWith('std::optional<'))) {
+            return `[${this.capture}]() -> ${whole} { auto gs_l = ${left}; if (gs_l.has_value()) return *gs_l; return ${right}; }()`;
+          }
           if (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type)) {
             // A std::optional. b is only evaluated when it is needed
             // where b may be absent too, a is kept as it is held
@@ -2509,6 +2515,10 @@ export class CppCodegen {
           return `gs::http::${expr.object.name}::${member}`;
         }
         
+        if (expr.object.kind === 'identifier' && expr.object.name === 'gs_process') {
+          return `gs::process::${member}`;
+        }
+
         // Special handling for console static methods
         if (expr.object.kind === 'identifier' && expr.object.name === 'console') {
           return `gs::console::${member}`;

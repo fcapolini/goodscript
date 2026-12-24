@@ -16,6 +16,9 @@ import { fileURLToPath } from 'node:url';
  */
 export const OWNERSHIP_TYPES = fileURLToPath(new URL('../../types/wrappers.d.ts', import.meta.url));
 
+/** Added to a program compiled to native code */
+export const NATIVE_TYPES = fileURLToPath(new URL('../../types/native.d.ts', import.meta.url));
+
 export class Parser {
   parse(fileName: string, content: string): ts.SourceFile {
     return ts.createSourceFile(

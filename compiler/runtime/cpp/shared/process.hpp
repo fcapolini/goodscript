@@ -1,54 +1,44 @@
 #pragma once
 
 /**
- * GoodScript Process API
- * 
- * Provides access to command-line arguments similar to Node.js process.argv
- * 
- * Usage in TypeScript:
- *   const args = process.argv;  // Array<string> with all arguments
- * 
- * Usage in C++:
- *   gs::process::argv  // gs::Array<gs::String> with all arguments
- * 
- * Note: Unlike Node.js, argv[0] is the program name, argv[1] is first argument
- *       (Node.js has argv[0] = node path, argv[1] = script path, argv[2] = first arg)
+ * What a program has of Node's `process`: argv, exit, exitCode and cwd.
+ *
+ * argv is laid out as Node's is, so that slice(2) is what the program was given:
+ * Node has its own path and the script's ahead of those, and a binary has its
+ * name twice.
  */
 
-// String/Array defined by mode-specific runtime
+#include <cstdlib>
+#include <iostream>
+#include <optional>
+#include <filesystem>
+
 // String/Array defined by mode-specific runtime
 
 namespace gs {
 namespace process {
 
-/**
- * Command-line arguments as TypeScript-compatible Array<String>
- * 
- * This is initialized by the main() function with argc/argv.
- * 
- * Example:
- *   // C++ invocation: ./program arg1 arg2 arg3
- *   // argv[0] = "./program"
- *   // argv[1] = "arg1"
- *   // argv[2] = "arg2"
- *   // argv[3] = "arg3"
- */
 inline Array<String> argv;
 
-/**
- * Initialize process.argv from C++ main() arguments
- * 
- * This should be called at the start of main():
- *   int main(int argc, char* argv[]) {
- *     gs::process::init(argc, argv);
- *     // ... rest of program
- *   }
- */
+/** The status the program ends with, unless exit() says another */
+inline double exitCode = 0;
+
+/** Called at the start of main() */
 inline void init(int argc, char* argv_c[]) {
   argv = Array<String>();
+  if (argc > 0) argv.push(String(argv_c[0]));
   for (int i = 0; i < argc; i++) {
     argv.push(String(argv_c[i]));
   }
+}
+
+[[noreturn]] inline void exit(std::optional<double> code = std::nullopt) {
+  std::cout.flush();
+  std::exit(static_cast<int>(code.value_or(exitCode)));
+}
+
+inline String cwd() {
+  return String(std::filesystem::current_path().string());
 }
 
 } // namespace process
