@@ -388,7 +388,7 @@ export async function watchCommand(_options: CliOptions): Promise<CommandResult>
  */
 function createProgram(files: string[], options: CliOptions): ts.Program {
   const compilerOptions: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
+    target: ts.ScriptTarget.ES2023,
     module: ts.ModuleKind.ES2022,
     // Find the 'goodscript' package, which supplies the ownership types
     moduleResolution: ts.ModuleResolutionKind.Node10,

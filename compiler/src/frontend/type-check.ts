@@ -17,7 +17,7 @@ export function checkTypes(program: ts.Program): readonly ts.Diagnostic[] {
   const options: ts.CompilerOptions = {
     ...program.getCompilerOptions(),
     strictNullChecks: true,
-    lib: ['lib.es2022.d.ts'],
+    lib: ['lib.es2023.d.ts'],
     types: [],
     skipLibCheck: true,
     noEmit: true,

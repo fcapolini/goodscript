@@ -98,7 +98,7 @@ std::exception_ptr asReason(const X& given) {
   else if constexpr (std::is_base_of_v<std::exception, X>) return std::make_exception_ptr(given);
   else if constexpr (requires { *given; requires std::is_base_of_v<std::exception, std::remove_cvref_t<decltype(*given)>>; })
     return std::make_exception_ptr(*given);
-  else return std::make_exception_ptr(Error(String::from(given)));
+  else return std::make_exception_ptr(Error::wrapping(String::from(given)));
 }
 
 /** A callback is given the value if it takes one */

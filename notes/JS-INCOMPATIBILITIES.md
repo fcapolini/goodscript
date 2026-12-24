@@ -43,12 +43,18 @@ This is by design.
 - `console.log(42n)` prints `42n` as Node does, but `console.log([1n, 2n])` prints `[ 1, 2 ]` where
   Node prints `[ 1n, 2n ]`.
 - `console.log` writes an `Error` inside an array or object as `[message]`.
+- `toLocaleString()` of a number writes it as `en-US` does, and takes no other locale or options.
+- The `groups` of a regular expression match print as a plain object, without
+  `[Object: null prototype]`.
 - `toString()` of a `Date` gives the ISO text, where JavaScript gives a local one.
 - `toUpperCase` and `toLowerCase` map one letter to one letter, so `'ß'.toUpperCase()` stays `ß`.
 - `localeCompare` orders letters before their case but puts accented letters after `z`.
 
 ## Async and errors
 
+- An `Error` is a value: kept as an `Error` (returned from a function typed so, assigned with
+  `as Error`, given to a `.catch` handler) it is a copy that is no longer of its subclass.
+  `catch (e)` itself, `throw e` and `e instanceof MyError` keep it.
 - An async function that returns a promise settles one microtask sooner than in JavaScript, so the
   order of two chains running side by side can differ by a step.
 - What `reject` is given, or `throw`, arrives as an `Error`: a string becomes its message.

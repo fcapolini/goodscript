@@ -80,6 +80,48 @@ public:
     return gs::String(negative ? "-" + digits : digits);
   }
 
+  /** As en-US writes it: thousands apart, three places at most (the argument is 'en-US') */
+  static gs::String toLocaleString(double value, const gs::String& = gs::String("en-US")) {
+    if (std::isnan(value)) return gs::String("NaN");
+    std::string sign = std::signbit(value) ? "-" : "";
+    double size = std::fabs(value);
+    if (std::isinf(size)) return gs::String(sign + "\xE2\x88\x9E");
+    // the fewest digits that read back as the number: these are what is rounded
+    char text[64];
+    for (int places = 0; places < 17; places++) {
+      std::snprintf(text, sizeof text, "%.*e", places, size);
+      if (std::strtod(text, nullptr) == size) break;
+    }
+    std::string written(text);
+    size_t e = written.find('e');
+    std::string digits = written.substr(0, e);
+    if (digits.size() > 1) digits.erase(1, 1);
+    int point = std::atoi(written.c_str() + e + 1) + 1;  // digits before the decimal point
+    if (point < 1) {
+      digits.insert(0, static_cast<size_t>(1 - point), '0');
+      point = 1;
+    }
+    size_t kept = static_cast<size_t>(point) + 3;
+    if (digits.size() > kept) {
+      bool up = digits[kept] >= '5';
+      digits.resize(kept);
+      for (size_t i = kept; up && i > 0; i--) {
+        up = digits[i - 1] == '9';
+        digits[i - 1] = up ? '0' : static_cast<char>(digits[i - 1] + 1);
+      }
+      if (up) {
+        digits.insert(0, 1, '1');
+        point++;
+      }
+    }
+    if (digits.size() < static_cast<size_t>(point)) digits.append(point - digits.size(), '0');
+    std::string fraction = digits.substr(point);
+    while (!fraction.empty() && fraction.back() == '0') fraction.pop_back();
+    std::string whole = digits.substr(0, point);
+    for (int at = point - 3; at > 0; at -= 3) whole.insert(at, 1, ',');
+    return gs::String(sign + whole + (fraction.empty() ? "" : "." + fraction));
+  }
+
   static gs::String toFixed(double value, int digits = 0) {
     std::ostringstream out;
     out << std::fixed << std::setprecision(digits) << value;

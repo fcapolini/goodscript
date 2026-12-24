@@ -196,6 +196,14 @@ export class CppCodegen {
     this.hierarchy = new Hierarchy(program.modules);
     this.userClassNames = new Set(program.modules.flatMap(m => m.declarations)
       .filter((d): d is IRClassDecl => d.kind === 'class').map(d => d.name));
+    // `name = 'NotFound'` of an Error names the Error: the constructor sets it, and it is no field
+    for (const cls of program.modules.flatMap(m => m.declarations)) {
+      if (cls.kind !== 'class' || !this.derivesFromError(cls.name)) continue;
+      const own = cls.fields.find(f => f.name === 'name' && f.initializer);
+      if (!own) continue;
+      cls.errorName = own.initializer;
+      cls.fields = cls.fields.filter(f => f !== own);
+    }
     // The topmost class of a hierarchy that shares 'this' enables it for all
     this.sharedThisRoots = new Set(
       program.modules.flatMap(m => m.declarations)
@@ -443,6 +451,24 @@ export class CppCodegen {
     return (VALUE_CLASSES.has(decl.extends) && decl.extends !== 'Date') || this.derivesFromError(decl.extends, seen);
   }
 
+  /**
+   * Is it e.name of an Error of the program's own that declares no `name` field? That one is the
+   * Error's, which every catch and console.log reads
+   */
+  private isErrorName(node: IRExpression): boolean {
+    if (node.kind !== 'memberAccess' || node.member !== 'name' || node.object.type.kind !== 'class') return false;
+    const owner = node.object.type.name;
+    if (VALUE_CLASSES.has(owner) && owner !== 'Date') return true;
+    if (!this.derivesFromError(owner)) return false;
+    for (let name: string | undefined = node.object.type.name; name;) {
+      const decl = this.hierarchy.declaration(name);
+      if (!decl || decl.kind !== 'class') break;
+      if (decl.fields.some(f => f.name === 'name')) return false;
+      name = decl.extends;
+    }
+    return true;
+  }
+
   /** The name of a base as it is written in C++, with the types it is given */
   private baseSpelling(decl: IRClassDecl | IRInterfaceDecl, base: string): string {
     let args: IRType[] | undefined;
@@ -551,6 +577,9 @@ export class CppCodegen {
       .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.sanitizeIdentifier(f.name)}_, false);`);
     for (const line of this.membersMember(listed, this.hierarchy.allMethods(cls), related)) this.emit(line);
     this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.name)}); }`);
+    if (this.derivesFromError(cls.name)) {
+      this.emit('[[noreturn]] void gs_raise() const override { throw *this; }');
+    }
 
     this.indent--;
     this.emit('};');
@@ -843,7 +872,7 @@ export class CppCodegen {
 
     // Like TypeScript's implicit constructor, pass arguments up to the base
     const params = this.hierarchy.inheritedConstructorParams(cls);
-    return params.length > 0 || cls.fields.some(f => f.initializer) ? params : null;
+    return params.length > 0 || cls.errorName || cls.fields.some(f => f.initializer) ? params : null;
   }
 
   /** A field's initial value */
@@ -893,6 +922,7 @@ export class CppCodegen {
     this.indent--;
     this.emit('{');
     this.indent++;
+    if (cls.errorName) this.emit(`this->setName(${this.generateExpression(cls.errorName)});`);
     // Inherited fields given a new initial value here
     for (const field of cls.fields) {
       if (field.initializer && inherited.has(field.name)) {
@@ -1239,19 +1269,7 @@ export class CppCodegen {
         break;
       
       case 'throw': {
-        const expr = this.generateExpression(stmt.expression);
-        // Wrap non-Error values in gs::Error
-        // Check if it's already an Error type
-        const isErrorType = stmt.expression.type.kind === 'class' && stmt.expression.type.name === 'Error';
-        if (isErrorType) {
-          this.emit(`throw ${expr};`);
-        } else if (stmt.expression.type.kind === 'class' && this.derivesFromError(stmt.expression.type.name)) {
-          // an Error of the program's own is thrown as the object it is
-          this.emit(`throw *(${expr});`);
-        } else {
-          // Wrap strings and other values in gs::Error
-          this.emit(`throw gs::Error(${expr});`);
-        }
+        this.emit(`gs::raise(${this.generateExpression(stmt.expression)});`);
         break;
       }
       
@@ -1994,6 +2012,10 @@ export class CppCodegen {
       case 'binary': {
         // Reading an element gives a copy, so writing one is a call that also
         // grows the array
+        if (expr.operator === BinaryOp.Assign && expr.left.kind === 'memberAccess' && this.isErrorName(expr.left)) {
+          const read = this.generateExpression(expr.left);
+          return `${read.slice(0, -'name()'.length)}setName(${this.generateExpression(expr.right)})`;
+        }
         if (expr.operator === BinaryOp.Assign && expr.left.kind === 'indexAccess' &&
             expr.left.object.type.kind === 'map') {
           const map = this.generateExpression(expr.left.object);
@@ -2108,6 +2130,12 @@ export class CppCodegen {
             const target = expr.right.kind === 'identifier' ? expr.right.name : undefined;
             const source = this.objectName(expr.left.type);
             if (!target || !source) return `false`;
+            // a caught Error asked which of the built-in ones it is
+            const builtIn = (name: string) => VALUE_CLASSES.has(name) && name !== 'Date';
+            if (builtIn(target) && (builtIn(source) || this.derivesFromError(source))) {
+              if (target === 'Error' || source === target) return 'true';
+              return `(dynamic_cast<const gs::${target}*>(${builtIn(source) ? `&(${left})` : left}) != nullptr)`;
+            }
             if (VALUE_CLASSES.has(source) && this.derivesFromError(target)) {
               return `(dynamic_cast<const ${this.sanitizeIdentifier(target)}*>(&(${left})) != nullptr)`;
             }
@@ -2315,7 +2343,7 @@ export class CppCodegen {
           const isNumber = objectType.kind === 'primitive' && objectType.type === 'number';
           
           // Check if this is a Number method
-          const numberMethods = new Set(['toFixed', 'toExponential', 'toPrecision', 'toString']);
+          const numberMethods = new Set(['toFixed', 'toExponential', 'toPrecision', 'toString', 'toLocaleString']);
           if (isNumber && numberMethods.has(expr.callee.member)) {
             const obj = this.generateExpression(expr.callee.object);
             const method = expr.callee.member;
@@ -2455,6 +2483,12 @@ export class CppCodegen {
           accessExpr = isMethodProperty ? `${member}()` : member;
         }
         
+        if (this.isErrorName(expr)) {
+          // (a built-in Error is held by value, one of the program's own by pointer)
+          const held = objectType.kind === 'class' && VALUE_CLASSES.has(objectType.name);
+          return `${obj}${held ? '.' : '->'}name()`;
+        }
+
         // For class fields, add underscore suffix (C++ convention to avoid keyword conflicts)
         // But don't add underscore for methods (function types)
         const ownsMessage = member === 'message' && objectType.kind === 'class' && this.derivesFromError(objectType.name);

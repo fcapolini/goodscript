@@ -831,6 +831,17 @@ export class IRLowering {
       }
     }
 
+    // An Error with no constructor of its own takes the message Error takes
+    const based = node.heritageClauses?.find(c => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
+    const base = based && this.typeChecker.getSymbolAtLocation(based.expression);
+    if (!constructor && base?.name.endsWith('Error') && base.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+      constructor = {
+        params: [{ name: 'message', type: types.string(), optional: true } as { name: string; type: IRType }],
+        body: this.builder.functionBody([]),
+        superArgs: [this.convertExprToExpression(expr.variable('message', 0, types.string()))],
+      };
+    }
+
     return {
       kind: 'class',
       name,
@@ -2352,7 +2363,8 @@ export class IRLowering {
       if (declared && declared.parent.name) {
         return expr.variable(staticName(declared.parent.name.text, node.name.text), 0, this.inferType(node));
       }
-      const owner = this.typeChecker.getTypeAtLocation(node.expression).symbol?.name;
+      // (of m?.groups, where m may be null)
+      const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression)).symbol?.name;
       if ((owner === 'RegExpExecArray' || owner === 'RegExpMatchArray') && ['index', 'input'].includes(node.name.text)) {
         const read = node.name.text === 'index' ? 'matchIndex' : 'matchInput';
         const type = node.name.text === 'index' ? types.number() : types.string();
@@ -2363,7 +2375,9 @@ export class IRLowering {
         // m.groups as a whole: a map of the named groups
         const mapType = recordOf(types.string(), types.string());
         const match = this.lowerExpr(node.expression, sourceFile);
-        return expr.call(expr.fieldAccess(match, 'matchGroups', types.function([], mapType), false), [], mapType);
+        const skipped = !!node.questionDotToken && isOptionalType(match.type);
+        const type = skipped ? optionalOf(mapType) : mapType;
+        return expr.call(expr.fieldAccess(match, 'matchGroups', types.function([], type), skipped), [], type);
       }
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
@@ -2555,18 +2569,24 @@ export class IRLowering {
         : nodeArgs.map(arg =>
             this.lowerExpr(arg, sourceFile, ts.isArrayLiteralExpression(arg) ? expected : undefined)
           );
+      // new Set('abc') holds the characters
+      if (className === 'Set' && args[0]?.type.kind === 'primitive' && args[0].type.type === PrimitiveType.String) {
+        const characters = types.array(types.string());
+        const callee = { ...expr.variable('gs_toArray', 0, types.function([args[0].type], characters)), typeArgs: [types.string()] };
+        args[0] = expr.call(callee as IRExpr, [args[0]], characters);
+      }
       
       return expr.new(className, args, type);
     }
 
     // Object literal
     if (ts.isObjectLiteralExpression(node)) {
-      const properties: Array<{ key: string; value: IRExpr }> = [];
-      const put = (key: string, value: IRExpr) => {
+      const properties: Array<{ key: string; value: IRExpr; computed?: IRExpr }> = [];
+      const put = (key: string, value: IRExpr, computed?: IRExpr) => {
         // A later property of the same name replaces the earlier one
-        const at = properties.findIndex(p => p.key === key);
+        const at = computed ? -1 : properties.findIndex(p => p.key === key && !p.computed);
         if (at >= 0) properties[at] = { key, value };
-        else properties.push({ key, value });
+        else properties.push({ key, value, computed });
       };
       // what a spread has to name first, when it is not a variable or a field
       const named: IRStatement[] = [];
@@ -2606,6 +2626,12 @@ export class IRLowering {
         if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) {
           this.unsupported(prop, sourceFile, 'write each property as "name: value"');
         }
+        // { [k]: v } is the entry under what k holds
+        if (ts.isComputedPropertyName(prop.name) && ts.isPropertyAssignment(prop)) {
+          const computed = this.lowerExpr(prop.name.expression, sourceFile);
+          put('', this.lowerExpr(prop.initializer, sourceFile), computed);
+          continue;
+        }
         // ('a-b': 1 is the property a-b)
         const key = ts.isStringLiteral(prop.name) || ts.isNumericLiteral(prop.name) ? prop.name.text : prop.name.getText(sourceFile);
         const initializer = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
@@ -2632,12 +2658,16 @@ export class IRLowering {
           expr.call(expr.fieldAccess(target, name, types.function(args.map(a => a.type), types.void()), false), args, types.void())));
         for (let i = 0; i <= properties.length; i++) {
           for (const spread of records.filter(r => r.before === i)) body.push(method('spread', [spread.record]));
-          if (i < properties.length) body.push(method('set', [expr.literal(properties[i].key, mapType.key), properties[i].value]));
+          if (i < properties.length) body.push(method('set',
+            [properties[i].computed ?? expr.literal(properties[i].key, mapType.key), properties[i].value]));
         }
         body.push(stmts.return(this.convertExprToExpression(target)));
         return this.immediately(body, mapType);
       }
       const type = wantedObject?.kind === 'struct' ? wantedObject : this.shapeWanted(node) ?? this.inferType(node);
+      if (properties.some(p => p.computed)) {
+        this.unsupported(node, sourceFile, 'a [computed] key makes an entry of a record: declare one (Record<string, T>)');
+      }
       const object = expr.object(properties, type);
       return named.length > 0
         ? this.immediately([...named, stmts.return(this.convertExprToExpression(object))], type)
@@ -2903,6 +2933,11 @@ export class IRLowering {
     if (!asserted || ts.isSatisfiesExpression(node)) return value;
 
     const type = this.inferType(node);
+    // e as NotFound, of what a catch clause holds: an Error, which may be one of the program's own
+    if (type.kind === 'class' && ts.isIdentifier(operand) &&
+        this.isCaught(this.typeChecker.getSymbolAtLocation(operand)?.valueDeclaration)) {
+      return { kind: 'cast', value: { ...value, type: types.class('Error', Ownership.Own) } as IRExpr, type };
+    }
     // v as number, where v came from Object.values of an object and so may be held as one
     const from = this.typeChecker.getTypeAtLocation(node.expression);
     if (from.flags & ts.TypeFlags.Any && value.type.kind !== 'object' &&
@@ -3028,6 +3063,12 @@ export class IRLowering {
         if (!p.type && paramType.kind === 'primitive' && paramType.type === PrimitiveType.Void) {
           paramType = this.convertTsTypeToIRType(patternType);
         }
+        // xs.sort(([, a], [, b]) => ...): TypeScript makes [any, any] of the pattern, so what the
+        // parameter is given is left for C++ to say
+        if (!p.type && this.typeChecker.isTupleType(patternType) &&
+            this.typeChecker.getTypeArguments(patternType as ts.TypeReference).every(t => t.flags & ts.TypeFlags.Any)) {
+          paramType = types.void();
+        }
       }
 
       if (p.initializer && ts.isIdentifier(p.name)) {
@@ -3060,6 +3101,18 @@ export class IRLowering {
       ? this.lowerReturnType(node, sourceFile)
       : this.lowerTypeNode(node.type, sourceFile);
 
+    // Its own names are its own: a variable of the same name elsewhere says nothing of them
+    // (the table of declared types is by name)
+    const outerDeclared = new Map(this.declaredVariables);
+    node.parameters.forEach((p, i) => {
+      if (!ts.isIdentifier(p.name)) return;
+      if (params[i].type.kind === 'primitive' && params[i].type.type === PrimitiveType.Void || p.initializer) {
+        this.declaredVariables.delete(p.name.text);
+      } else {
+        this.declaredVariables.set(p.name.text, params[i].type);
+      }
+    });
+
     // Lower the body, the same way as a function's
     let body: IRFunctionBody;
     if (!node.body) {
@@ -3079,6 +3132,7 @@ export class IRLowering {
     
     // Restore previous async context
     this.currentFunctionIsAsync = previousAsync;
+    this.declaredVariables = outerDeclared;
 
     // Infer function type
     const paramTypes = params.map(p => p.type);
@@ -3101,11 +3155,13 @@ export class IRLowering {
     let owner = (node as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;
     while (ts.isNonNullExpression(owner) || ts.isParenthesizedExpression(owner)) owner = owner.expression;
     if (!ts.isPropertyAccessExpression(owner) || owner.name.text !== 'groups') return undefined;
-    const matchType = this.typeChecker.getTypeAtLocation(owner.expression).symbol?.name;
+    const matchType = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(owner.expression)).symbol?.name;
     if (matchType !== 'RegExpExecArray' && matchType !== 'RegExpMatchArray') return undefined;
     const match = this.lowerExpr(owner.expression, sourceFile);
-    const type = types.string();
-    const read = expr.fieldAccess(match, 'matchGroup', types.function([types.string()], type), false);
+    // (m?.groups is nothing where m is)
+    const skipped = !!owner.questionDotToken && isOptionalType(match.type);
+    const type = skipped ? optionalOf(types.string()) : types.string();
+    const read = expr.fieldAccess(match, 'matchGroup', types.function([types.string()], type), skipped);
     return expr.call(read, [expr.literal(name, types.string())], type);
   }
 
@@ -3974,6 +4030,19 @@ export class IRLowering {
         return expr.call(expr.fieldAccess(owner, which, types.function([], listType), false), [], listType);
       }
     }
+    // xs.entries(), keys() and values() of an array give the array of them
+    if (ts.isPropertyAccessExpression(called) && node.arguments.length === 0 &&
+        ['keys', 'values', 'entries'].includes(called.name.text) &&
+        this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(called.expression))) {
+      const owner = this.lowerExpr(called.expression, sourceFile);
+      if (owner.type.kind === 'array') {
+        const which = called.name.text;
+        const item: IRType = which === 'keys' ? types.number() : which === 'values' ? owner.type.element
+          : { kind: 'tuple', elements: [types.number(), owner.type.element] };
+        const listType = types.array(item);
+        return expr.call(expr.fieldAccess(owner, which, types.function([], listType), false), [], listType);
+      }
+    }
     // Math.max(...xs) and Math.min(...xs): the array is given as it is
     if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
         node.expression.expression.text === 'Math' && ['max', 'min'].includes(node.expression.name.text) &&
@@ -4003,6 +4072,13 @@ export class IRLowering {
     if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
         node.expression.expression.text === 'Promise' && this.isLibraryCall(node)) {
       return this.lowerPromiseStatic(node, node.expression.name.text, sourceFile);
+    }
+    // n.toLocaleString() is written as en-US writes it, and there is no other way to ask
+    if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'toLocaleString' &&
+        this.typeChecker.getTypeAtLocation(node.expression.expression).flags & ts.TypeFlags.NumberLike &&
+        (node.arguments.length > 1 ||
+          node.arguments.some(a => !ts.isStringLiteralLike(a) || a.text !== 'en-US'))) {
+      this.unsupported(node, sourceFile, "toLocaleString() of a number takes no argument, or 'en-US'");
     }
     // Check if this is a method call (obj.method(args) or obj?.method(args))
     if (ts.isPropertyAccessExpression(node.expression) && !this.namespaceMember(node.expression)) {
@@ -4363,6 +4439,16 @@ export class IRLowering {
     }
 
     // { (x: number): number } and { x: number }: the type TypeScript makes of it
+    // { value: T } of a generic alias: each field with what T was given, which TypeScript's
+    // type of the literal alone does not say
+    if (ts.isTypeLiteralNode(typeNode) && this.aliasTypeArguments.size > 0 &&
+        typeNode.members.every(m => ts.isPropertySignature(m) && m.type)) {
+      return types.struct((typeNode.members as ts.NodeArray<ts.PropertySignature>).map(member => {
+        const type = this.lowerTypeNode(member.type, sourceFile);
+        const name = ts.isStringLiteral(member.name) ? member.name.text : member.name.getText(sourceFile);
+        return member.questionToken ? { name, type: optionalOf(type), optional: true } : { name, type };
+      }));
+    }
     if (ts.isTypeLiteralNode(typeNode) && this.typeChecker) {
       const converted = this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
       if (converted.kind === 'function' || converted.kind === 'struct') return converted;

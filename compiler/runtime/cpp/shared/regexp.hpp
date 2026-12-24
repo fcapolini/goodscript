@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 /**
  * Regular expressions for both memory modes, on the PCRE2 library in vendor/pcre2.
  *
@@ -142,6 +144,8 @@ public:
       const char16_t* entry = reinterpret_cast<const char16_t*>(table) + i * size;
       list.emplace_back(std::u16string(entry + 1), static_cast<int>(entry[0]));
     }
+    // (PCRE lists them by name, JavaScript as the pattern has them)
+    std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
     return list;
   }
 

@@ -41,7 +41,7 @@ export class CppHarness {
     const input = path.join(out, 'main-gs.ts');
     fs.writeFileSync(input, source);
     const program = ts.createProgram([input, OWNERSHIP_TYPES], {
-      target: ts.ScriptTarget.ES2022,
+      target: ts.ScriptTarget.ES2023,
       module: ts.ModuleKind.ES2022,
       strictNullChecks: true,
     });

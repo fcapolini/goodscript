@@ -21,7 +21,7 @@ export class Parser {
     return ts.createSourceFile(
       fileName,
       content,
-      ts.ScriptTarget.ES2022,
+      ts.ScriptTarget.ES2023,
       true // setParentNodes
     );
   }
@@ -50,7 +50,7 @@ export class Parser {
     return ts.createProgram(
       Array.from(sourceFiles.keys()),
       {
-        target: ts.ScriptTarget.ES2022,
+        target: ts.ScriptTarget.ES2023,
         module: ts.ModuleKind.ES2022,
         strict: true,
       },

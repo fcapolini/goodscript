@@ -145,6 +145,7 @@ export interface IRClassDecl {
   implementsArgs?: IRType[][];  // as extendsArgs, one list for each of implements
   typeParams?: IRTypeParam[];
   source?: SourceLocation;
+  errorName?: IRExpression;  // `name = 'X'` of an Error class: the Error's own name, not a field
 }
 
 export interface IRInterfaceDecl {

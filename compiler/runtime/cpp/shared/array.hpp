@@ -595,6 +595,18 @@ public:
   // The copying forms of reverse, sort and writing one element
 
   Array<T> toReversed() const { return slice().reverse(); }
+  /** xs.entries(), keys() and values(), each as the array of what a loop would be given */
+  Array<std::tuple<double, T>> entries() const {
+    Array<std::tuple<double, T>> list;
+    for (int i = 0; i < static_cast<int>(length()); i++) list.push({static_cast<double>(i), get_or_default(i)});
+    return list;
+  }
+  Array<double> keys() const {
+    Array<double> list;
+    for (int i = 0; i < static_cast<int>(length()); i++) list.push(i);
+    return list;
+  }
+  Array<T> values() const { return slice(); }
   Array<T> toSorted() const { return slice().sort(); }
   template<typename Fn>
   Array<T> toSorted(Fn&& compareFn) const { return slice().sort(std::forward<Fn>(compareFn)); }
