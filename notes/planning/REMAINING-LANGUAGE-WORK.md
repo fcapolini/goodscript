@@ -55,9 +55,7 @@ built for the machine `gsc` runs on.
 ## The runtime's HTTP calls
 
 - HTTPS needs OpenSSL where the program is built, so on Windows, or macOS without Homebrew's, a
-  binary has plain HTTP only. `vendor/bearssl`, `bearssl_shim.hpp` and `bearssl_certs.hpp` were to be
-  the fallback: they do not compile and nothing uses them. The shim imitates a small part of OpenSSL,
-  where cpp-httplib uses much more.
+  binary has plain HTTP only.
 - `types/runtime.d.ts` lets `HTTP.syncFetch` and `HTTPAsync.fetch` take options, which type-checks
   and then fails in the C++ compiler. Use `request`, or `@goodscript/http`.
 

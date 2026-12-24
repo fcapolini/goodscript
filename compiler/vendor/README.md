@@ -28,26 +28,6 @@ updating.
 
 ---
 
-## BearSSL
-
-**Version:** 0.6  
-**License:** MIT  
-**Source:** https://bearssl.org/  
-**Purpose:** None at present. It was to be the SSL library where there is no OpenSSL, but
-`runtime/cpp/bearssl_shim.hpp` does not compile, and `gsc` builds without HTTPS there instead.
-
-### Files Included
-
-- `src/**/*.c` - BearSSL source files (~277 files)
-- `inc/` - Public headers
-- `LICENSE.txt` - MIT license
-
-### Modifications
-
-None. Files are copied directly from the upstream distribution with no changes.
-
----
-
 ## cppcoro
 
 **Version:** Based on andreasbuhr/cppcoro (C++20 fork of lewissbaker/cppcoro)  

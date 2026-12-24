@@ -28,10 +28,10 @@ function parseAndLower(source: string) {
   return lowering.lower(program);
 }
 
-describe('BearSSL Integration', () => {
+describe('HTTPS in generated code', () => {
   const codegen = new CppCodegen();
 
-  it('should compile HTTPS fetch with BearSSL shim compatibility', async () => {
+  it('should generate an HTTPS fetch', async () => {
     const source = `
       async function main(): Promise<void> {
         const response = await HTTPAsync.fetch('https://example.com');

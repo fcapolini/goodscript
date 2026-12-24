@@ -11,7 +11,7 @@ This example demonstrates the HTTP/HTTPS client API in GoodScript using **cpp-ht
 - Synchronous API (`HTTP.syncFetch()`)
 - Asynchronous API (`HTTPAsync.fetch()`) with thread pool
 - True concurrent requests via cppcoro thread pool
-- System OpenSSL (macOS/Linux) + BearSSL fallback (Windows)
+- HTTPS through the system's OpenSSL; without it, plain HTTP only
 - Response structure with status, headers, and body
 - Native binary compilation with zero dependencies
 
@@ -22,7 +22,7 @@ This example demonstrates the HTTP/HTTPS client API in GoodScript using **cpp-ht
 - Certificate verification using system trust anchors
 - Hostname validation via SNI
 - Multi-platform CA bundle support (macOS, Linux, FreeBSD)
-- System OpenSSL preferred, BearSSL fallback for portability
+- Uses the system's OpenSSL, which HTTPS needs where the program is built
 
 ## Why cpp-httplib?
 
@@ -106,21 +106,15 @@ interface HttpResponse {
 ## Implementation Details
 
 - **HTTP Library**: cpp-httplib v0.28.0 (header-only, MIT license)
-- **SSL Library**: System OpenSSL or BearSSL 0.6 (MIT license, fallback)
-- **Runtime**: `compiler/runtime/cpp/gc/http-httplib.hpp`
-- **Certificates**: `compiler/runtime/cpp/bearssl_certs.hpp` (CA bundle loader)
+- **SSL Library**: System OpenSSL
+- **Runtime**: `compiler/runtime/cpp/shared/http.hpp`
 - **Thread Pool**: cppcoro::static_thread_pool (sized to CPU cores)
 - **Timeouts**: Connection (10s), Read/Write (30s)
 - **Features**: Redirect following, keep-alive, SNI
 
 ## Certificate Verification
 
-The HTTP client automatically loads system CA certificates:
-- **macOS**: `/etc/ssl/cert.pem`
-- **Linux**: `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`
-- **FreeBSD**: `/usr/local/share/certs/ca-root-nss.crt`
-
-Certificates are parsed using BearSSL's PEM decoder and verified during TLS handshake.
+Certificate authorities are OpenSSL's to load, and each server's certificate is verified during the TLS handshake.
 
 ## Examples Included
 

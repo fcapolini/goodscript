@@ -63,7 +63,7 @@ This is by design.
 - `Http` has no `fetchJson` methods: parse the body with `@goodscript/json`. `syncFetch` works, where
   Node's throws as not written yet.
 - A request sends `User-Agent: goodscript`, asks for no compression, and uses no proxy. An HTTPS
-  certificate is judged by the machine's OpenSSL (or BearSSL), not Node's list of authorities.
+  certificate is judged by the machine's OpenSSL, not Node's list of authorities.
 - A URL is taken apart simply: a host that is not ASCII is not converted to punycode.
 
 ## Text and printing

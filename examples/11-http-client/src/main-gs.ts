@@ -85,7 +85,7 @@ console.log("");
 
 console.log("=== Technical Details ===");
 console.log("  Backend: cpp-httplib v0.28.0 (MIT license)");
-console.log("  SSL: System OpenSSL or BearSSL fallback");
+console.log("  SSL: System OpenSSL");
 console.log("  Certificates: System trust store (/etc/ssl/cert.pem)");
 console.log("  Threading: Built-in thread pool");
 console.log("  Timeouts: Connection (10s), Read/Write (30s)");

@@ -30,7 +30,7 @@ GoodScript is a statically analyzable subset of TypeScript that compiles to both
 - ✅ String methods (split, slice, trim, toLowerCase, toUpperCase, indexOf, includes)
 - ✅ Async/await (Promise<T>, async functions, co_await/co_return, cppcoro integration)
 - ✅ FileSystem API (sync and async file I/O, built-in global classes)
-- ✅ HTTP/HTTPS Client (cpp-httplib, OpenSSL/BearSSL, certificate verification, SNI support)
+- ✅ HTTP/HTTPS Client (cpp-httplib, OpenSSL, certificate verification, SNI support)
 - ✅ Math object (min, max, abs, floor, ceil, round, sqrt, pow, trigonometry, logarithms, constants)
 - ✅ JSON object (JSON.stringify() for basic types)
 - ✅ Date object (Date.now() for timing measurement)
@@ -79,16 +79,8 @@ GoodScript is a statically analyzable subset of TypeScript that compiles to both
   * String::from(long long) overload for int64_t support
   * Performance benchmarks: fibonacci, array-ops, string-ops working in all modes
 - ✅ **Certificate Verification for HTTPS - VERIFIED WORKING**
-  * Created bearssl_certs.hpp: System CA certificate loading and parsing
-  * Multi-platform support: macOS, Linux (Debian/Ubuntu/Fedora/RHEL), FreeBSD
-  * PEM certificate parsing using BearSSL's br_pem_decoder API
-  * Trust anchor conversion to br_x509_trust_anchor structures
-  * SNI (Server Name Indication) support via SSL_set_tlsext_host_name()
-  * Production-ready: Full certificate verification enabled and tested
-  * Secure by default: System trust anchors loaded automatically
-  * Successfully verified: HTTPS connections to example.com with full cert validation
-  * Hybrid SSL: System OpenSSL (preferred) + BearSSL fallback (Windows/minimal)
-  * 4 new certificate verification tests (all passing)
+  * HTTPS uses the system's OpenSSL, with certificate verification and SNI
+  * Without OpenSSL, programs are built with plain HTTP only (there is no fallback library)
 - ✅ **Interface Declaration Support** (402 tests passing)
   * Full interface declaration lowering from TypeScript AST to IR
   * C++ codegen generates structs with pure virtual methods
@@ -145,24 +137,10 @@ GoodScript is a statically analyzable subset of TypeScript that compiles to both
   * Fixed struct field access codegen bug (size/length on structs vs Map/Array)
 - ✅ **Completed Phase 7b.3: HTTP Client** (4 tests)
   * Vendored cpp-httplib v0.28.0 (header-only, MIT license, ~13.6k LOC)
-  * Vendored BearSSL 0.6 (MIT license, ~4.3MB source, 277 .c files) - SSL fallback
-  * Runtime complete: http-httplib.hpp (~270 lines, sync and async support)
+  * Runtime: cpp/shared/http.hpp, both memory modes
   * Built-in globals: HTTP (sync), HTTPAsync (async) following FileSystem/console pattern
-  * Methods: HTTP.syncFetch(), HTTPAsync.fetch() returning Promise<HttpResponse>
-  * True async: Uses cppcoro::static_thread_pool for non-blocking execution
-  * Features: Custom headers, POST/PUT, timeout support, redirect following
-  * HTTPS support: System OpenSSL (macOS/Linux) with BearSSL fallback (Windows/minimal)
-  * Certificate verification: Full system CA trust anchor loading and validation
-  * SNI support: Server Name Indication for virtual hosting
-  * HTTPS detection: Automatic OpenSSL detection, falls back to vendored BearSSL if not found
-  * Hybrid approach: Zero overhead on Unix (system SSL), 100% coverage on all platforms (BearSSL fallback)
-  * Thread pool: Sized to CPU cores, enables concurrent request execution
-  * Documentation: PHASE-7B3-HTTP-CLIENT-PLAN.md, HTTP-ASYNC-IMPLEMENTATION.md, HTTPS-BORINGSSL-IMPLEMENTATION.md
-  * Requires GS_ENABLE_HTTP flag for compilation
-  * Requires GS_ENABLE_HTTPS flag for HTTPS support (auto-enabled)
-  * Uses GS_USE_BEARSSL flag when falling back to BearSSL
-  * Certificate store: bearssl_certs.hpp for system CA bundle loading
-  * Security: Production-grade TLS with certificate verification and hostname validation
+  * HTTPS support: the system's OpenSSL, detected by gsc; without it, plain HTTP only
+  * Requires GS_ENABLE_HTTP flag for compilation, and GS_ENABLE_HTTPS for HTTPS (auto-enabled)
 - ✅ **Completed Phase 7c: Math and JSON Integration** (20 tests)
   * Math object: All 20+ methods integrated (min, max, abs, floor, ceil, round, sqrt, pow, sin, cos, tan, log, etc.)
   * JSON object: JSON.stringify() for primitives (number, string, boolean)

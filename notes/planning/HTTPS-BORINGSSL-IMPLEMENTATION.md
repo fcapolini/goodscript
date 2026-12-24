@@ -1,5 +1,8 @@
 # HTTPS Support - Implementation Complete ✅
 
+> **Superseded (December 2026):** the BearSSL fallback described here did not compile, and has been
+> removed. HTTPS needs OpenSSL where the program is built; without it `gsc` builds plain HTTP only.
+
 **Date**: December 10, 2025  
 **Status**: ✅ Complete and Verified  
 **Target**: Phase 7b.3 Enhancement
