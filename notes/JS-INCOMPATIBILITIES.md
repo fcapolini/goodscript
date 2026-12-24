@@ -37,6 +37,16 @@ This is by design.
 - A record (`{ [key: string]: V }`) lists keys that are whole numbers in the order they were added,
   where JavaScript lists them first, smallest first.
 
+## Evaluation
+
+- The arguments of a call are not evaluated left to right for certain: in `console.log(t, bump(), t)`,
+  where `bump` changes `t`, the first `t` may show the new value.
+
+## Modules
+
+- A module cannot be used as a value (`console.log(ns)`, `Object.keys(ns)`): name what is needed
+  of it. There is no `import()`.
+
 ## Text and printing
 
 - `console.log` of an object literal with methods that use `this` lists its fields only, not its

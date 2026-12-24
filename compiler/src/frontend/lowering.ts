@@ -5,6 +5,7 @@
  */
 
 import ts from 'typescript';
+import { bundleModules, type Segment } from './bundle.js';
 import { objectClassEdits, recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
@@ -195,7 +196,10 @@ export class IRLowering {
   }
 
   lower(original: ts.Program): IRProgram {
-    const unclashed = withLocalClassesRenamed(original);
+    // Several files are joined into one module, which the passes below then take as they find it
+    const bundle = bundleModules(original);
+    this.segments = bundle.segments;
+    const unclashed = withLocalClassesRenamed(bundle.program);
     // (in this order: what is found to be a record is then read as one)
     const objects = withEdits(unclashed, objectClassEdits(unclashed));
     const spread = withEdits(objects, recordSpreadEdits(objects));
@@ -2680,6 +2684,9 @@ export class IRLowering {
     return this.unsupported(node, sourceFile);
   }
 
+  /** Where each file starts, when the program's files were joined into one */
+  private segments: Segment[] = [];
+
   private unsupported(
     node: ts.Node,
     sourceFile: ts.SourceFile,
@@ -2687,8 +2694,9 @@ export class IRLowering {
   ): never {
     const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
     const text = node.getText(sourceFile).split('\n')[0].slice(0, 60);
+    const segment = [...this.segments].reverse().find(s => s.line <= line);
     throw new Error(
-      `${sourceFile.fileName}:${line + 1}:${character + 1}: cannot compile \`${text}\`: ${hint}`
+      `${segment?.fileName ?? sourceFile.fileName}:${line + 1 - (segment?.line ?? 0)}:${character + 1}: cannot compile \`${text}\`: ${hint}`
     );
   }
 

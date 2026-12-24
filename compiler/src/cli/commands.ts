@@ -63,8 +63,14 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     // Process each file
     const generatedFiles = new Map<string, string>();
     
-    for (const file of files) {
-      const sourceFile = program.getSourceFile(file);
+    // (the files named, and whatever they import)
+    const imported = program.getSourceFiles()
+      .filter(f => !f.isDeclarationFile && !program.isSourceFileFromExternalLibrary(f))
+      .map(f => path.relative(process.cwd(), f.fileName))
+      .filter(f => !files.some(named => path.resolve(named) === path.resolve(f)));
+    let invalid = false;
+    for (const file of [...files, ...imported]) {
+      const sourceFile = program.getSourceFile(file) ?? program.getSourceFile(path.resolve(file));
       if (!sourceFile) {
         errors.push(`Could not load source file: ${file}`);
         continue;
@@ -88,42 +94,43 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
         }
         
         if (diagnostics.some(d => d.severity === 'error')) {
+          invalid = true;
           continue; // Skip this file
         }
       }
+    }
+    
+    // Phase 2-3: Lower to IR, the whole program at once. One that does not type-check may not lower
+    if (!invalid && !options.gsValidateOnly && typeErrors.length === 0 && (options.gsShowIR || options.gsTarget === 'cpp')) {
+      const lowering = new IRLowering();
+      let irProgram = lowering.lower(program);
       
-      // Phase 2-3: Lower to IR. A program that does not type-check may not lower
-      if (typeErrors.length === 0 && (options.gsShowIR || options.gsTarget === 'cpp')) {
-        const lowering = new IRLowering();
-        let irProgram = lowering.lower(program);
+      // Phase 4: Optimize (if not disabled)
+      const optimizeLevel = options.gsOptimize || '3';
+      if (optimizeLevel !== '0') {
+        const { Optimizer } = await import('../optimizer/optimizer.js');
+        const optimizer = new Optimizer();
+        const level = parseInt(optimizeLevel, 10);
+        irProgram = optimizer.optimize(irProgram, level);
+      }
+      
+      if (options.gsShowIR) {
+        console.log('\n--- IR ---');
+        console.log(JSON.stringify(irProgram, null, 2));
+      }
+      
+      // Phase 5: Generate C++
+      if (options.gsTarget === 'cpp') {
+        const codegen = new CppCodegen();
+        const cppFiles = codegen.generate(
+          irProgram,
+          options.gsMemory || 'gc',
+          options.sourceMap || options.gsDebug || false
+        );
         
-        // Phase 4: Optimize (if not disabled)
-        const optimizeLevel = options.gsOptimize || '3';
-        if (optimizeLevel !== '0') {
-          const { Optimizer } = await import('../optimizer/optimizer.js');
-          const optimizer = new Optimizer();
-          const level = parseInt(optimizeLevel, 10);
-          irProgram = optimizer.optimize(irProgram, level);
-        }
-        
-        if (options.gsShowIR) {
-          console.log('\n--- IR for', file, '---');
-          console.log(JSON.stringify(irProgram, null, 2));
-        }
-        
-        // Phase 5: Generate C++
-        if (options.gsTarget === 'cpp') {
-          const codegen = new CppCodegen();
-          const cppFiles = codegen.generate(
-            irProgram,
-            options.gsMemory || 'gc',
-            options.sourceMap || options.gsDebug || false
-          );
-          
-          // Add all generated files
-          for (const [fileName, content] of cppFiles) {
-            generatedFiles.set(fileName, content);
-          }
+        // Add all generated files
+        for (const [fileName, content] of cppFiles) {
+          generatedFiles.set(fileName, content);
         }
       }
     }
@@ -179,7 +186,8 @@ export async function compileCommand(options: CliOptions): Promise<CommandResult
     
     // Phase 6: Compile to binary (default for C++ target unless --gsCodegen)
     let binaryPath: string | undefined;
-    if (options.gsTarget === 'cpp' && !options.gsCodegen && !options.noEmit) {
+    // (with nothing generated there is nothing to build: the errors say why)
+    if (options.gsTarget === 'cpp' && !options.gsCodegen && !options.noEmit && generatedFiles.size > 0) {
       binaryPath = await compileToBinary(generatedFiles, files, options, errors, warnings);
     }
     

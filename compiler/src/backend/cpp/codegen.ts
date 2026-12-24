@@ -4,6 +4,7 @@
  * IR → C++ code generation
  */
 
+import { shownName } from '../../frontend/rename-locals.js';
 import { UseGuards } from '../../analysis/use-guards.js';
 import { Hierarchy, constructorOf } from './hierarchy.js';
 import * as path from 'path';
@@ -576,7 +577,7 @@ export class CppCodegen {
     const listed = this.hierarchy.allFields(cls)
       .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.sanitizeIdentifier(f.name)}_, false);`);
     for (const line of this.membersMember(listed, this.hierarchy.allMethods(cls), related)) this.emit(line);
-    this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.name)}); }`);
+    this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(shownName(cls.name))}); }`);
     if (this.derivesFromError(cls.name)) {
       this.emit('[[noreturn]] void gs_raise() const override { throw *this; }');
     }
@@ -3676,8 +3677,7 @@ export class CppCodegen {
   /** What `console.log` writes of an object: its fields, after the name of its class */
   private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, suffix: string, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}std::string gs_inspect(gs::Inspector& in, int depth) const {`,
-      // (a class made of an object literal has no name of the program's: it prints as the object)
-      `  return in.object(${JSON.stringify(/^GsObject\d+$/.test(name) ? '' : name)}, depth, [&](gs::Inspector::Entries& out) {`];
+      `  return in.object(${JSON.stringify(shownName(name))}, depth, [&](gs::Inspector::Entries& out) {`];
     for (const field of fields) {
       // (a class has all its fields, and one never given a value is undefined; a plain object has not)
       const nothing = !(field.optional || field.isOptional) ? 'Null' : name ? 'Undefined' : 'Omit';

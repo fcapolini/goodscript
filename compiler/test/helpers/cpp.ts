@@ -35,11 +35,17 @@ export class CppHarness {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 
-  generate(source: string, mode: Mode): { out: string; files: Map<string, string> } {
+  /** A program is one file's text, or the text of each file by name, the one run being main.ts */
+  generate(source: string | Record<string, string>, mode: Mode): { out: string; files: Map<string, string> } {
     const out = path.join(this.dir, `case${this.count++}`);
     fs.mkdirSync(out);
-    const input = path.join(out, 'main-gs.ts');
-    fs.writeFileSync(input, source);
+    const sources = typeof source === 'string' ? { 'main-gs.ts': source } : source;
+    for (const [name, text] of Object.entries(sources)) {
+      const file = path.join(out, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    }
+    const input = path.join(out, typeof source === 'string' ? 'main-gs.ts' : 'main.ts');
     const program = ts.createProgram([input, OWNERSHIP_TYPES], {
       target: ts.ScriptTarget.ES2023,
       module: ts.ModuleKind.ES2022,
@@ -50,7 +56,7 @@ export class CppHarness {
 
   /** Build the program; `edit` may adjust a generated file first */
   build(
-    source: string,
+    source: string | Record<string, string>,
     mode: Mode,
     edit: (content: string) => string = c => c,
     flags: string[] = []
@@ -71,7 +77,7 @@ export class CppHarness {
   }
 
   /** The lines the program prints */
-  run(source: string, mode: Mode = 'gc'): string[] {
+  run(source: string | Record<string, string>, mode: Mode = 'gc'): string[] {
     return execFileSync(this.build(source, mode)).toString().trim().split('\n');
   }
 

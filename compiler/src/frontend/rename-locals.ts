@@ -7,6 +7,17 @@
 
 import ts from 'typescript';
 
+/** A name made to tell two apart, which `shownName` takes back to the one written */
+export const renamedTo = (name: string, n: number): string => `${name}__gs${n}`;
+
+/** What console.log and constructor.name call a class: as the program writes it */
+export function shownName(name: string): string {
+  const written = name.replace(/__gs\d+$/, '');
+  if (written === 'gs_default') return 'default';
+  // (a class made of an object literal has no name of the program's)
+  return /^GsObject\d+$/.test(written) ? '' : written;
+}
+
 /** The edits that give the classes in functions names that are free: file name -> [start, end, name] */
 export function localClassRenames(program: ts.Program): Map<string, Array<[number, number, string]>> {
   const checker = program.getTypeChecker();
@@ -64,8 +75,8 @@ export function localClassRenames(program: ts.Program): Map<string, Array<[numbe
     }
     if (!symbol) continue;
     let n = 2;
-    while (everyName.has(`${name}_${n}`)) n++;
-    const fresh = `${name}_${n}`;
+    while (everyName.has(renamedTo(name, n))) n++;
+    const fresh = renamedTo(name, n);
     everyName.add(fresh);
     used.add(fresh);
     symbolNames.set(symbol, fresh);
@@ -166,7 +177,7 @@ export function objectClassEdits(program: ts.Program): Map<string, Array<[number
       made++;
       let statement: ts.Node = node;
       while (!ts.isSourceFile(statement.parent)) statement = statement.parent;
-      found.push([statement.getStart(), statement.getStart(), `${written.declaration}\n`],
+      found.push([statement.getStart(), statement.getStart(), `${written.declaration} `],
         [node.getStart(), node.getEnd(), written.value]);
     };
     visit(file);

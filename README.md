@@ -77,7 +77,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * `t[k]` in a generic function (`T` and `K extends keyof T`): a field is read by a name only where the object's fields are known
 * a `[Symbol.iterator]` that is not a generator
 * a class declared inside a function that uses the function's variables (one whose name is taken, by the module or by another function's class, is renamed)
-* a method of an object literal that uses `this` (write a class)
+* a method of an object literal that uses `this`, where the object has a declared type or the method needs a local of the enclosing function (write a class)
 
 **Strings are UTF-16**, as in JavaScript: `'é'.length` is 1, `'😀'.length` is 2, and every index and position (`indexOf`, `slice`, `charCodeAt`, regular expression matches) counts 16-bit code units. Text is converted to UTF-8 only at the edges: the console, files, HTTP and JSON text. Case conversion covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic, one letter for one letter (`'ß'.toUpperCase()` stays `ß`, where JavaScript gives `SS`). Numbers are written as JavaScript writes them (`0.1 + 0.2` prints `0.30000000000000004`).
 
@@ -471,7 +471,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (1941 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (1947 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -488,7 +488,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 1941 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 1947 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -630,11 +630,12 @@ pnpm dev
 - [x] What may be missing reads as `undefined` for every type: `map.get`, `pop`, `shift` and `at`, optional parameters of maps, sets, tuples and promises, and `?.` with what follows it (`a?.b.c()`, `a?.[i]`)
 - [x] `console.log` of arrays, objects, maps, sets and instances laid out as Node does (`console.warn` and `error` write to stderr), more array, string and `Math` methods (`findLast`, `reduceRight`, `toSorted`, `flat(n)`, `trimStart`, `localeCompare`, ...), `parseInt`/`parseFloat` with `NaN`, `JSON.stringify` with an indent, `Object.fromEntries`, generic arrows named by a module `const`, patterns in the parameters of expression arrows, `never` in an exhaustive `switch`, `toString()` and `constructor.name`
 - [x] Promises as in JavaScript: `new Promise`, `then`, `catch`, `finally`, `Promise.resolve/reject/all/allSettled/race/any` and top-level `await`. An async function starts when it is called, continuations run as microtasks before the next timer, and a rejection nothing handles ends the program with an error
+- [x] `this` in the methods of an object literal, `xs.entries()`/`keys()`/`values()`, and errors of the program's own that keep their subclass and `name` when thrown and rethrown
 - [ ] Not compiled yet: a generator's `next()` and return value
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md); what compiles but behaves differently from Node is in [notes/JS-INCOMPATIBILITIES.md](notes/JS-INCOMPATIBILITIES.md))
 - [ ] The standard library in native mode: `@goodscript/core`, `json`, `io` and `http` are TypeScript on Node (`node:fs`, ...) and are not compiled to C++. Native programs get the runtime's own `FileSystem`, `FileSystemAsync` and HTTP classes, with different names and APIs. Make `File`, `Directory`, `Path` and the rest compile natively, by mapping each onto its C++ runtime counterpart or by giving it a C++ implementation
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
-- [ ] Module system integration beyond the current per-file namespaces and imports
+- [x] Programs of several files in native mode: imports and exports of every form (default, renamed, `* as`, re-exports), files run in import order, joined into one C++ module before compiling (`compiler/src/frontend/bundle.ts`). A whole module cannot be used as a value
 - [ ] VS Code extension (not started)
 - [ ] Additional backends (TypeScript, WASM, LLVM; planned in the architecture, not implemented)
 - [ ] Performance work: native binaries are currently within roughly 0.5-1.3x of Node.js on the benchmarks (`pnpm bench`)
