@@ -11,6 +11,13 @@
 
 namespace gs {
 
+/**
+ * What a variable holds now: an argument or an operand is a reference in C++, which would
+ * show what a later one does to the variable. (An array or an object is still the same one)
+ */
+template<typename T>
+T valueNow(const T& value) { return value; }
+
 template<typename T>
 bool truthy(const T& value) {
   if constexpr (std::is_same_v<T, bool>) return value;

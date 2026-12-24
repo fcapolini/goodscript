@@ -120,6 +120,18 @@ export function cppStringLiteral(value: string): string {
   return `gs::String(u"${out}", ${value.length})`;
 }
 
+/** Could evaluating it change what a variable, a field or an element holds? */
+function mayChange(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(mayChange);
+  if (!node || typeof node !== 'object') return false;
+  const n = node as Record<string, any>;
+  if (n.kind === 'lambda') return false;  // made, not run
+  if (['call', 'methodCall', 'new', 'newExpression', 'await', 'assignment'].includes(n.kind)) return true;
+  if (n.kind === 'unary' && /\+\+|--/.test(String(n.operator))) return true;
+  if (n.kind === 'binary' && n.operator === BinaryOp.Assign) return true;
+  return Object.entries(n).some(([key, child]) => key !== 'type' && mayChange(child));
+}
+
 export class CppCodegen {
   private mode: MemoryMode;
   private sourceMap = false;
@@ -1975,7 +1987,50 @@ export class CppCodegen {
     this.locks.length = locksBefore;
   }
 
+  /** Reads whose value is to be taken before what follows them is evaluated */
+  private takenNow = new WeakSet<IRExpression>();
+
+  /**
+   * In `f(n, n++)` and `s + reset()`, the first is what it was before the second: mark each
+   * variable, field or element read that something evaluated after it might change
+   */
+  private keepOrder(expr: IRExpression): void {
+    const node = expr as any;
+    const unordered = [BinaryOp.Assign, BinaryOp.And, BinaryOp.Or, BinaryOp.Coalesce] as unknown[];
+    const operands: IRExpression[] =
+      node.kind === 'call' || node.kind === 'new' || node.kind === 'newExpression' ? node.arguments ?? []
+      : node.kind === 'binary' && !unordered.includes(node.operator) ? [node.left, node.right]
+      : [];
+    let changes = false;
+    for (let i = operands.length - 1; i >= 0; i--) {
+      if (changes && this.isHeldRead(operands[i])) this.takenNow.add(operands[i]);
+      changes ||= mayChange(operands[i]);
+    }
+    // s.concat(grow()) is of what s was: the object comes before the arguments
+    const object = node.kind === 'call' && node.callee.kind === 'memberAccess' ? node.callee.object : undefined;
+    if (object && changes && this.isHeldRead(object) &&
+        (['array', 'map', 'set'].includes(object.type.kind) || object.type.type === PrimitiveType.String)) {
+      this.takenNow.add(object);
+    }
+  }
+
+  /** Is it a read of something stored, of a kind a copy of which is the same value? */
+  private isHeldRead(expr: IRExpression): boolean {
+    const node = expr as any;
+    if (!['identifier', 'variable', 'memberAccess', 'indexAccess'].includes(node.kind)) return false;
+    if (node.name === 'this') return false;
+    // (a plain object and a tuple are values here, and one changed later is read changed)
+    return ['primitive', 'bigint', 'array', 'map', 'set', 'class', 'union', 'nullable'].includes(node.type?.kind);
+  }
+
   private generateExpression(expr: IRExpression): string {
+    if (this.takenNow.has(expr)) {
+      this.takenNow.delete(expr);
+      const read = this.generateExpression(expr);
+      this.takenNow.add(expr);
+      return `gs::valueNow(${read})`;
+    }
+    this.keepOrder(expr);
     if (this.locks.length > 0 && (expr.kind === 'identifier' || expr.kind === 'memberAccess')) {
       const lock = this.locks.find(l => !l.dead && l.key === this.referenceKey(expr));
       if (lock) return lock.name;
