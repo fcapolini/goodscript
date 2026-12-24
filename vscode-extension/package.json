@@ -1,0 +1,79 @@
+{
+  "name": "goodscript",
+  "displayName": "GoodScript",
+  "description": "Language support for GoodScript: shows what gsc reports on -gs.ts files",
+  "version": "0.15.2",
+  "publisher": "goodscript",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fcapolini/goodscript.git",
+    "directory": "vscode-extension"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "goodscript",
+    "typescript",
+    "native",
+    "ownership"
+  ],
+  "activationEvents": [
+    "onLanguage:typescript"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "GoodScript",
+      "properties": {
+        "goodscript.compilerPath": {
+          "type": "string",
+          "default": "gsc",
+          "scope": "machine-overridable",
+          "description": "Path to the GoodScript compiler (gsc)"
+        },
+        "goodscript.compilerArguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Options passed to `gsc` when checking a file, such as `[\"--gsTarget\", \"cpp\", \"--gsMemory\", \"ownership\"]`. A `goodscript` section in `tsconfig.json` applies without this"
+        },
+        "goodscript.enableValidation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check GoodScript files with gsc"
+        },
+        "goodscript.validateOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check a file again each time it is saved"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "goodscript.validate",
+        "title": "Validate Current File",
+        "category": "GoodScript"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.80.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "^5.6.0"
+  }
+}

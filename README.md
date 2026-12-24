@@ -368,7 +368,7 @@ gsc --gsTarget cpp --gsTriple x86_64-linux-musl -o app src/main-gs.ts
 
 ### Editor support
 
-A VS Code extension that validates GoodScript constraints as you type exists for the original implementation; it has not been ported to this rewrite yet (see the [roadmap](#roadmap)).
+The VS Code extension in [vscode-extension/](vscode-extension/) shows what `gsc` reports on a `-gs.ts` file each time it is opened or saved. It is not on the Marketplace: its [development notes](vscode-extension/DEVELOPMENT.md) say how to build and install it.
 
 ---
 
@@ -480,7 +480,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (2030 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (2037 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -497,7 +497,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 2030 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 2037 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -538,6 +538,7 @@ TypeScript → [Frontend] → IR → [Optimizer] → [Backend] → Native/JS
 
 ```
 goodscript/
+├── vscode-extension/  # VS Code extension: shows gsc's diagnostics
 ├── compiler/     # Main compiler (TS → IR → C++/TS), TypeScript type definitions,
 │                 # and the C++ runtime (runtime/cpp: gc/, ownership/, shared/)
 ├── stdlib/       # Standard library packages (published to npm as @goodscript/*)
@@ -648,7 +649,7 @@ pnpm dev
 - [x] The standard library compiles natively: each package names its native source in `package.json` (`goodscript.native`), which `gsc` compiles when a program imports it, while Node runs the built package. Not there yet: `io`'s byte methods (`readBytes`, `writeBytes`) and `http`'s `fetchJson` methods
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
 - [x] Programs of several files in native mode: imports and exports of every form (default, renamed, `* as`, re-exports), files run in import order, joined into one C++ module before compiling (`compiler/src/frontend/bundle.ts`). A whole module cannot be used as a value
-- [ ] VS Code extension (not started)
+- [x] VS Code extension that shows what `gsc` reports (not on the Marketplace yet)
 - [ ] Additional backends (TypeScript, WASM, LLVM; planned in the architecture, not implemented)
 - [ ] Performance work: native binaries are currently within roughly 0.5-1.3x of Node.js on the benchmarks (`pnpm bench`)
 
