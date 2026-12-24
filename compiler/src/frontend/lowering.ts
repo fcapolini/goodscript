@@ -3431,7 +3431,7 @@ export class IRLowering {
 
   /** `m.groups.name` of a regular expression match: the group of that name */
   private matchGroup(node: ts.Expression, name: string, sourceFile: ts.SourceFile): IRExpr | undefined {
-    let owner = (node as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;
+    let owner: ts.Expression = (node as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;
     while (ts.isNonNullExpression(owner) || ts.isParenthesizedExpression(owner)) owner = owner.expression;
     if (!ts.isPropertyAccessExpression(owner) || owner.name.text !== 'groups') return undefined;
     const matchType = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(owner.expression)).symbol?.name;

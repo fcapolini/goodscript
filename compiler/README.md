@@ -1,4 +1,4 @@
-# GoodScript Compiler v0.14.1
+# GoodScript Compiler v0.15.0
 
 Complete TypeScript-to-C++/TypeScript compiler with binary compilation support, comprehensive runtime library, and TypeScript type definitions.
 

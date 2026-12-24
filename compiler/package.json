@@ -1,6 +1,6 @@
 {
   "name": "goodscript",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "GoodScript compiler - TypeScript to native code",
   "type": "module",
   "main": "./dist/index.js",
@@ -41,8 +41,6 @@
     "compiler",
     "native",
     "c++",
-    "wasm",
-    "webassembly",
     "transpiler",
     "cross-platform"
   ],
