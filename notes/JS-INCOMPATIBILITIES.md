@@ -27,6 +27,8 @@ This is by design.
 - `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript
   leaves `undefined`.
 - A group of a regular expression that did not take part in a match reads as `""`, not `undefined`.
+- After `if (x !== null)`, TypeScript takes `x` to be there even past a call that sets it to `null`
+  again. `x?.n` then reads as `0` (or `""`), where Node gives `undefined`.
 
 ## Objects
 

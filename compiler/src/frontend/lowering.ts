@@ -170,6 +170,13 @@ const READS_OF_BYTES = new Set([
   'forEach', 'reduce',
 ]);
 
+/** Is it the x of `x?.y`, `x?.[i]` or `x?.()`? */
+function isAskedWithQuestionDot(node: ts.Node): boolean {
+  const parent = node.parent;
+  return (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent)) &&
+    parent.expression === node && !!parent.questionDotToken;
+}
+
 /** Is the expression assigned to: `x = 1`, `x += 1`, `x++`, `[x] = pair`? */
 function isWritten(node: ts.Node): boolean {
   const parent = node.parent;
@@ -2106,13 +2113,17 @@ export class IRLowering {
           }
         }
         // string | number | null where TypeScript knows it is not null
-        if (this.isVariantUnion(declared) && declared.types.some(isAbsentType) && hereIsUnion && !this.mayBeAbsent(here)) {
+        if (this.isVariantUnion(declared) && declared.types.some(isAbsentType) && hereIsUnion && !this.mayBeAbsent(here) &&
+            !isAskedWithQuestionDot(node)) {
           const present = types.union(declared.types.filter(t => !isAbsentType(t)));
           const method = expr.fieldAccess({ ...value, type: declared } as IRExpr, 'value', types.function([], present), false);
           return expr.call(method, [], present);
         }
       }
     }
+    // x?.y tests x itself, even where TypeScript knows it is there: that knowledge does not
+    // outlast a function that sets x to null
+    if (isAskedWithQuestionDot(node)) return value;
     // A variable written as T | undefined is an optional, which the type of a T cannot tell
     if (this.strictNulls && isRead && ts.isIdentifier(node) && !isAssignedOrTested(node) && this.isGenericOptional(node) &&
         !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
@@ -2694,12 +2705,18 @@ export class IRLowering {
         const named = this.matchGroup(node, node.argumentExpression.text, sourceFile);
         if (named) return named;
       }
-      const object = this.lowerExpr(node.expression, sourceFile);
+      let object = this.lowerExpr(node.expression, sourceFile);
       const index = this.lowerExpr(node.argumentExpression, sourceFile);
       const type = this.inferType(node);
+      // a?.[i] where TypeScript knows a is there, after a test, is a[i]
+      const known = !!node.questionDotToken && !ts.isElementAccessExpression(node.expression) &&
+        !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node.expression)) &&
+        ['array', 'map'].includes(presentType(object.type).kind);
+      if (known && isOptionalType(object.type)) object = this.unwrap(object);
       // a?.[i] of what may be absent is a?.at(i), which gives nothing past the end as well
       // (as is what follows a ?. in the same chain, where there may be nothing to read)
-      const skipped = !!node.questionDotToken || ts.isOptionalChain(node) && object.type.kind === 'union' && object.type.types.some(isAbsentType);
+      const skipped = !known && (!!node.questionDotToken ||
+        ts.isOptionalChain(node) && object.type.kind === 'union' && object.type.types.some(isAbsentType));
       if (skipped && object.type.kind === 'union') {
         const held = presentType(object.type);
         if (held.kind !== 'array' && held.kind !== 'map' && !(held.kind === 'primitive' && held.type === PrimitiveType.String)) {
@@ -3895,8 +3912,22 @@ export class IRLowering {
    */
   private isSkipped(node: ts.PropertyAccessExpression | ts.Expression, object: IRExpr): boolean {
     if (!ts.isPropertyAccessExpression(node)) return false;
+    if (this.isNeedlessQuestionDot(node, object)) return false;
     return !!node.questionDotToken ||
       ts.isOptionalChain(node) && object.type.kind === 'union' && object.type.types.some(isAbsentType);
+  }
+
+  /**
+   * a?.b of an array or a string that cannot be null: there is nothing to test, and C++ has
+   * no test to make. (What is read out of an array may be past its end, so it is left be)
+   */
+  private isNeedlessQuestionDot(
+    node: ts.PropertyAccessExpression | ts.ElementAccessExpression, object: IRExpr
+  ): boolean {
+    const held = object.type.kind === 'array' ||
+      (object.type.kind === 'primitive' && object.type.type === PrimitiveType.String);
+    return !!node.questionDotToken && held && !ts.isElementAccessExpression(node.expression) &&
+      !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node.expression));
   }
 
   /** Is it a string read at a position? */
