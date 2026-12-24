@@ -19,6 +19,9 @@ struct ArrayMemory {
     V* object_ = gc::Allocator::alloc<V>();
 
   public:
+    Handle() = default;
+    explicit Handle(std::nullptr_t) : object_(nullptr) {}  // holds nothing, allocates nothing
+    explicit operator bool() const { return object_ != nullptr; }
     V* operator->() const { return object_; }
     V& operator*() const { return *object_; }
     bool operator==(const Handle& other) const { return object_ == other.object_; }

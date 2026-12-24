@@ -20,6 +20,9 @@ struct ArrayMemory {
     std::shared_ptr<V> shared_ = std::make_shared<V>();
 
   public:
+    Handle() = default;
+    explicit Handle(std::nullptr_t) : shared_(nullptr) {}  // holds nothing, allocates nothing
+    explicit operator bool() const { return shared_ != nullptr; }
     V* operator->() const { return shared_.get(); }
     V& operator*() const { return *shared_; }
     bool operator==(const Handle& other) const { return shared_ == other.shared_; }

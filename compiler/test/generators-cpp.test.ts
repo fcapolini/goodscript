@@ -82,6 +82,27 @@ console.log(tag\`a\${1}b\${2}c\`);
 `, mode)).toEqual(['3:2']);
     });
 
+    it('should give a tag function the text as written in strings.raw', () => {
+      expect(cpp.run(`
+function tag(strings: TemplateStringsArray, ...values: number[]): string {
+  const raw = strings.raw;
+  let all = '';
+  for (const piece of raw) { all += '[' + piece + ']'; }
+  return raw.length + ':' + all + ':' + strings.raw[0] + ':' + raw.join('|') + ':' + values.join(',');
+}
+function cooked(strings: TemplateStringsArray): number { return strings[0].length; }
+function written(strings: TemplateStringsArray): number { return strings.raw[0].length; }
+function forward(strings: TemplateStringsArray): string { return last(strings); }
+function last(strings: TemplateStringsArray): string { return strings.raw[strings.length - 1]; }
+console.log(tag\`q\\tz\${1}é\\u0041\${2}"\\\\\`);
+console.log(cooked\`a\\nb\`, written\`a\\nb\`);
+console.log(forward\`x\\ty\`);
+function taken(strings: TemplateStringsArray): string { const { raw } = strings; return raw[0]; }
+function named({ raw: text }: TemplateStringsArray): string { return text[1]; }
+console.log(taken\`a\\n\`, named\`\${1}b\\n\`);
+`, mode)).toEqual(['3:[q\\tz][é\\u0041]["\\\\]:q\\tz:q\\tz|é\\u0041|"\\\\:1,2', '3 4', 'x\\ty', 'a\\n b\\n']);
+    });
+
     it('should keep the raw text with String.raw', () => {
       expect(cpp.run('console.log(String.raw`x\\ny${3}`);', mode)).toEqual(['x\\ny3']);
     });

@@ -1683,6 +1683,12 @@ export class IRLowering {
             continue;
           }
         }
+        // const { raw } = strings, of a template tag
+        if (key.text === 'raw' && this.typeChecker.getTypeAtLocation(pattern).symbol?.name === 'TemplateStringsArray') {
+          const list = types.array(types.string());
+          take(element, exprs.call(exprs.memberAccess(source, 'rawStrings', types.function([], list)), [], list), list);
+          continue;
+        }
         take(element, exprs.memberAccess(source, key.text, type), type);
       }
     }
@@ -2536,6 +2542,11 @@ export class IRLowering {
       }
       // (of m?.groups, where m may be null)
       const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression)).symbol?.name;
+      if (owner === 'TemplateStringsArray' && node.name.text === 'raw') {
+        const strings = this.lowerExpr(node.expression, sourceFile);
+        const type = types.array(types.string());
+        return expr.call(expr.fieldAccess(strings, 'rawStrings', types.function([], type), false), [], type);
+      }
       if ((owner === 'RegExpExecArray' || owner === 'RegExpMatchArray') && ['index', 'input'].includes(node.name.text)) {
         const read = node.name.text === 'index' ? 'matchIndex' : 'matchInput';
         const type = node.name.text === 'index' ? types.number() : types.string();
@@ -5340,9 +5351,11 @@ export class IRLowering {
     if (!declaration || declaration.getSourceFile().isDeclarationFile) {
       this.unsupported(node, sourceFile, 'only String.raw and functions of the program can tag a template');
     }
-    const strings = expr.array(
-      pieces.map(p => expr.literal(p.text, types.string())), types.array(types.string())
-    );
+    const textType = types.array(types.string());
+    const cooked = expr.array(pieces.map(p => expr.literal(p.text, types.string())), textType);
+    const written = expr.array(pieces.map(p => expr.literal(this.rawText(p, sourceFile), types.string())), textType);
+    const strings = expr.call(
+      expr.fieldAccess(cooked, 'withRaw', types.function([textType], textType), false), [written], textType);
     const params = declaration.parameters;
     const rest = params[params.length - 1]?.dotDotDotToken ? params[params.length - 1] : undefined;
     const fixed = (rest ? params.length - 1 : params.length) - 1; // values before a rest parameter
@@ -5364,7 +5377,8 @@ export class IRLowering {
   /** The text of a piece of a template as written: `a\n${` is a\n, with the backslash */
   private rawText(piece: ts.TemplateLiteralLikeNode, sourceFile: ts.SourceFile): string {
     const written = piece.getText(sourceFile);
-    return written.slice(1, written.endsWith('${') ? -2 : -1);
+    // (a line of a template ends in \n, however the file ends its lines)
+    return written.slice(1, written.endsWith('${') ? -2 : -1).replace(/\r\n?/g, '\n');
   }
 
   private convertToString(expr: IRExpr): IRExpr {

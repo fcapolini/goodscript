@@ -26,7 +26,6 @@ namespace gs {
  * so a moved-from Array still has storage.
  */
 namespace detail {
-/** What an array of strings that a regular expression made also knows: where the match was, and in what */
 /** A callback of map, filter and the like, given the element and, if it takes one, its index */
 template<typename Fn, typename T>
 decltype(auto) visitElement(Fn& callback, const T& element, std::size_t index) {
@@ -36,8 +35,13 @@ decltype(auto) visitElement(Fn& callback, const T& element, std::size_t index) {
   else return callback();
 }
 
+/**
+ * What some arrays of strings also know: one a regular expression made, where the match
+ * was and in what; one a template tag is given, its text as written
+ */
 template<typename T> struct MatchInfo {};
 template<> struct MatchInfo<String> {
+  ArrayMemory::Handle<Vec<String>> raw_{nullptr};
   int matchIndex_ = -1;
   String matchInput_;
   std::function<int(const std::u16string&)> matchNames_;  // the number of a group of a name, or -1
@@ -61,6 +65,18 @@ private:
   detail::ArrayMemory::Handle<detail::Vec<T>> impl_;
 
 public:
+  /** `strings.raw` of a template tag: the pieces of text as written */
+  Array rawStrings() const requires std::is_same_v<T, String> {
+    Array raw;
+    if (this->raw_) raw.impl_ = this->raw_;
+    return raw;
+  }
+  Array withRaw(const Array& raw) const requires std::is_same_v<T, String> {
+    Array strings = *this;
+    strings.raw_ = raw.impl_;
+    return strings;
+  }
+
   /** `m.index` and `m.input` of the result of exec and match */
   int matchIndex() const requires std::is_same_v<T, String> { return this->matchIndex_; }
   String matchInput() const requires std::is_same_v<T, String> { return this->matchInput_; }
