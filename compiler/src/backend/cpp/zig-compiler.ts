@@ -62,6 +62,16 @@ export interface CompileResult {
   buildTime?: number;
 }
 
+/**
+ * Why a target is not built for, if it is not. The MSVC ABI has a call's arguments evaluated
+ * right to left, where JavaScript, and the generated code with it, goes left to right
+ */
+export function refusedTarget(triple: string | undefined): string | undefined {
+  if (!triple || !/-msvc\b/.test(triple)) return undefined;
+  return `the MSVC target ${triple} is not supported, as it evaluates arguments right to left: ` +
+    `use ${triple.replace('-msvc', '-gnu')}`;
+}
+
 export class ZigCompiler {
   private buildDir: string;
   private vendorDir: string;
@@ -76,6 +86,8 @@ export class ZigCompiler {
   async compile(options: CompileOptions): Promise<CompileResult> {
     const startTime = Date.now();
     const diagnostics: string[] = [];
+    const refused = refusedTarget(options.target);
+    if (refused) return { success: false, diagnostics: [refused], buildTime: 0 };
 
     try {
       // Use vendorDir from options if provided, otherwise use constructor value

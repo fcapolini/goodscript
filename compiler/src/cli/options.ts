@@ -4,6 +4,7 @@
  * Parses command-line arguments compatible with tsc, plus GoodScript-specific --gs* flags
  */
 
+import { refusedTarget } from '../backend/cpp/zig-compiler.js';
 import * as path from 'path';
 import * as fs from 'fs';
 
@@ -328,6 +329,9 @@ export function validateOptions(options: CliOptions): string[] {
   if (options.gsMemory && options.gsTarget !== 'cpp' && options.gsTarget !== undefined) {
     errors.push('--gsMemory only applies to --gsTarget cpp');
   }
+  
+  const refused = refusedTarget(options.gsTriple);
+  if (refused) errors.push(refused);
   
   if (options.gsTriple && options.gsCodegen) {
     errors.push('--gsTriple requires binary compilation (incompatible with --gsCodegen)');

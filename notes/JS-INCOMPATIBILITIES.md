@@ -68,6 +68,15 @@ This is by design.
 - A rejection nothing handles prints `Uncaught (in promise)` and the error on one line, without Node's
   stack.
 
+## Approximations
+
+Behaviour that matches JavaScript because of something the generated code relies on rather than says.
+
+- Arguments and operands are evaluated left to right only because the C++ compiler does so. Clang,
+  which `gsc` uses through Zig, does on every target but the MSVC ABI, which `gsc` refuses
+  (use `x86_64-windows-gnu`). C++ does not promise any order: the generated code built by hand with
+  another compiler, GCC for one, may evaluate `f(next(), next())` the other way round.
+
 ## Tooling
 
 - `watch` mode of `gsc` is a stub.

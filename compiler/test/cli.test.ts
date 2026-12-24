@@ -206,6 +206,12 @@ describe('Option Validation', () => {
     expect(errors).toContain('--gsTriple requires binary compilation (incompatible with --gsCodegen)');
   });
   
+  it('should reject an MSVC target, which evaluates arguments right to left', () => {
+    const errors = validateOptions({ files: ['test.ts'], gsTarget: 'cpp', gsTriple: 'aarch64-windows-msvc' });
+    expect(errors).toEqual([expect.stringContaining('use aarch64-windows-gnu')]);
+    expect(validateOptions({ files: ['test.ts'], gsTarget: 'cpp', gsTriple: 'x86_64-windows-gnu' })).toEqual([]);
+  });
+  
   it('should reject -o without --gsTarget cpp', () => {
     const options = {
       files: ['test.ts'],
