@@ -103,6 +103,28 @@ console.log(taken\`a\\n\`, named\`\${1}b\\n\`);
 `, mode)).toEqual(['3:[q\\tz][é\\u0041]["\\\\]:q\\tz:q\\tz|é\\u0041|"\\\\:1,2', '3 4', 'x\\ty', 'a\\n b\\n']);
     });
 
+    it('should join with String.raw called as a function', () => {
+      expect(cpp.run(`
+function same(strings: TemplateStringsArray, ...values: number[]): string { return String.raw(strings, ...values); }
+function one(strings: TemplateStringsArray, v: number): string { return String.raw(strings, v, 'extra'); }
+console.log(same\`a\\n\${1}b\${2.5}c\`);
+console.log(one\`[\${7}]\`);
+const raw = ['x', 'y', 'z'];
+console.log(String.raw({ raw }, 1, true));
+console.log(String.raw({ raw: ['p', 'q', 'r'] }, 'only'));
+console.log(String.raw({ raw: [] }, 1) + '.');
+const holder: { raw: string[] } = { raw: ['<', '>'] };
+const words = ['w'];
+console.log(String.raw(holder, ...words));
+let n = 0;
+const next = (): number => ++n;
+console.log(String.raw({ raw: ['', ',', ',', ''] }, next(), ...[next(), next()]));
+const xs: number[] = [1];
+console.log(String.raw({ raw: ['(', ')'] }, xs[9]));
+console.log(String.raw\`(\${xs[9]})\`);
+`, mode)).toEqual(['a\\n1b2.5c', '[7]', 'x1ytruez', 'ponlyqr', '.', '<w>', '1,2,3', '(undefined)', '(undefined)']);
+    });
+
     it('should keep the raw text with String.raw', () => {
       expect(cpp.run('console.log(String.raw`x\\ny${3}`);', mode)).toEqual(['x\\ny3']);
     });

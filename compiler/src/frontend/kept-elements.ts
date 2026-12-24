@@ -49,6 +49,11 @@ function absenceTest(node: ts.BinaryExpression): ts.Identifier | undefined {
   return name && ts.isIdentifier(name) ? name : undefined;
 }
 
+function isStringRaw(called: ts.Expression): boolean {
+  return ts.isPropertyAccessExpression(called) && ts.isIdentifier(called.expression) &&
+    called.expression.text === 'String' && called.name.text === 'raw';
+}
+
 /**
  * Is what the expression gives turned into text, where one that is not there reads as
  * "undefined"? console.log() prints it as it is; a template, String() and + make a string.
@@ -58,6 +63,7 @@ export function shownAs(node: ts.Expression, checker: ts.TypeChecker): 'printed'
   const parent = node.parent;
   if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
     const called = parent.expression;
+    if (isStringRaw(called)) return node === parent.arguments[0] ? undefined : 'string';
     if (ts.isPropertyAccessExpression(called) && ts.isIdentifier(called.expression) &&
         called.expression.text === 'console') return 'printed';
     return ts.isIdentifier(called) && called.text === 'String' &&
@@ -65,7 +71,8 @@ export function shownAs(node: ts.Expression, checker: ts.TypeChecker): 'printed'
       ? 'string' : undefined;
   }
   if (ts.isTemplateSpan(parent)) {
-    return ts.isTaggedTemplateExpression(parent.parent.parent) ? undefined : 'string';
+    const template = parent.parent.parent;
+    return ts.isTaggedTemplateExpression(template) && !isStringRaw(template.tag) ? undefined : 'string';
   }
   if (!ts.isBinaryExpression(parent)) return undefined;
   const operator = parent.operatorToken.kind;

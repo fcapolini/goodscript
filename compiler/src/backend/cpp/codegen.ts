@@ -2290,6 +2290,9 @@ export class CppCodegen {
           const element = this.elementCppType(expr.callee.typeArgs![0]);
           return `gs::Array<${element}>(static_cast<int>(${this.generateExpression(expr.arguments[0])}))`;
         }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_rawText') {
+          return `gs::rawText(${expr.arguments.map(a => this.generateExpression(a)).join(', ')})`;
+        }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_toArray' && expr.arguments.length === 1) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::toArray<${element}>(${this.generateExpression(expr.arguments[0])})`;

@@ -849,4 +849,31 @@ Array<T> toArray(const String& text) {
   return out;
 }
 
+
+namespace detail {
+/** The values String.raw is given: one, or an array that was spread into it */
+inline void addRawValue(std::vector<String>& values, const String& value) { values.push_back(value); }
+template<typename T>
+void addRawValue(std::vector<String>& values, const Array<T>& spread) {
+  for (int i = 0; i < spread.length(); ++i) values.push_back(String::from(spread.get_or_default(i)));
+}
+template<typename... Ts>
+void addRawValue(std::vector<String>& values, const std::tuple<Ts...>& spread) {
+  std::apply([&values](const auto&... value) { (values.push_back(String::from(value)), ...); }, spread);
+}
+}  // namespace detail
+
+/** String.raw(strings, ...values): a value between each two pieces; one with no place is left out */
+template<typename... Parts>
+String rawText(const Array<String>& raw, const Parts&... parts) {
+  std::vector<String> values;
+  (detail::addRawValue(values, parts), ...);
+  String text("");
+  for (int i = 0; i < raw.length(); ++i) {
+    text = text + raw.get_or_default(i);
+    if (i + 1 < raw.length() && i < static_cast<int>(values.size())) text = text + values[static_cast<size_t>(i)];
+  }
+  return text;
+}
+
 } // namespace gs

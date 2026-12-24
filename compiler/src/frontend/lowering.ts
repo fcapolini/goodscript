@@ -4228,6 +4228,11 @@ export class IRLowering {
   }
 
   private lowerCallExpr(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr {
+    if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'raw' &&
+        ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'String' &&
+        this.symbolOf(node.expression.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+      return this.lowerStringRaw(node, sourceFile);
+    }
     // Object.keys(o), Object.values(o) and Object.entries(o)
     if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
         node.expression.expression.text === 'Object' && node.arguments.length === 1 &&
@@ -5372,6 +5377,50 @@ export class IRLowering {
       args.push(expr.array(lowered.slice(fixed), restType));
     }
     return expr.call(callee, args, this.inferType(node));
+  }
+
+  /**
+   * String.raw(strings, ...values): the pieces of strings.raw with the values between
+   * them. An array that is spread is handed over whole, and gives a value each.
+   */
+  private lowerStringRaw(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr {
+    const [template, ...values] = node.arguments;
+    if (!template || ts.isSpreadElement(template)) {
+      this.unsupported(node, sourceFile, 'String.raw needs the strings, or an object with `raw`');
+    }
+    const list = types.array(types.string());
+    let raw: IRExpr;
+    const written = ts.isObjectLiteralExpression(template) && template.properties.length === 1
+      ? template.properties[0] : undefined;
+    const given = this.typeChecker.getTypeAtLocation(template);
+    if (given.symbol?.name === 'TemplateStringsArray') {
+      const strings = this.lowerExpr(template, sourceFile);
+      raw = expr.call(expr.fieldAccess(strings, 'rawStrings', types.function([], list), false), [], list);
+    } else if (written && ts.isPropertyAssignment(written) && written.name.getText(sourceFile) === 'raw') {
+      raw = this.lowerExpr(written.initializer, sourceFile, list);
+    } else if (written && ts.isShorthandPropertyAssignment(written) && written.name.text === 'raw') {
+      raw = this.lowerExpr(written.name, sourceFile, list);
+    } else {
+      const property = this.typeChecker.getPropertyOfType(given, 'raw');
+      const type = property && this.convertTsTypeToIRType(
+        this.typeChecker.getTypeOfSymbolAtLocation(property, template));
+      if (!type) this.unsupported(node, sourceFile, 'String.raw needs the strings, or an object with `raw`');
+      raw = expr.fieldAccess(this.lowerExpr(template, sourceFile), 'raw', type, false);
+    }
+    if (raw.type.kind !== 'array' || raw.type.element.kind !== 'primitive' || raw.type.element.type !== PrimitiveType.String) {
+      this.unsupported(node, sourceFile, 'String.raw needs `raw` to be an array of strings');
+    }
+    const lowered = values.map(value => {
+      if (!ts.isSpreadElement(value)) return this.convertToString(this.lowerExpr(value, sourceFile));
+      const spread = this.lowerExpr(value.expression, sourceFile);
+      if (spread.type.kind !== 'array' && !(spread.type.kind === 'tuple' && !spread.type.rest)) {
+        this.unsupported(value, sourceFile, 'only an array or a tuple of fixed length can be spread into String.raw');
+      }
+      return spread;
+    });
+    const args = [raw, ...lowered];
+    const callee = expr.variable('gs_rawText', 0, types.function(args.map(a => a.type), types.string()));
+    return expr.call(callee, args, types.string());
   }
 
   /** The text of a piece of a template as written: `a\n${` is a\n, with the backslash */
