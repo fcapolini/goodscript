@@ -97,6 +97,39 @@ Maybe<T> findIn(const U& value, const K& key) {
   return out;
 }
 
+namespace lookup_detail {
+/** The value as an element of the container it goes to, which TypeScript has found that it can be */
+template<typename E, typename V>
+E asElement(const V& value) {
+  if constexpr (std::is_convertible_v<const V&, E>) return value;
+  else return refine<E>(value);
+}
+
+template<typename K, typename V, typename Asked, typename Value>
+void put(const Map<K, V>& map, const Asked& key, const Value& value) {
+  if constexpr (std::is_arithmetic_v<K>) {
+    if (const auto number = asNumber(key)) map.set(static_cast<K>(*number), asElement<V>(value));
+  } else if constexpr (std::is_arithmetic_v<Asked>) map.set(String::from(key), asElement<V>(value));
+  else map.set(key, asElement<V>(value));
+}
+template<typename C, typename Asked, typename Value>
+  requires requires(const C& list) { list.length(); }
+void put(const C& list, const Asked& key, const Value& value) {
+  // (the characters of a string are not written to)
+  if constexpr (requires { list.get_or_default(0); }) {
+    using E = std::decay_t<decltype(list.get_or_default(0))>;
+    if (const auto index = asNumber(key)) list.set(static_cast<int>(*index), asElement<E>(value));
+  }
+}
+}  // namespace lookup_detail
+
+/** `v[k] = value`, which comes to the value */
+template<typename U, typename K, typename Value>
+Value writeIn(const U& container, const K& key, Value value) {
+  lookup_detail::whichever(container, [&](const auto& held) { lookup_detail::put(held, key, value); });
+  return value;
+}
+
 /** `v[k] === undefined` */
 template<typename U, typename K>
 bool missingIn(const U& value, const K& key) {

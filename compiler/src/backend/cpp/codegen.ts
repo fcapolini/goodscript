@@ -148,6 +148,10 @@ function assigns(node: unknown): boolean {
   return Object.entries(n).some(([key, child]) => key !== 'type' && assigns(child));
 }
 
+/** Is it a union of two types or more, besides being absent? */
+const isOneOfSeveral = (type: IRType): boolean => type.kind === 'union' &&
+  type.types.filter(t => !(t.kind === 'primitive' && t.type === PrimitiveType.Void) && t.kind !== 'nullable').length >= 2;
+
 /** What a template string writes of an instance, asked of whatever class it is of */
 const TEXT_MEMBER = 'virtual gs::String gs_text() const { return gs::String::ofObject(this); }';
 
@@ -2146,6 +2150,9 @@ export class CppCodegen {
           const value = this.generateExpression(expr.right);
           return `gs::putIn(${map}, ${key}, ${value})`;
         }
+        if (expr.operator === BinaryOp.Assign && expr.left.kind === 'indexAccess' && isOneOfSeveral(expr.left.object.type)) {
+          return `gs::writeIn(${[expr.left.object, expr.left.index, expr.right].map(e => this.generateExpression(e)).join(', ')})`;
+        }
         if (expr.operator === BinaryOp.Assign && expr.left.kind === 'indexAccess' &&
             expr.left.object.type.kind === 'array') {
           const array = this.generateExpression(expr.left.object);
@@ -2714,6 +2721,7 @@ export class CppCodegen {
           }
           return `std::get<${expr.index.value}>(${obj})`;
         }
+        if (isOneOfSeveral(expr.object.type)) return `gs::readIn<${this.generateCppType(expr.type)}>(${obj}, ${index})`;
         // A map read at a key ({ [key: string]: T }): the value, or an empty one
         if (expr.object.type.kind === 'map') {
           return `${obj}.get_or_default(${index}, ${this.emptyValue(expr.object.type.value)})`;
@@ -3388,11 +3396,11 @@ export class CppCodegen {
         
         // string | number | null is an optional variant
         if (hasNull && nonNullTypes.length > 1) {
-          return `std::optional<gs::Union<${nonNullTypes.map(t => this.generateCppType(t)).join(', ')}>>`;
+          return `std::optional<gs::Union<${this.alternatives(nonNullTypes)}>>`;
         }
 
         // General unions require std::variant
-        return `gs::Union<${type.types.map(t => this.generateCppType(t)).join(', ')}>`;
+        return `gs::Union<${this.alternatives(type.types)}>`;
       }
       case 'nullable':
         // Nullable in C++ is std::optional or raw pointer
@@ -3615,6 +3623,17 @@ export class CppCodegen {
   private preScanSignature(of: { params: Array<{ type: IRType }>; returnType: IRType; typeParams?: unknown[] }): void {
     if (of.typeParams?.length) return;
     for (const type of [...of.params.map(p => p.type), of.returnType]) this.preScanType(type);
+  }
+
+  /**
+   * The types of a union, in one order however it was written: number | string and string | number
+   * are one type, and an array of either is an array of the other. (Those TypeScript lists first come first)
+   */
+  private alternatives(types: IRType[]): string {
+    const first = ['gs::String', 'double', 'gs::BigInt', 'bool'];
+    const rank = (text: string) => first.includes(text) ? first.indexOf(text) : first.length;
+    return types.map(t => this.generateCppType(t))
+      .sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0)).join(', ');
   }
 
   private preScanType(type: IRType): void {

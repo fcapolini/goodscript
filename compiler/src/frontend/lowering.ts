@@ -2932,7 +2932,8 @@ export class IRLowering {
         const type = this.inferType(node);
         const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
         if (owner.isUnion() && owner.types.every(t => !!recordValue(t))) {
-          return this.lookup('gs_readIn', object, expr.literal(property, types.string()), type);
+          const key = expr.literal(property, types.string());
+          return isWritten(node) ? expr.index(object, key, type) : this.lookup('gs_readIn', object, key, type);
         }
         const callee = expr.variable('gs_field', 0, types.function([object.type], type));
         return expr.call(callee, [object, expr.literal(property, types.string())], type);
@@ -3023,6 +3024,8 @@ export class IRLowering {
       const index = this.lowerIndex(node, object, sourceFile);
       const type = this.inferType(node);
       if (this.isVariantUnion(object.type)) {
+        // (what is written stays an element, which is read and written where it is)
+        if (isWritten(node)) return expr.index(object, index, type);
         const skips = object.type.types.some(isAbsentType) && ts.isOptionalChain(node);
         return this.lookup(skips ? 'gs_findIn' : 'gs_readIn', object, index, type);
       }
@@ -3942,11 +3945,8 @@ export class IRLowering {
     const index = this.lowerExpr(node.argumentExpression, sourceFile);
     const held = presentType(object.type);
     if (this.isVariantUnion(object.type)) {
-      if (isWritten(node)) {
-        this.unsupported(node, sourceFile, 'writing an element of a value of several types is not supported yet: find out which it is first');
-      }
       if (this.elementsHeld(node) !== 'several') {
-        this.unsupported(node, sourceFile, 'reading an element of one of several types needs each to be an array, a record or a string');
+        this.unsupported(node, sourceFile, 'an element of one of several types needs each to be an array, a record or a string');
       }
       return index;
     }
@@ -4290,8 +4290,31 @@ export class IRLowering {
     }
     const op = this.getBinaryOp(node, sourceFile);
     const type = this.inferType(node);
+    // (null has the type of all that it could be there, and TypeScript has seen that each takes it)
+    const isNull = right.kind === 'literal' && right.value === null;
+    if (op === BinaryOp.Assign && left.kind === 'index' && this.isVariantUnion(left.object.type) && !isNull) {
+      this.checkHeldAlike(node, left.object.type, right.type, sourceFile);
+    }
 
     return expr.binary(op, left, right, type);
+  }
+
+  /**
+   * An array, a record or a plain object put into one of several containers has to be held in each
+   * as what it is: made into what another holds it would be a copy, and no longer the one written
+   */
+  private checkHeldAlike(node: ts.Expression, containers: Extract<IRType, { kind: 'union' }>, value: IRType, sourceFile: ts.SourceFile): void {
+    if (!['array', 'map', 'set', 'tuple', 'struct', 'function', 'union'].includes(value.kind)) return;
+    const given = value.kind === 'union' ? value.types : [value];
+    const holds = (container: IRType): boolean => {
+      const element = container.kind === 'array' ? container.element : container.kind === 'map' ? container.value : undefined;
+      const held = element?.kind === 'union' ? element.types : element ? [element] : [];
+      return given.every(g => isAbsentType(g) ? held.some(isAbsentType) || held.some(h => !isValueType(h))
+        : held.some(h => typeKey(h) === typeKey(g)) || g.kind === 'class' || g.kind === 'interface');
+    };
+    if (!containers.types.every(c => isAbsentType(c) || holds(c))) {
+      this.unsupported(node, sourceFile, 'the value written has to be of the same type in each of the types this may be: find out which it is first');
+    }
   }
 
   private lowerUnaryExpr(node: ts.PrefixUnaryExpression, sourceFile: ts.SourceFile): IRExpr {

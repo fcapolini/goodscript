@@ -20,8 +20,7 @@ describe('Expressions the compiler cannot translate', () => {
     ['hasOwn of the name of an error', 'const e = new Error("x"); console.log(Object.hasOwn(e, "name"));', 'whether an error has a name of its own is not known'],
     ['hasOwn of a method of an interface', 'interface I { m(): void } function f(i: I): boolean { return Object.hasOwn(i, "m"); }', 'whether a method is its own'],
     ['hasOwn of one of several types, by a name only known when it runs', 'function f(v: { a: number } | number[], k: string): boolean { return Object.hasOwn(v, k); }', 'needs the property name written as a string'],
-    ['writing a key of one of several records', 'function f(r: Record<string, number> | Record<string, number | string>, k: string): void { r[k] = 1; }', 'find out which it is first'],
-    ['adding to a key of one of several records', 'function f(r: Record<string, number> | Record<number, number>): void { r["1"] += 1; }', 'find out which it is first'],
+    ['a list written to one of several records that hold it differently', 'function f(r: Record<string, string[]> | Record<string, (string | number)[]>, k: string): void { r[k] = ["a"]; }', 'of the same type in each'],
     ['an element of one of several types, one of them a tuple', 'function f(v: [number, string] | string[]): void { console.log(v[0]); }', 'needs each to be an array, a record or a string'],
     ['Intl', 'const f = new Intl.NumberFormat("en-US");', 'there is no Intl'],
   ])('should reject %s', (_, source, text) => {
