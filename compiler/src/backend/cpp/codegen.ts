@@ -2144,7 +2144,7 @@ export class CppCodegen {
           const map = this.generateExpression(expr.left.object);
           const key = this.generateExpression(expr.left.index);
           const value = this.generateExpression(expr.right);
-          return `(${map}.set(${key}, ${value}), ${value})`;
+          return `gs::putIn(${map}, ${key}, ${value})`;
         }
         if (expr.operator === BinaryOp.Assign && expr.left.kind === 'indexAccess' &&
             expr.left.object.type.kind === 'array') {

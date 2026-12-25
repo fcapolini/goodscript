@@ -523,6 +523,13 @@ bool arrayIndex(N key, std::uint32_t& number) {
 }
 }  // namespace detail
 
+/** `record[key] = value`, which comes to the value: that is worked out once */
+template<typename K, typename V, typename Key, typename Value>
+Value putIn(const Map<K, V>& map, const Key& key, Value value) {
+  map.set(key, value);
+  return value;
+}
+
 /**
  * `{ [key: string]: V }`: a Map underneath, and an object to the program, which is how it is written
  */

@@ -300,6 +300,12 @@ const a: (string | number)[] = ['b', 1]; const r: Record<string, string | number
 
   'object literals of several types, given by a condition': `
 type Sh = { kind: 'c'; r: number; n?: string } | { kind: 's'; side: number }; const pick = (c: boolean): Sh => c ? { kind: 'c', r: 1 } : { kind: 's', side: 2 }; console.log(pick(true).kind, pick(false).kind); const q: Sh = i() ? { kind: 'c', r: 1 } : { kind: 's', side: 2 }; function i(): boolean { return true; } console.log(JSON.stringify(q));`,
+
+  'a value written to a record, worked out once': `
+let c = 0; function g(): number { c++; return c; } const s: Record<string, number> = {}; s['z'] = g(); s['y'] = g(); console.log(c, s); const n: Record<number, number[]> = {}; n[1] = [g()]; console.log(c, n[1]); if (true) s['w'] = g(); console.log(c); const xs: number[] = []; xs[0] = g(); console.log(c, xs);`,
+
+  'a value written to a record, used and written by key': `
+let c = 0; function g(): number { c++; return c; } const s: Record<string, number> = {}; const v = s['a'] = g(); let w = 0; w = s['b'] = g(); console.log(v, w, c, s); s['c'] = s['d'] = g(); console.log(c, s); const f = (k: string): number => s[k] = g(); console.log(f('e'), c); class K { m: Record<string, string[]> = {}; key(): string { c++; return 'k'; } go(): void { this.m[this.key()] = ['a']; this.m[this.key()].push('b'); } } const k = new K(); k.go(); console.log(k.m, c); for (const w2 of ['x', 'y']) s[w2] = g(); console.log(c, Object.keys(s).length); s['a'] += g(); s['a']++; console.log(s['a'], c);`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };
