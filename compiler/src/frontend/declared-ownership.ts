@@ -11,7 +11,7 @@ import ts from 'typescript';
 import { IRType, PrimitiveType, Ownership } from '../ir/types.js';
 
 /** Container methods that hand back a stored element */
-const ELEMENT_METHODS = new Set(['get', 'pop', 'shift', 'find', 'at']);
+const ELEMENT_METHODS = new Set(['get', 'pop', 'shift', 'find', 'findLast', 'at']);
 
 export class DeclaredOwnership {
   constructor(

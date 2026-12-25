@@ -61,6 +61,11 @@ bool isNothing(const T& value) {
   else return false;
 }
 
+/** Can a T be nothing by itself, as isNothing asks it: a pointer, a reference, a function or an optional? */
+template<typename T>
+constexpr bool holdsNothing = std::is_pointer_v<T> || requires(const T& value) { value.has_value(); } ||
+  (!std::is_arithmetic_v<T> && !std::is_constructible_v<T, const char*> && requires(const T& value) { value == nullptr; });
+
 /** `xs[i] === undefined`: there is no element, or character, at i */
 template<typename C>
 bool missingAt(const C& container, double index) {

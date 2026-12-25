@@ -28,8 +28,8 @@ This is by design.
   `T | undefined` see that it was missing. Arithmetic
   (`xs[9] + 1` is `NaN` in JavaScript), an array or object built from it and the parameter of another
   function get the default.
-- `Array(n)` and `Array.from({ length: n })` hold the default value of their type where JavaScript
-  leaves `undefined`.
+- `Array(n)`, `Array.from({ length: n })` and an array made longer by `xs.length = n` hold the default
+  value of their type where JavaScript leaves `undefined`.
 - A group of a regular expression that did not take part in a match reads as `""`, not `undefined`.
 - After `if (x !== null)`, TypeScript takes `x` to be there even past a call that sets it to `null`
   again. `x?.n` then reads as `0` (or `""`), where Node gives `undefined`. (`x?.n ?? other` does

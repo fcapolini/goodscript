@@ -42,7 +42,7 @@ const INSERTS: Record<string, number> = { push: 0, unshift: 0, add: 0, set: 1, s
 /** Methods that remove an element and hand it over */
 const REMOVES = new Set(['pop', 'shift']);
 /** Methods that hand back a stored element, or a copy holding the same ones */
-const READS = new Set(['get', 'find', 'at']);
+const READS = new Set(['get', 'find', 'findLast', 'at']);
 const COPIES = new Set(['slice', 'concat', 'filter', 'reverse', 'sort']);
 
 export function checkOwnershipRules(program: ts.Program): OwnershipDiagnostic[] {

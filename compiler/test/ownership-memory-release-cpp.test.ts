@@ -27,6 +27,12 @@ for (let i = 0; i < 5; i++) { const p = new P(i); if (p.n === 1) continue; if (p
     source: `const a = new H(); const b = new H(); const ys: share<P>[] = []; a.s = new P(1); b.s = a.s; ys.push(a.s); console.log(alive());
 a.s = null; console.log(alive()); b.s = null; console.log(alive()); ys.pop(); console.log(alive());`,
     prints: ['3', '3', '3', '2'] },
+  { name: 'when an array is made shorter',
+    source: `const l = new L(); l.fill(5); l.xs.length = 3; console.log(alive()); l.xs.length--; console.log(alive()); l.xs.length = 4; console.log(alive()); l.xs.length = 0; console.log(alive(), l.xs.length);`,
+    prints: ['4', '3', '3', '1 0'] },
+  { name: 'when what find gave of it is let go too',
+    source: `const l = new L(); l.fill(3); function f(): void { const p = l.xs.find(x => x.n === 1); const q = l.xs.findLast(x => x.n === 9); l.xs.length = 0; if (p !== undefined) console.log(p.n, q === undefined, alive()); } f(); console.log(alive());`,
+    prints: ['1 true 2', '1'] },
   { name: 'when a field shared is given itself',
     source: `const a = new H(); a.s = new P(1); a.s = a.s; console.log(alive(), a.s !== null ? a.s.n : -1);`,
     prints: ['2 1'] },

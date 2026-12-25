@@ -6,10 +6,12 @@
 #include "vec.hpp"
 #include "truthy.hpp"
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace gs {
@@ -52,6 +54,8 @@ template<> struct MatchInfo<String> {
 namespace detail {
 /** Throws the TypeError of reduce() of nothing (defined in shared/error.hpp, once Error is) */
 [[noreturn]] void throwEmptyReduce();
+/** Throws the RangeError of a length an array cannot have (defined there too) */
+[[noreturn]] void throwInvalidLength();
 }  // namespace detail
 
 template<typename T>
@@ -132,15 +136,13 @@ public:
   }
   
   /**
-   * Sets the length of the array (JavaScript semantics)
-   * Equivalent to TypeScript: arr.length = newLength
-   * Truncates if newLength < current length, pads with default values if larger
+   * xs.length = n: what is past the new end is let go of, and a longer array is filled up with the
+   * default value of its type. Gives n, as the value of the assignment.
    */
-  void setLength(int newLength) const {
-    if (newLength < 0) {
-      throw std::invalid_argument("Array length must be non-negative");
-    }
+  double setLength(double newLength) const {
+    if (!(newLength >= 0 && newLength <= 4294967295.0 && newLength == std::floor(newLength))) detail::throwInvalidLength();
     impl_->resize(static_cast<size_t>(newLength));
+    return newLength;
   }
   
   /**
@@ -443,17 +445,18 @@ public:
   }
   
   /**
-   * Returns the first element that satisfies the testing function
+   * Returns the first element that satisfies the testing function, or nothing: a null reference
+   * where the elements are references, and an empty optional otherwise
    * Equivalent to TypeScript: arr.find(callback)
    */
-  template<typename Fn>
-  std::optional<T> find(Fn&& callback) const {
+  template<typename Fn, typename Found = std::conditional_t<holdsNothing<T>, T, std::optional<T>>>
+  Found find(Fn&& callback) const {
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (truthy(detail::visitElement(callback, element, i))) return element;
+      if (truthy(detail::visitElement(callback, element, i))) return Found(element);
     }
-    return std::nullopt;
+    return Found();
   }
   
   /**
@@ -635,11 +638,10 @@ public:
     return -1;
   }
 
-  template<typename Fn>
-  std::optional<T> findLast(Fn&& callback) const {
+  template<typename Fn, typename Found = std::conditional_t<holdsNothing<T>, T, std::optional<T>>>
+  Found findLast(Fn&& callback) const {
     int at = findLastIndex(callback);
-    if (at < 0) return std::nullopt;
-    return (*impl_)[static_cast<size_t>(at)];
+    return at < 0 ? Found() : Found((*impl_)[static_cast<size_t>(at)]);
   }
 
   // The copying forms of reverse, sort and writing one element

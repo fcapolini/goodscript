@@ -207,9 +207,17 @@ export class CppCodegen {
   private namesInside(cls: IRClassDecl): Set<string> {
     return new Set([
       ...this.hierarchy.allMethods(cls).map(m => this.methodName(m)),
-      ...this.hierarchy.allFields(cls).map(f => `${this.sanitizeIdentifier(f.name)}_`),
+      ...this.hierarchy.allFields(cls).map(f => this.fieldName(f.name)),
       ...this.derivesFromError(cls.name) ? ERROR_MEMBERS : [],
     ]);
+  }
+
+  /**
+   * A field: of a class or an interface it has an underscore after its name, which leaves it no
+   * C++ name to clash with; of a struct it is named as a variable is
+   */
+  private fieldName(name: string, ofStruct = false): string {
+    return ofStruct ? this.sanitizeIdentifier(name) : `${name}_`;
   }
 
   /** A method name: only C++'s own keywords clash with it, not the standard library's names */
@@ -626,15 +634,15 @@ export class CppCodegen {
       const constMod = field.isReadonly && !related && !this.hasStatementBody(cls) ? 'const ' : '';
       // Without a value of its own, a field must still not start as garbage
       const init = related || field.isOptional || this.isNullableReference(field.type) ? '{}' : '';
-      this.emit(`${constMod}${this.generateCppType(field.type)} ${this.sanitizeIdentifier(field.name)}_${init};`);
+      this.emit(`${constMod}${this.generateCppType(field.type)} ${this.fieldName(field.name)}${init};`);
     }
     // (what JSON.stringify writes of an instance)
     this.emit('');
-    for (const line of this.jsonMember(this.hierarchy.allFields(cls), '_', related)) this.emit(line);
-    for (const line of this.inspectMember(cls.plain ? '' : cls.name, this.hierarchy.allFields(cls), '_', related)) this.emit(line);
+    for (const line of this.jsonMember(this.hierarchy.allFields(cls), false, related)) this.emit(line);
+    for (const line of this.inspectMember(cls.plain ? '' : cls.name, this.hierarchy.allFields(cls), false, related)) this.emit(line);
     const listed = this.hierarchy.allFields(cls)
       // (a plain object has not the key it was never given)
-      .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.sanitizeIdentifier(f.name)}_, ${!!(cls.plain && (f as { isOptional?: boolean }).isOptional)});`);
+      .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.fieldName(f.name)}, ${!!(cls.plain && (f as { isOptional?: boolean }).isOptional)});`);
     for (const line of this.membersMember(listed, this.hierarchy.allMethods(cls), related)) this.emit(line);
     this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.plain ? 'Object' : shownName(cls.name))}); }`);
     if (this.derivesFromError(cls.name)) {
@@ -664,11 +672,11 @@ export class CppCodegen {
     // classes, so their fields are named like class fields
     for (const prop of iface.properties) {
       if (inherited.has(prop.name)) continue;
-      const suffix = iface.isNominal ? '_{}' : this.isNullableReference(prop.type) ? '{}' : '';
-      this.emit(`${this.generateCppType(prop.type)} ${this.sanitizeIdentifier(prop.name)}${suffix};`);
+      const init = iface.isNominal || this.isNullableReference(prop.type) ? '{}' : '';
+      this.emit(`${this.generateCppType(prop.type)} ${this.fieldName(prop.name, !iface.isNominal)}${init};`);
     }
     if (!iface.isNominal && !iface.typeParams?.length) {
-      for (const line of this.jsonMember(iface.properties.filter(p => !inherited.has(p.name)), '', false)) this.emit(line);
+      for (const line of this.jsonMember(iface.properties.filter(p => !inherited.has(p.name)), true, false)) this.emit(line);
       for (const line of this.membersMember(this.heldMembers(iface.properties), [], false)) this.emit(line);
     }
 
@@ -973,7 +981,7 @@ export class CppCodegen {
     }
     for (const field of cls.fields) {
       if (field.initializer && !inherited.has(field.name)) {
-        inits.push(`${this.sanitizeIdentifier(field.name)}_(${this.generateFieldValue(field)})`);
+        inits.push(`${this.fieldName(field.name)}(${this.generateFieldValue(field)})`);
       }
     }
 
@@ -988,7 +996,7 @@ export class CppCodegen {
     // Inherited fields given a new initial value here
     for (const field of cls.fields) {
       if (field.initializer && inherited.has(field.name)) {
-        this.emit(`this->${this.sanitizeIdentifier(field.name)}_ = ${this.generateFieldValue(field)};`);
+        this.emit(`this->${this.fieldName(field.name)} = ${this.generateFieldValue(field)};`);
       }
     }
     if (ctor) {
@@ -1029,11 +1037,11 @@ export class CppCodegen {
         const param = cls.constructor.params.find(p => p.name === field.name);
         if (param) {
           // Field is initialized from constructor parameter
-          fieldInits.push(`${this.sanitizeIdentifier(field.name)}_(${this.sanitizeIdentifier(param.name)})`);
+          fieldInits.push(`${this.fieldName(field.name)}(${this.sanitizeIdentifier(param.name)})`);
         } else if (field.initializer) {
           // Field has a default initializer
           const initValue = this.generateExpression(field.initializer);
-          fieldInits.push(`${this.sanitizeIdentifier(field.name)}_(${initValue})`);
+          fieldInits.push(`${this.fieldName(field.name)}(${initValue})`);
         }
       }
       
@@ -2101,6 +2109,10 @@ export class CppCodegen {
           const read = this.generateExpression(expr.left);
           return `${read.slice(0, -'name()'.length)}setName(${this.generateExpression(expr.right)})`;
         }
+        if (expr.operator === BinaryOp.Assign && expr.left.kind === 'memberAccess' &&
+            expr.left.member === 'length' && expr.left.object.type.kind === 'array') {
+          return `${this.generateExpression(expr.left.object)}.setLength(${this.generateExpression(expr.right)})`;
+        }
         if (expr.operator === BinaryOp.Assign && expr.left.kind === 'indexAccess' &&
             expr.left.object.type.kind === 'map') {
           const map = this.generateExpression(expr.left.object);
@@ -2291,11 +2303,11 @@ export class CppCodegen {
           return `gs::${expr.callee.name.slice(3)}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_field' && expr.arguments.length === 2) {
-          const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
-          // (a field of a class has an underscore after its name, one of a struct has none)
+          const written = String((expr.arguments[1] as IRLiteral).value);
+          const [field, member] = [this.fieldName(written), this.fieldName(written, true)];
           return `gs::visit(${this.generateExpression(expr.arguments[0])}, [${this.capture}](auto& gs_a) { ` +
-            `if constexpr (requires { gs::deref(gs_a).${name}_; }) return gs::deref(gs_a).${name}_; ` +
-            `else return gs::deref(gs_a).${name}; })`;
+            `if constexpr (requires { gs::deref(gs_a).${field}; }) return gs::deref(gs_a).${field}; ` +
+            `else return gs::deref(gs_a).${member}; })`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_promiseAllOf') {
           const tuple = this.generateCppType(expr.callee.typeArgs![0]);
@@ -2309,7 +2321,7 @@ export class CppCodegen {
           return `std::get<${tuple.kind === 'tuple' ? tuple.elements.length - 1 : 0}>(${this.generateExpression(expr.arguments[0])})`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_call' && expr.arguments.length >= 2) {
-          const name = this.sanitizeIdentifier(String((expr.arguments[1] as IRLiteral).value));
+          const name = this.methodName(String((expr.arguments[1] as IRLiteral).value));
           const args = expr.arguments.slice(2).map(a => this.generateExpression(a)).join(', ');
           return `gs::visit(${this.generateExpression(expr.arguments[0])}, [${this.capture}](auto& gs_a) { return gs::deref(gs_a).${name}(${args}); })`;
         }
@@ -2507,14 +2519,12 @@ export class CppCodegen {
         const isThis = expr.object.kind === 'identifier' && expr.object.name === 'this';
         const code = isThis ? 'this' : this.generateExpression(expr.object);
         const obj = this.heldReceiver === expr.object ? `gs::held(${code})` : code;
-        // Only sanitize actual C++ keywords (like delete), not stdlib names (like set)
-        // Method names don't conflict with stdlib types
-        const member = CPP_KEYWORDS.has(expr.member) ? `${expr.member}_` : expr.member;
+        const member = this.methodName(expr.member);
+        const isMethod = expr.type.kind === 'function' && !expr.field;
         
         // super.member names the base class's version
         if (expr.object.kind === 'identifier' && expr.object.name === 'super' && this.currentBaseClass) {
-          const suffix = expr.type.kind === 'function' && !expr.field ? '' : '_';
-          return `${this.currentBaseClass}::${member}${suffix}`;
+          return `${this.currentBaseClass}::${isMethod ? member : this.fieldName(expr.member)}`;
         }
 
         // A.make(): a static method of one of the program's classes
@@ -2584,12 +2594,13 @@ export class CppCodegen {
         }
         
         // x.name of a T: whatever T turns out to be, a class (name_), a struct (name) or a built-in (name())
-        if (expr.object.type.kind === 'typeParam' && (expr.field || expr.type.kind !== 'function')) {
+        if (expr.object.type.kind === 'typeParam' && !isMethod) {
+          const [field, ofStruct] = [this.fieldName(expr.member), this.fieldName(expr.member, true)];
           const call = member === 'length' || member === 'size'
             ? `if constexpr (requires { gs::deref(gs_o).${member}(); }) return gs::deref(gs_o).${member}(); else ` : '';
           return `[](auto&& gs_o) -> decltype(auto) { ${call}` +
-            `if constexpr (requires { gs::deref(gs_o).${member}_; }) return (gs::deref(gs_o).${member}_); ` +
-            `else return (gs::deref(gs_o).${member}); }(${obj})`;
+            `if constexpr (requires { gs::deref(gs_o).${field}; }) return (gs::deref(gs_o).${field}); ` +
+            `else return (gs::deref(gs_o).${ofStruct}); }(${obj})`;
         }
 
         // In C++, Map.size and Array.length are methods that need ()
@@ -2621,12 +2632,9 @@ export class CppCodegen {
         // But don't add underscore for methods (function types)
         const ownsMessage = member === 'message' && objectType.kind === 'class' && this.derivesFromError(objectType.name);
         if (this.isClassType(objectType) && accessExpr === member && !ownsMessage) {
-          // Check if this is a method by looking at the expression type
-          const memberType = expr.type;
-          const isMethod = memberType.kind === 'function' && !expr.field;
-          if (!isMethod) {
-            accessExpr = `${member}_`;
-          }
+          if (!isMethod) accessExpr = this.fieldName(expr.member);
+        } else if (!this.isClassType(objectType) && accessExpr === member && (objectType.kind === 'struct' || !isMethod)) {
+          accessExpr = this.fieldName(expr.member, true);
         }
         
         // Optional chaining: obj?.field becomes (obj != nullptr ? obj->field : nullptr)
@@ -2642,7 +2650,7 @@ export class CppCodegen {
             return `(${obj} != nullptr ? ${held}(${obj}->${accessExpr}) : ${held}())`;
           }
           // TypeScript has established that the object is there
-          if (expr.type.kind === 'primitive') {
+          if (!this.isClassType(expr.type) && held !== 'void') {
             return `(${obj} != nullptr ? ${obj}->${accessExpr} : ${held}())`;
           }
           return `(${obj} != nullptr ? ${obj}->${accessExpr} : nullptr)`;
@@ -2707,7 +2715,8 @@ export class CppCodegen {
         }
         if (arrayType.kind === 'array') {
           const elementType = this.elementCppType(arrayType.element);
-          const absent = arrayType.element.kind === 'union' && arrayType.element.types.some(t => this.isNullType(t));
+          const absent = arrayType.element.kind === 'union' && arrayType.element.types.some(t => this.isNullType(t)) &&
+            !this.isNullableReference(arrayType.element);
           const items = absent
             ? expr.elements.map((el: IRExpression) => el.kind === 'literal' && el.value === null ? 'std::nullopt' : this.generateExpression(el)).join(', ')
             : elements;
@@ -2853,7 +2862,7 @@ export class CppCodegen {
         // Special handling for arr.length which needs setLength() method
         const objType = inst.object.type;
         if (objType.kind === 'array' && inst.member === 'length') {
-          this.emit(`${this.generateExpr(inst.object)}.setLength(static_cast<int>(${this.generateExpr(inst.value)}));`);
+          this.emit(`${this.generateExpr(inst.object)}.setLength(${this.generateExpr(inst.value)});`);
         } else {
           this.emit(`${this.generateExpr(inst.object)}.${this.sanitizeIdentifier(inst.member)} = ${this.generateExpr(inst.value)};`);
         }
@@ -3823,25 +3832,25 @@ export class CppCodegen {
   }
 
   /** `JSON.stringify` of an object: its fields by name, written by a member the object has */
-  private jsonMember(fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, suffix: string, virtual: boolean): string[] {
+  private jsonMember(fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, ofStruct: boolean, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}gs::String gs_json() const {`, '  std::string out = "{";', '  bool first = true;'];
     for (const field of fields) {
       if (field.type.kind === 'function') continue;
       const omitted = field.optional || field.isOptional;
-      lines.push(`  gs::JSON::field(out, first, ${JSON.stringify(field.name)}, ${suffix ? 'this->' : ''}${this.sanitizeIdentifier(field.name)}${suffix}, ${!!omitted});`);
+      lines.push(`  gs::JSON::field(out, first, ${JSON.stringify(field.name)}, ${ofStruct ? '' : 'this->'}${this.fieldName(field.name, ofStruct)}, ${!!omitted});`);
     }
     lines.push('  out += "}";', '  return gs::String(out);', '}');
     return lines;
   }
 
   /** What `console.log` writes of an object: its fields, after the name of its class */
-  private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, suffix: string, virtual: boolean): string[] {
+  private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, ofStruct: boolean, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}std::string gs_inspect(gs::Inspector& in, int depth) const {`,
       `  return in.object(${JSON.stringify(shownName(name))}, depth, [&](gs::Inspector::Entries& out) {`];
     for (const field of fields) {
       // (a class has all its fields, and one never given a value is undefined; a plain object has not)
       const nothing = !(field.optional || field.isOptional) ? 'Null' : name ? 'Undefined' : 'Omit';
-      lines.push(`    in.field(out, ${JSON.stringify(field.name)}, ${suffix ? 'this->' : ''}${this.sanitizeIdentifier(field.name)}${suffix}, depth, gs::Inspector::Nothing::${nothing});`);
+      lines.push(`    in.field(out, ${JSON.stringify(field.name)}, ${ofStruct ? '' : 'this->'}${this.fieldName(field.name, ofStruct)}, depth, gs::Inspector::Nothing::${nothing});`);
     }
     lines.push('  });', '}');
     return lines;
@@ -3859,8 +3868,8 @@ export class CppCodegen {
         const held = this.generateCppType(field.type);
         this.emit(`${held === 'void' ? 'std::nullptr_t' : held} ${this.sanitizeIdentifier(field.name)};`);
       }
-      for (const line of this.jsonMember(structInfo.fields, '', false)) this.emit(line);
-      for (const line of this.inspectMember('', structInfo.fields, '', false)) this.emit(line);
+      for (const line of this.jsonMember(structInfo.fields, true, false)) this.emit(line);
+      for (const line of this.inspectMember('', structInfo.fields, true, false)) this.emit(line);
       for (const line of this.membersMember(this.heldMembers(structInfo.fields), [], false)) this.emit(line);
       this.indent--;
       this.emit(`};`);

@@ -28,6 +28,12 @@ memoryTests('Borrows that outlive their owner\'s hold', PRELUDE, [
     source: `function drop(): void { h.o = null; } function g(p: P): void { drop(); console.log(p.n); } function f(p: P): void { g(p); console.log(p.name); }
 if (h.o !== null) f(h.o);`,
     prints: ['1', 'the object with number 1'] },
+  { name: 'an element given to a function that empties the array',
+    source: `l.fill(3); function f(p: P): void { l.xs.length = 0; console.log(p.name, l.xs.length); } f(l.xs[1]); l.fill(2); function g(p: P): void { l.xs.length--; console.log(p.name); } g(l.xs[1]);`,
+    prints: ['the object with number 1 0', 'the object with number 1'] },
+  { name: 'an element that was found, its array emptied',
+    source: `l.fill(3); const p = l.xs.find(x => x.n === 2); l.xs.length = 0; if (p !== undefined) console.log(p.name);`,
+    prints: ['the object with number 2'] },
   { name: 'a local, its owner replaced',
     source: `function f(): void { const p = r.o; r.o = new P(2); console.log(p.name, r.o.n); } f();`,
     prints: ['the object with number 1 2'] },

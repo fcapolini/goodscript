@@ -76,6 +76,8 @@ describe('Ownership derivation rules', () => {
     ['an untyped parameter stored', 'class C { set(n = new N()) { h.owned = n; } }'],
     ['owners destructured into another place', 'const o = new H(); [o.owned] = h.owners;'],
     ['owners copied by Array.from', 'const o = new H(); o.owners = Array.from(h.owners);'],
+    ['an element that find gave, stored again', 'const n = h.owners.find(x => x.id > 0); if (n !== undefined) h.owned = n;'],
+    ['an element that findLast gave, stored again', 'const n = h.owners.findLast(x => x.id > 0); if (n !== undefined) h.owned = n;'],
     ['this stored as a sharer', 'class C { me?: share<C>; keep() { this.me = this; } }'],
   ])('should reject %s (GS304)', (_, source) => {
     expect(codes(source)).toContain('GS304');

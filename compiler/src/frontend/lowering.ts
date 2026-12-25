@@ -2187,7 +2187,8 @@ export class IRLowering {
     if (!held || !found || found === held) return value;
     const from = this.convertTsTypeToIRType(method === 'filter' ? held : this.typeChecker.getNonNullableType(held));
     const to = this.convertTsTypeToIRType(found);
-    if (typeKey(from) === typeKey(to)) return value;
+    // (x => x === null finds nothing that is of a type)
+    if (typeKey(from) === typeKey(to) || isAbsentType(to)) return value;
     if (method === 'filter') return this.variantCall('gs_refineAll', value, to, types.array(to));
     return this.variantCall('gs_refine', value, value.type, value.type);
   }
@@ -3082,9 +3083,14 @@ export class IRLowering {
       if ((type.kind === 'class' || type.kind === 'interface') && type.name !== className) {
         type = this.inferType(node);
       }
+      const builtIn: Record<string, string> = { Set: 'set', Map: 'map', Array: 'array' };
+      // (made where it may be of other types, or null, it is what it is)
+      if (type.kind === 'union') {
+        const made = type.types.filter(t => t.kind === 'class' ? t.name === className : t.kind === builtIn[className]);
+        if (made.length > 0) type = made.length === 1 ? made[0] : this.inferType(node);
+      }
       // (a Set given where something iterable is wanted is still a Set)
-      const own: Record<string, string> = { Set: 'set', Map: 'map', Array: 'array' };
-      if (own[className] && type.kind !== own[className]) type = this.inferType(node);
+      if (builtIn[className] && type.kind !== builtIn[className]) type = this.inferType(node);
 
       // new Set([]) needs to know what the empty literal holds
       const expected = type.kind === 'set' ? types.array(type.element)
@@ -3492,6 +3498,17 @@ export class IRLowering {
       ? (increment ? UnaryOp.PreIncrement : UnaryOp.PreDecrement)
       : (increment ? UnaryOp.PostIncrement : UnaryOp.PostDecrement);
     const operand = this.lowerExpr(target, sourceFile);
+    // xs.length++ is xs.length = xs.length + 1, less 1 again where the old length is wanted
+    if (operand.kind === 'member' && operand.member === 'length' && operand.object.type.kind === 'array') {
+      if (!isRepeatable(target)) {
+        this.unsupported(node, sourceFile, '++ and -- of a length read it twice, which is only safe without calls, ++ or --');
+      }
+      const [there, back] = increment ? [BinaryOp.Add, BinaryOp.Sub] : [BinaryOp.Sub, BinaryOp.Add];
+      const one = expr.literal(1, types.number());
+      const written = expr.binary(BinaryOp.Assign, operand, expr.binary(there, operand, one, types.number()), types.number());
+      return ts.isPrefixUnaryExpression(node) || ts.isExpressionStatement(node.parent) ? written
+        : expr.binary(back, written, one, types.number());
+    }
     return expr.unary(op, operand, operand.type);
   }
 
