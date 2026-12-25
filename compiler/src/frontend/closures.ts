@@ -213,6 +213,26 @@ export function selfReference(
   return symbol && closure.body && visit(closure.body) ? declaration : undefined;
 }
 
+/** Does an arrow function of the module use others that use it in turn? C++ has to be told what those give */
+export function isInCircle(closure: Closure, checker: ts.TypeChecker): boolean {
+  if (!isFunctionValue(closure) || ts.isMethodDeclaration(closure)) return false;
+  const own = parenthesized(closure).parent;
+  if (!isModuleVariable(own)) return false;
+  const seen = new Set<ts.Node>();
+  const reaches = (node: ts.Node): boolean => {
+    const used = ts.isIdentifier(node) ? checker.getSymbolAtLocation(node)?.valueDeclaration : undefined;
+    if (used && !seen.has(used) && isModuleVariable(used)) {
+      if (used === own) return true;
+      seen.add(used);
+      let value = (used as ts.VariableDeclaration).initializer;
+      while (value && ts.isParenthesizedExpression(value)) value = value.expression;
+      if (value && isFunctionValue(value) && reaches(value.body!)) return true;
+    }
+    return !!ts.forEachChild(node, child => reaches(child) || undefined);
+  };
+  return reaches(closure.body);
+}
+
 /** The expression, with any parentheses around it */
 function parenthesized(node: ts.Expression): ts.Expression {
   while (ts.isParenthesizedExpression(node.parent)) node = node.parent;

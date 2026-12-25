@@ -90,6 +90,57 @@ function makesAsyncGenerator(node: unknown): boolean {
   return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && makesAsyncGenerator(child));
 }
 
+type ArrowDecl = Extract<IRDeclaration, { kind: 'const' }> & { value: Extract<IRExpr, { kind: 'lambda' }> };
+
+/** Is it an arrow function of the module, which the header defines? */
+function isArrow(decl: IRDeclaration): decl is ArrowDecl {
+  return decl.kind === 'const' && decl.type.kind === 'function' && decl.value.kind === 'lambda';
+}
+
+/** Is there something of the kind in it? */
+function mentions(node: unknown, kind: string): boolean {
+  return !!node && typeof node === 'object' &&
+    ((node as { kind?: string }).kind === kind || Object.values(node).some(child => mentions(child, kind)));
+}
+
+/** The names of variables that are read in it */
+function namesIn(node: unknown, found = new Set<string>()): Set<string> {
+  if (Array.isArray(node)) node.forEach(n => namesIn(n, found));
+  else if (node && typeof node === 'object') {
+    const { kind, name } = node as { kind?: string; name?: string };
+    if ((kind === 'identifier' || kind === 'variable') && name) found.add(name);
+    Object.entries(node).forEach(([key, child]) => { if (key !== 'type' && key !== 'source') namesIn(child, found); });
+  }
+  return found;
+}
+
+/**
+ * The arrow functions, each after those it uses: C++ knows only what is above. Those that use one
+ * another in a circle come together (Tarjan's strongly connected components)
+ */
+function inOrderOfUse(arrows: ArrowDecl[]): ArrowDecl[][] {
+  const byName = new Map(arrows.map(decl => [decl.name, decl]));
+  const seen = new Map<ArrowDecl, number>();
+  const waiting: ArrowDecl[] = [];
+  const groups: ArrowDecl[][] = [];
+  const visit = (decl: ArrowDecl): number => {
+    const place = seen.size;
+    seen.set(decl, place);
+    waiting.push(decl);
+    let lowest = place;
+    for (const name of namesIn(decl.value)) {
+      const used = byName.get(name);
+      if (!used) continue;
+      if (!seen.has(used)) lowest = Math.min(lowest, visit(used));
+      else if (waiting.includes(used)) lowest = Math.min(lowest, seen.get(used)!);
+    }
+    if (lowest === place) groups.push(waiting.splice(waiting.indexOf(decl)));
+    return lowest;
+  };
+  arrows.forEach(decl => { if (!seen.has(decl)) visit(decl); });
+  return groups;
+}
+
 /** Do the statements await, other than inside a function of their own? */
 function awaits(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(awaits);
@@ -480,9 +531,6 @@ export class CppCodegen {
     };
     module.declarations.forEach(declare);
 
-    // What a template needs written out where it is declared: after every type it uses
-    for (const definition of this.templateDefinitions.splice(0)) definition();
-
     for (const { name, type } of module.globals ?? []) {
       this.emit(`extern ${this.generateCppType(type)} ${this.sanitizeIdentifier(name)};`);
     }
@@ -492,14 +540,13 @@ export class CppCodegen {
 
     // Lambda literal definitions (inline in header since they can't be forward-declared)
     // Only emit lambda literals, not function calls that return lambdas
-    for (const decl of module.declarations) {
-      if (decl.kind === 'const' && decl.type.kind === 'function' && decl.value.kind === 'lambda') {
-        this.emit(`inline auto ${this.sanitizeIdentifier(decl.name)} = ${this.generateExpr(decl.value)};`);
-      }
-    }
-    if (module.declarations.some(d => d.kind === 'const' && d.type.kind === 'function' && d.value.kind === 'lambda')) {
-      this.emit('');
-    }
+    const arrows = inOrderOfUse(module.declarations.filter(isArrow));
+    for (const group of arrows) this.generateArrows(group);
+    if (arrows.length > 0) this.emit('');
+
+    // What a template needs written out where it is declared: after every type, variable and arrow
+    // function it uses, which C++ looks for where the template is and not where it is called
+    for (const definition of this.templateDefinitions.splice(0)) definition();
 
     // Close namespace
     for (let i = this.currentNamespace.length - 1; i >= 0; i--) {
@@ -507,6 +554,31 @@ export class CppCodegen {
     }
     this.emit('');
     this.emit(`#endif  // ${guard}`);
+  }
+
+  /** An arrow function of the module, or several that call one another and so have to be declared first */
+  private generateArrows(group: ArrowDecl[]): void {
+    const isGeneric = group.some(decl => mentions(decl.type, 'typeParam'));
+    if (group.length === 1 || isGeneric) {
+      for (const decl of group) this.emit(`inline auto ${this.sanitizeIdentifier(decl.name)} = ${this.generateExpr(decl.value)};`);
+      return;
+    }
+    const spelled = group.map(decl => {
+      const name = this.sanitizeIdentifier(decl.name);
+      const params = decl.value.params.map((p, i) => ({ ...p, name: `gs_given${i}` }));
+      const gives = this.generateCppType(decl.value.returnType ?? (decl.type as Extract<IRType, { kind: 'function' }>).returnType);
+      this.emit(`struct gs_${name} { ${gives} operator()(${this.generateDeclaredParams(params)}) const; };`);
+      this.emit(`inline constexpr gs_${name} ${name}{};`);
+      return { decl, name, params, gives };
+    });
+    for (const { decl, name, params, gives } of spelled) {
+      this.emit(`inline ${gives} gs_${name}::operator()(${params.map(p => this.generateParam(p)).join(', ')}) const {`);
+      this.indent++;
+      this.emit(`static const auto gs_body = ${this.generateExpr(decl.value)};`);
+      this.emit(`return gs_body(${params.map(p => `std::forward<decltype(${p.name})>(${p.name})`).join(', ')});`);
+      this.indent--;
+      this.emit('}');
+    }
   }
 
   private getIncludeGuard(modulePath: string): string {
