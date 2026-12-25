@@ -20,10 +20,10 @@ export const tests = [
   defineEquivalenceTest({
     name: 'Number equality - different values',
     code: `
-      console.log(42 === 43);
-      console.log(0 === 1);
-      console.log(-1 === 1);
-      console.log(3.14 === 3.15);
+      console.log((42 as number) === 43);
+      console.log((0 as number) === 1);
+      console.log((-1 as number) === 1);
+      console.log((3.14 as number) === 3.15);
     `,
     expectedOutput: 'false\nfalse\nfalse\nfalse\n'
   }),
@@ -41,9 +41,9 @@ export const tests = [
   defineEquivalenceTest({
     name: 'Number inequality - different values',
     code: `
-      console.log(42 !== 43);
-      console.log(0 !== 1);
-      console.log(-1 !== 1);
+      console.log((42 as number) !== 43);
+      console.log((0 as number) !== 1);
+      console.log((-1 as number) !== 1);
     `,
     expectedOutput: 'true\ntrue\ntrue\n'
   }),
@@ -61,9 +61,9 @@ export const tests = [
   defineEquivalenceTest({
     name: 'String equality - different values',
     code: `
-      console.log("hello" === "world");
-      console.log("" === " ");
-      console.log("test" === "Test");
+      console.log(("hello" as string) === "world");
+      console.log(("" as string) === " ");
+      console.log(("test" as string) === "Test");
     `,
     expectedOutput: 'false\nfalse\nfalse\n'
   }),
@@ -71,9 +71,9 @@ export const tests = [
   defineEquivalenceTest({
     name: 'String inequality',
     code: `
-      console.log("hello" !== "world");
-      console.log("test" !== "test");
-      console.log("" !== " ");
+      console.log(("hello" as string) !== "world");
+      console.log(("test" as string) !== "test");
+      console.log(("" as string) !== " ");
     `,
     expectedOutput: 'true\nfalse\ntrue\n'
   }),
@@ -81,10 +81,10 @@ export const tests = [
   defineEquivalenceTest({
     name: 'Boolean equality',
     code: `
-      console.log(true === true);
-      console.log(false === false);
-      console.log(true === false);
-      console.log(false === true);
+      console.log((true as boolean) === true);
+      console.log((false as boolean) === false);
+      console.log((true as boolean) === false);
+      console.log((false as boolean) === true);
     `,
     expectedOutput: 'true\ntrue\nfalse\nfalse\n'
   }),
@@ -92,10 +92,10 @@ export const tests = [
   defineEquivalenceTest({
     name: 'Boolean inequality',
     code: `
-      console.log(true !== true);
-      console.log(false !== false);
-      console.log(true !== false);
-      console.log(false !== true);
+      console.log((true as boolean) !== true);
+      console.log((false as boolean) !== false);
+      console.log((true as boolean) !== false);
+      console.log((false as boolean) !== true);
     `,
     expectedOutput: 'false\nfalse\ntrue\ntrue\n'
   }),
@@ -129,9 +129,9 @@ export const tests = [
   defineEquivalenceTest({
     name: 'Variable equality - booleans',
     code: `
-      const t1: boolean = true;
-      const t2: boolean = true;
-      const f1: boolean = false;
+      const t1: boolean = true as boolean;
+      const t2: boolean = true as boolean;
+      const f1: boolean = false as boolean;
       console.log(t1 === t2);
       console.log(t1 === f1);
       console.log(t2 !== f1);

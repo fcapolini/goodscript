@@ -11,6 +11,7 @@ import { writeFileSync, mkdirSync, rmSync } from 'fs';
 import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
 import { randomBytes } from 'crypto';
 
 const execAsync = promisify(exec);
@@ -32,6 +33,7 @@ export interface TestResult {
   duration: number;
 }
 
+const COMPILE_TIMEOUT = 120000;
 const COMPILER_BIN = join(import.meta.dirname || __dirname, '..', 'compiler', 'bin', 'gsc');
 
 export function defineEquivalenceTest(test: EquivalenceTest): EquivalenceTest {
@@ -62,9 +64,13 @@ export async function runEquivalenceTest(test: EquivalenceTest): Promise<TestRes
 type integer = number;
 type integer53 = number;
 
-${test.code}`;
+${test.code}
+export {};
+`;
     
     writeFileSync(sourceFile, codeWithTypeAliases);
+    // (run by Node as a module, as the export makes it one to the compiler)
+    writeFileSync(join(testDir, 'package.json'), '{ "type": "module" }');
     
     // Run all modes in parallel for maximum CPU utilization
     const promises: Promise<TestResult>[] = [];
@@ -99,7 +105,7 @@ async function runInNode(name: string, sourceFile: string, expectedOutput: strin
   try {
     // Use node with tsx CLI directly (tsx in .bin is a shell wrapper)
     const workspaceRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
-    const tsxCli = join(workspaceRoot, 'node_modules', '.pnpm', 'tsx@4.21.0', 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const tsxCli = createRequire(import.meta.url).resolve('tsx/cli');
     const { stdout } = await execAsync(`node ${tsxCli} ${sourceFile}`, {
       encoding: 'utf-8',
       timeout: 5000,
@@ -129,14 +135,15 @@ async function runInNode(name: string, sourceFile: string, expectedOutput: strin
 }
 
 async function runInGC(name: string, sourceFile: string, testDir: string, expectedOutput: string): Promise<TestResult> {
-  const outBin = join(testDir, 'test-gc');
+  const buildDir = join(testDir, 'gc');
+  const outBin = join(buildDir, 'test');
   const start = Date.now();
   
   try {
     // Compile
-    await execAsync(`${COMPILER_BIN} --gsTarget cpp --gsMemory gc --outDir ${testDir} -o ${outBin} ${sourceFile}`, {
+    await execAsync(`${COMPILER_BIN} --gsTarget cpp --gsMemory gc --outDir ${buildDir} -o ${outBin} ${sourceFile}`, {
       encoding: 'utf-8',
-      timeout: 10000,
+      timeout: COMPILE_TIMEOUT,
       maxBuffer: 10 * 1024 * 1024
     });
     
@@ -169,14 +176,15 @@ async function runInGC(name: string, sourceFile: string, testDir: string, expect
 }
 
 async function runInOwnership(name: string, sourceFile: string, testDir: string, expectedOutput: string): Promise<TestResult> {
-  const outBin = join(testDir, 'test-ownership');
+  const buildDir = join(testDir, 'ownership');
+  const outBin = join(buildDir, 'test');
   const start = Date.now();
   
   try {
     // Compile
-    await execAsync(`${COMPILER_BIN} --gsTarget cpp --gsMemory ownership --outDir ${testDir} -o ${outBin} ${sourceFile}`, {
+    await execAsync(`${COMPILER_BIN} --gsTarget cpp --gsMemory ownership --outDir ${buildDir} -o ${outBin} ${sourceFile}`, {
       encoding: 'utf-8',
-      timeout: 10000,
+      timeout: COMPILE_TIMEOUT,
       maxBuffer: 10 * 1024 * 1024
     });
     

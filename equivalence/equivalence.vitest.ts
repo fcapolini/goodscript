@@ -45,6 +45,6 @@ for (const test of allTests) {
     expect(results.length).toBeGreaterThan(0);
     expect(results.every(r => r.passed)).toBe(true);
   }, {
-    timeout: 60000 // 60 second timeout per test
+    timeout: 180000
   });
 }

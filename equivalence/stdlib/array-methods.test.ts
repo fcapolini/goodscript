@@ -11,7 +11,7 @@ export const tests = [
       const arr: integer[] = [1, 2];
       arr.push(3);
       console.log(arr.length);
-      const popped: integer = arr.pop();
+      const popped: integer = arr.pop()!;
       console.log(popped);
       console.log(arr.length);
     `,

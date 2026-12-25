@@ -52,10 +52,10 @@ export const tests = [
   defineEquivalenceTest({
     name: 'Strict equality',
     code: `
-      console.log(5 === 5);
-      console.log(5 !== 3);
-      console.log("hello" === "hello");
-      console.log("hello" !== "world");
+      console.log((5 as number) === 5);
+      console.log((5 as number) !== 3);
+      console.log(("hello" as string) === "hello");
+      console.log(("hello" as string) !== "world");
     `,
     expectedOutput: 'true\ntrue\ntrue\ntrue\n'
   }),

@@ -17,13 +17,13 @@ export default defineConfig({
     
     // Massively increase concurrent test execution to saturate all cores
     // Each test spawns 3 processes (node + gc + ownership), so we need high concurrency
-    maxConcurrency: 10, // Balanced: proper isolation with --outDir, but limited by tsx/zig resource usage
+    maxConcurrency: 10, // Limited by tsx/zig resource usage
     
     // File-level parallelism
     fileParallelism: true,
     
     // Test configuration
-    testTimeout: 60000, // 60 seconds per test (C++ compilation can be slow)
+    testTimeout: 180000, // C++ compilation can be slow, and many run at once
     hookTimeout: 10000, // 10 seconds for setup/teardown
     
     // Include only equivalence tests
