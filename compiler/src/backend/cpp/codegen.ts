@@ -953,6 +953,17 @@ export class CppCodegen {
     return held.startsWith('std::optional<') || held.startsWith('gs::Maybe<');
   }
 
+  /** `return null`, `return undefined` or `return;` where there may be a value: an async function still has to say so */
+  private returnsNothing(): string {
+    const returns = this.currentFunctionReturnType;
+    if (this.isGeneratorContext) return 'co_return;';
+    const given = !this.isAsyncContext ? returns : returns?.kind === 'promise' ? returns.resultType : null;
+    const keyword = this.isAsyncContext ? 'co_return' : 'return';
+    if (!given || this.isVoidType(given)) return `${keyword};`;
+    const held = this.generateCppType(given);
+    return `${keyword} ${held.endsWith('*') ? 'nullptr' : `${held}()`};`;
+  }
+
   /** The absence of a value of the type */
   private absentOf(type: IRType): string {
     const held = this.generateCppType(type);
@@ -1409,13 +1420,12 @@ export class CppCodegen {
           
           // For void async functions, don't emit nullptr/undefined
           if (this.isAsyncContext && (valueCode === 'nullptr' || valueCode === 'undefined')) {
-            this.emit(`${returnKeyword};`);
+            this.emit(this.returnsNothing());
           } else {
             this.emit(`${returnKeyword} ${valueCode};`);
           }
         } else {
-          const returnKeyword = this.isAsyncContext || this.isGeneratorContext ? 'co_return' : 'return';
-          this.emit(`${returnKeyword};`);
+          this.emit(this.returnsNothing());
         }
         break;
       
@@ -1627,10 +1637,12 @@ export class CppCodegen {
         
         const capture = stmt.byReference ? '&' : this.captureList(captures);
         // One that calls itself is handed itself, under its own name
+        // (and a coroutine reads its captures from the closure, which has to outlive the call)
+        const [open, close] = stmt.async ? ['gs::asyncClosure(', ')'] : ['', ''];
         this.emit(stmt.recursive
-          ? `auto ${funcName} = gs::Recursive([${capture}](const auto& ${funcName}` +
+          ? `auto ${funcName} = ${open}gs::Recursive([${capture}](const auto& ${funcName}` +
             `${params && ', '}${params}) -> ${returnType} {`
-          : `auto ${funcName} = [${capture}](${params}) -> ${returnType} {`);
+          : `auto ${funcName} = ${open}[${capture}](${params}) -> ${returnType} {`);
         
         this.indent++;
         const outerReturnType = this.currentFunctionReturnType;
@@ -1641,12 +1653,12 @@ export class CppCodegen {
         // Generate function body statements. The function may outlive a lock
         const outerLocks = this.locks;
         this.locks = [];
-        this.generateStatements(stmt.body.statements);
+        this.generateFunctionBody(stmt.body, stmt.async);
         this.locks = outerLocks;
         
         this.currentFunctionReturnType = outerReturnType;
         this.indent--;
-        this.emit(stmt.recursive ? '});' : '};');
+        this.emit(stmt.recursive ? `})${close};` : `}${close};`);
         break;
       }
     }

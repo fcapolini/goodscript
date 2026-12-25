@@ -1325,6 +1325,26 @@ export class IRLowering {
     return statements;
   }
 
+  /** Can a function that gives a value come to its end without a return, which gives undefined? */
+  private endsUndefined(node: ts.Node): boolean {
+    return !!(node.flags & ts.NodeFlags.HasImplicitReturn) && this.mayGiveUndefined(node);
+  }
+
+  /** Does it have a `return;` where others give a value? */
+  private returnsBare(node: ts.FunctionLikeDeclaration): boolean {
+    const bare = (n: ts.Node): boolean => ts.isReturnStatement(n) ? !n.expression
+      : !ts.isFunctionLike(n) && !ts.isClassLike(n) && !!ts.forEachChild(n, bare);
+    return !!node.body && ts.isBlock(node.body) && bare(node.body) && this.mayGiveUndefined(node);
+  }
+
+  private mayGiveUndefined(node: ts.Node): boolean {
+    if (!ts.isFunctionLike(node) || ts.isConstructorDeclaration(node) || (node as ts.FunctionLikeDeclaration).asteriskToken) return false;
+    const signature = this.typeChecker.getSignatureFromDeclaration(node);
+    const given = signature && this.typeChecker.getReturnTypeOfSignature(signature);
+    const held = given && (this.typeChecker.getAwaitedType(given) ?? given);
+    return !!held?.isUnion() && held.types.some(t => t.flags & ts.TypeFlags.Undefined);
+  }
+
   /**
    * Lower a function body to AST-level IR statements
    */
@@ -1343,6 +1363,7 @@ export class IRLowering {
     if (owner && ts.isFunctionLike(owner)) statements.push(...this.parameterPrologue(owner, sourceFile));
 
     statements.push(...this.lowerStatements(without ? node.statements.filter(s => s !== without) : node.statements));
+    if (this.endsUndefined(owner)) statements.push(stmts.return(undefined));
     this.declaredVariables = outer;
 
     return this.builder.functionBody(statements);
@@ -3964,7 +3985,9 @@ export class IRLowering {
 
     // C++ cannot work out the type of a closure that calls itself
     const self = selfReference(node, this.typeChecker);
-    const returnType = self || isAsync
+    // (nor what one gives that sometimes returns nothing)
+    const saysType = !!self || isAsync || !node.type && (this.endsUndefined(node) || this.returnsBare(node));
+    const returnType = saysType
       ? this.lowerReturnType(node, sourceFile)
       : this.lowerTypeNode(node.type, sourceFile);
 
@@ -4006,7 +4029,7 @@ export class IRLowering {
     const functionType = types.function(paramTypes, returnType);
 
     const lambda = expr.lambda(
-      params, body, captures, functionType, node.type || self || isAsync ? returnType : undefined, isAsync,
+      params, body, captures, functionType, node.type || saysType ? returnType : undefined, isAsync,
       byReference
     );
     return {

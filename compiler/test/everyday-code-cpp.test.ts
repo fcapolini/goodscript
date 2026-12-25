@@ -470,6 +470,39 @@ type U = { y: number | undefined }; type B = { y: number | null | undefined }; c
   'null and undefined in an object written as JSON': `
 type U = { y: number | undefined; tags: (string | null)[] }; const u: U = { y: undefined, tags: [null] }; console.log(u, JSON.stringify(u), [u]); const f = (p: { y: number | undefined; tags: (string | null)[] }): void => console.log(p); f(u); f({ y: 1, tags: ['a', null] });`,
 
+  'null and undefined returned by async functions': `
+class P { n = 1; } async function p(b: boolean): Promise<P | null> { if (b) return new P(); return null; } p(false).then(v => console.log(v)); p(true).then(v => console.log(v ? v.n : 0));`,
+
+  'null and undefined returned by async functions (2)': `
+async function p(): Promise<number | undefined> { return undefined; } p().then(v => console.log(v)); const q = async (): Promise<number[] | null> => null; q().then(v => console.log(v)); const r = async (): Promise<string | number | null> => { return null; }; r().then(v => console.log(v));`,
+
+  'null and undefined returned by async functions (3)': `
+const tick = (): Promise<void> => new Promise(r => setTimeout(r, 1)); async function a(n: number): Promise<number | undefined> { if (n > 0) return n; } async function b(n: number): Promise<string | undefined> { await tick(); if (n > 0) return 's' + n; return; } class K { v: number | null = null; async get(k: boolean): Promise<number | null> { await tick(); if (!k) return null; return this.v ?? 3; } async none(): Promise<void> { return; } }
+async function main(): Promise<void> { console.log(await a(1), await a(0), await b(2), await b(0)); const k = new K(); console.log(await k.get(true), await k.get(false)); await k.none(); try { const x = await (async (): Promise<string | null> => { try { return null; } finally { console.log('f'); } })(); console.log(x === null); } catch { console.log('no'); } const all = await Promise.all([a(0), a(5)]); console.log(all); function s(n: number): number | undefined { if (n > 0) return n; } console.log(s(1), s(0)); } main();`,
+
+  'functions that end without a return': `
+class P { n = 1; } function s(n: number): number | undefined { if (n > 0) return n; } function p(b: boolean): P | undefined { if (b) return new P(); } class K { m(n: number): string | undefined { if (n) return 'x'; } } const a = (n: number): number | undefined => { if (n) return n; }; console.log(s(1), s(0), p(false) === undefined, new K().m(0), a(0));`,
+
+  'functions that end without a return (2)': `
+class P { n = 1; } function bare(n: number): number | undefined { if (n > 5) return; return n; } const inf = (n: number) => { if (n > 1) return 'big'; }; function inf2(n: number) { if (n > 1) return n; } type Sh = 'a' | 'b'; function ex(s: Sh): number { switch (s) { case 'a': return 1; case 'b': return 2; } } function w(xs: number[]): P | undefined { for (const x of xs) { if (x > 2) return new P(); } } function u(n: number): string | number | undefined { if (n === 1) return 's'; if (n === 2) return 2; } const found = [1, 2, 3].map(n => { if (n > 2) return n; }); function th(n: number): number | undefined { try { if (n) return n; } catch { return 0; } }
+console.log(bare(9), bare(1), inf(0), inf(2), inf2(0), inf2(3), ex('b'), w([1]), w([3])?.n, u(0), u(1), u(2), found, th(0), th(4));`,
+
+  'functions that end without a return (3)': `
+type S = { a: number } | undefined; function st(n: number): S { if (n) return { a: n }; } function arr(n: number): number[] | undefined { if (n) return [n]; } function nul(n: number): string | null | undefined { if (n) return null; } function v(n: number): void { if (n) return; console.log('v'); } const cb = (f: (n: number) => number | undefined): void => console.log(f(0), f(1)); cb(n => { if (n) return n; }); cb(function (n) { if (n) return n; }); console.log(st(0), st(1)?.a, arr(0), arr(2), nul(0) === undefined); v(1); v(0); class G<T> { items: T[] = []; first(): T | undefined { for (const i of this.items) return i; } get last(): T | undefined { if (this.items.length > 0) return this.items[this.items.length - 1]; } } const g = new G<string>(); console.log(g.first(), g.last); g.items.push('q'); console.log(g.first(), g.last);`,
+
+  'functions that end without a return (4)': `
+const f = (n: number) => { if (n > 1) return; return n; }; console.log(f(2), f(1)); const g = [1, 2].map(n => { if (n > 1) return; return 'x'; }); console.log(g); [1].forEach(n => { if (n) return; console.log(n); });`,
+
+  'functions declared inside async ones': `
+const tick = (n: number): Promise<number> => new Promise(r => setTimeout(() => r(n), 1));
+async function main(): Promise<void> { const names = ['a', 'b']; function label(i: number): string { for (const n of names) if (n === names[i]) return n; return '?'; } function fact(n: number): number { return n < 2 ? 1 : n * fact(n - 1); } async function twice(n: number): Promise<number> { return (await tick(n)) * 2; } function log(s: string): void { if (!s) return; console.log(s); } console.log(label(1), label(5), fact(5), await twice(4)); log('x'); log(''); const g = (n: number): number | null => { if (n) return n; return null; }; console.log(g(1), g(0)); } main();
+function sync(): number { async function later(): Promise<void> { await tick(1); console.log('later'); } later(); return 1; } console.log(sync());`,
+
+  'async functions that outlive the one they are in': `
+const tick = (n: number): Promise<number> => new Promise(r => setTimeout(() => r(n), 1));
+function outer(k: string): void { let count = 0; const parts = [k]; async function inner(n: number): Promise<string | null> { count++; const got = await tick(n); parts.push(String(got)); if (n > 2) return null; return parts.join('+') + k + count; } inner(1).then(v => console.log(v)); inner(3).then(v => console.log(v)); } outer('zz');
+function rec(): void { const base = 'b'; async function down(n: number): Promise<string> { if (n === 0) return base; await tick(n); return (await down(n - 1)) + n; } down(3).then(v => console.log(v)); } rec();`,
+
   'types of several kinds, written in any order': `
 class H { v: Record<string, number | string>; constructor(v: Record<string, number | string>) { this.v = v; } } console.log(new H({ s: 'x' }).v); const a: (boolean | string | number)[] = ['q', 1, true]; function f(xs: (number | boolean | string)[]): number { xs.push(2); return xs.length; } console.log(f(a), a); class P { n = 1; } class Q { z = 'z'; } const m = new Map<string, Q | P>(); m.set('p', new P()); function g(x: Map<string, P | Q>): string { const v = x.get('p'); return v instanceof P ? 'P' : 'Q'; } console.log(g(m)); const u: (null | string[] | number)[] = [1, ['s'], null]; function h(x: (number | null | string[])[]): string { return JSON.stringify(x); } console.log(h(u)); let w: string | number | undefined; console.log(w); w = 5; console.log(w);`,
 };
