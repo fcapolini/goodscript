@@ -445,6 +445,31 @@ let n = 0; const next = (): number => ++n; class B { b = next(); } class D exten
   'the defaults of a constructor and the values of the fields (2)': `
 class A { constructor(public a = 1, public b = a + 1, readonly c = b * 2) { console.log(a, b, c); } } console.log(new A().c, new A(5).b, new A(1, 1).c); let n = 0; const id = (): number => ++n; class U { constructor(public id1 = id(), public id2 = id1 * 10 + id()) {} } const u = new U(); console.log(u.id1, u.id2, n); class W { list: number[] = []; readonly at = id(); constructor(public w = id(), w2 = w + id()) { this.list.push(w, w2); } } const w = new W(); console.log(w.at, w.w, w.list, Object.keys(w)); class K { constructor(private readonly opts: { x: number } = { x: 1 }) {} get x(): number { return this.opts.x; } } console.log(new K().x, new K({ x: 3 }).x);`,
 
+  'null and undefined, printed alone and in arrays': `
+class P { n = 1; } const p: P | null = null as P | null; const q: P | undefined = undefined as P | undefined; console.log(p, q, \`\${p} \${q}\`);
+const xs: (number | null)[] = [1, null]; const ys: (number | undefined)[] = [1, undefined]; console.log(xs, ys, JSON.stringify(xs), JSON.stringify(ys), xs.join(), xs[1], ys[1]);`,
+
+  'null and undefined in objects that hold objects': `
+type A = { x?: number; y: number | undefined }; type B = { x?: number; y: number | null | undefined }; const a: A = { y: undefined }; const b: B = a; console.log(a, b.y === undefined); const o = { y: undefined as number | undefined, z: null as string | null }; const f = (p: { y: number | null | undefined }): boolean => p.y === undefined; console.log(f(o), f(a), o); const as: A[] = [a]; console.log(as.length, as[0]);
+interface Tree { v: number | null; kids: (Tree | null)[]; up: Tree | undefined } const t: Tree = { v: null, kids: [null], up: undefined }; const r: Tree = { v: 1, kids: [t, null], up: t }; console.log(r); console.log(JSON.stringify(r)); console.log(t.up, t.kids[0], t.kids[5]);`,
+
+  'null and undefined in arrays, maps, sets and tuples': `
+const n: (string | null)[][] = [['a', null], [null]]; console.log(n, n[1], n[0][1], n[7]); const m = new Map<string | null, (number | undefined)[]>([[null, [undefined, 1]]]); console.log(m); const s = new Set<number | null>([1, null]); console.log(s); const tp: [string | null, number | undefined] = [null, undefined]; console.log(tp); const mm: Map<string, { a: string | null }> = new Map(); mm.set('k', { a: null }); console.log(mm, mm.get('k')); for (const [k, v] of m) console.log(k, v); for (const e of n[0]) console.log(e); n[0].forEach((e, i) => console.log(i, e)); console.log(n[0].map(e => e), n[0].filter(e => e === null), [...n[0]], n[0].indexOf(null)); const fd = [1, 2].find(x => x > 5); console.log(fd, [fd]); let x: number[] | null = null as number[] | null; console.log(x, \`\${x}\`, [x]); class G<T> { constructor(public v: T) {} } const gg: G<string | null> = new G<string | null>(null); console.log(gg, gg.v); const none = (): string | null => null; async function p(): Promise<string | null> { return none(); } p().then(v => console.log(v, [v]));`,
+
+  'null and undefined in the fields of classes': `
+class N { next: N | null = null; prev: N | undefined; tag?: string; m = new Map<string, number | null>([['z', null]]); list: (N | null)[] = [null]; constructor(public p: string | undefined, public q: number | null) {} } const k = new N(undefined, null); k.next = new N('p', 2); console.log(k); console.log(k.next.next, k.prev, k.tag, k.p, k.q, \`\${k.prev} \${k.next.next} \${k.p}\`, JSON.stringify(k)); const u: (N | number | null)[] = [null, 3]; console.log(u, u[0]); interface I { a: number | null } class Im implements I { a: number | null = null; b: string | undefined = undefined; } const i: I = new Im(); console.log(i, [i]); const g = (v: string | null | undefined): void => console.log(v ?? 'none', v === undefined || v === null); g(null); g(undefined); console.log(null, undefined, { a: null });`,
+
+  'objects that say undefined, given where null may be too': `
+type U = { y: number | undefined }; type N = { y: number | null }; type B = { y: number | null | undefined };
+const u: U = { y: undefined }; const n: N = { y: null }; const b: B = u; const c: B = n; console.log(b.y === undefined, c.y === null);
+const f = (p: B): boolean => p.y === null; console.log(f(n), f(u) || true); function g(): B { return u; } console.log(g().y === undefined);`,
+
+  'lists of objects that say undefined, given where null may be too': `
+type U = { y: number | undefined }; type B = { y: number | null | undefined }; const us: U[] = [{ y: 1 }]; const bs: B[] = us; console.log(bs.length); const h = (q: B[]): number => q.length; console.log(h(us)); let v: B | null = null; const u: U = { y: 7 }; v = u; console.log(v.y); class K { b: B = { y: 1 }; } const k = new K(); k.b = u; console.log(k.b.y);`,
+
+  'null and undefined in an object written as JSON': `
+type U = { y: number | undefined; tags: (string | null)[] }; const u: U = { y: undefined, tags: [null] }; console.log(u, JSON.stringify(u), [u]); const f = (p: { y: number | undefined; tags: (string | null)[] }): void => console.log(p); f(u); f({ y: 1, tags: ['a', null] });`,
+
   'types of several kinds, written in any order': `
 class H { v: Record<string, number | string>; constructor(v: Record<string, number | string>) { this.v = v; } } console.log(new H({ s: 'x' }).v); const a: (boolean | string | number)[] = ['q', 1, true]; function f(xs: (number | boolean | string)[]): number { xs.push(2); return xs.length; } console.log(f(a), a); class P { n = 1; } class Q { z = 'z'; } const m = new Map<string, Q | P>(); m.set('p', new P()); function g(x: Map<string, P | Q>): string { const v = x.get('p'); return v instanceof P ? 'P' : 'Q'; } console.log(g(m)); const u: (null | string[] | number)[] = [1, ['s'], null]; function h(x: (number | null | string[])[]): string { return JSON.stringify(x); } console.log(h(u)); let w: string | number | undefined; console.log(w); w = 5; console.log(w);`,
 };

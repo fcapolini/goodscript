@@ -9,7 +9,7 @@ import { bundleModules, type Segment } from './bundle.js';
 import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, recordValue, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
-import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor } from '../ir/types.js';
+import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
 import {
@@ -1083,7 +1083,8 @@ export class IRLowering {
         const isReadonly = member.modifiers?.some(m => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false;
         const initializer = member.initializer ? this.lowerExpression(member.initializer, sourceFile, fieldType) : undefined;
         const isOptional = !!member.questionToken;
-        fields.push({ name: fieldName, type: fieldType, isReadonly, isOptional, initializer });
+        fields.push({ name: fieldName, type: fieldType, isReadonly, isOptional, initializer,
+          ...this.nothingField(this.typeChecker.getTypeAtLocation(member), isOptional) });
       } else if (ts.isConstructorDeclaration(member)) {
         const params = this.lowerParams(member, sourceFile);
         // A leading super(...) becomes the base class initializer
@@ -1120,6 +1121,7 @@ export class IRLowering {
             type,
             isReadonly: p.modifiers?.some(m => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false,
             isOptional: !!p.questionToken,
+            ...this.nothingField(this.typeChecker.getTypeAtLocation(p), !!p.questionToken),
             initializer: initializer ?? (p.initializer ? undefined : { kind: 'identifier', name, type }),
           });
         });
@@ -1184,7 +1186,8 @@ export class IRLowering {
       if (ts.isPropertySignature(member)) {
         const propName = member.name.getText(sourceFile);
         const propType = this.lowerDeclared(member, sourceFile);
-        properties.push({ name: propName, type: propType, ...(member.questionToken ? { optional: true } : {}) });
+        properties.push({ name: propName, type: propType, ...(member.questionToken ? { optional: true } : {}),
+          ...this.nothingField(this.typeChecker.getTypeAtLocation(member), !!member.questionToken) });
       } else if (ts.isMethodSignature(member)) {
         const methodName = member.name.getText(sourceFile);
         const params = this.lowerParams(member, sourceFile);
@@ -2132,6 +2135,7 @@ export class IRLowering {
           name: ssaExpr.name,
           ...(ssaExpr.ofModule ? { ofModule: true } : {}),
           ...(ssaExpr.typeArgs ? { typeArgs: ssaExpr.typeArgs } : {}),
+          ...(ssaExpr.nothing ? { nothing: ssaExpr.nothing } : {}),
           type: ssaExpr.type,
         };
       
@@ -2346,6 +2350,52 @@ export class IRLowering {
     return has(ts.TypeFlags.Null) && !has(ts.TypeFlags.Undefined);
   }
 
+  /** What nothing is written as in a value of the type, and in what it holds */
+  private nothingOf(type: ts.Type, depth = 0): Nothing | undefined {
+    if (depth > 4 || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
+    const parts = type.isUnion() ? type.types : [type];
+    const has = (flag: ts.TypeFlags) => parts.some(t => t.flags & flag);
+    const [isNull, isUndefined] = [has(ts.TypeFlags.Null), has(ts.TypeFlags.Undefined | ts.TypeFlags.Void)];
+    const own = isNull === isUndefined ? undefined : isNull ? 'null' as const : 'undefined' as const;
+    const held = parts.map((t): Array<Nothing | undefined> | undefined => {
+      const inside = (types: readonly ts.Type[]) => types.map(e => this.nothingOf(e, depth + 1));
+      if (this.typeChecker.isArrayType(t) || this.typeChecker.isTupleType(t) ||
+          ['Map', 'Set'].includes(t.symbol?.name ?? '') && !!t.symbol.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+        return inside(this.typeChecker.getTypeArguments(t as ts.TypeReference));
+      }
+      const entry = recordValue(t);
+      return entry && inside([entry]);
+    }).filter((of): of is Array<Nothing | undefined> => !!of);
+    // (of several containers, only what is so in each)
+    const of = held.length > 0 && held.every(h => JSON.stringify(h) === JSON.stringify(held[0])) && held[0].some(n => n) ? held[0] : undefined;
+    return own || of ? { ...(own && { own }), ...(of && { of }) } : undefined;
+  }
+
+  /** The same for a field: only where it is not what a field says anyway */
+  private nothingField(type: ts.Type, optional: boolean): { nothing?: Nothing } {
+    const nothing = this.nothingOf(type);
+    const own = optional || nothing?.own === 'null' ? undefined : nothing?.own;
+    return own || nothing?.of ? { nothing: { ...(own && { own }), ...(nothing?.of && { of: nothing.of }) } } : {};
+  }
+
+  /** What console.log is given, told what nothing in it is written as */
+  private toldNothing(node: ts.Expression, value: IRExpr, type: ts.Type, sourceFile: ts.SourceFile): IRExpr {
+    const nothing = this.nothingOf(type);
+    // (a null written out says so by itself)
+    if (!nothing || value.kind === 'literal' && (value.value !== null || nothing.own === 'null')) return value;
+    const result = types.void();
+    const told = (args: IRExpr[], says = nothing) => expr.call(
+      { ...expr.variable('gs::shown', 0, types.function(args.map(a => a.type), result)), nothing: says } as IRExpr, args, result);
+    // (an element may not be there at all, which its type does not say)
+    if (!ts.isElementAccessExpression(node) || nothing.own !== 'null') return told([value]);
+    const held = node.questionDotToken ? undefined : this.elementsHeld(node);
+    if (!held || !isRepeatable(node)) return nothing.of ? told([value], { of: nothing.of }) : value;
+    const object = this.lowerExpr(node.expression, sourceFile);
+    const index = this.lowerIndex(node, object, sourceFile);
+    const missing = expr.variable('gs::absentIn', 0, types.function([object.type, index.type], types.boolean()));
+    return told([value, expr.call(missing, [object, index], types.boolean())]);
+  }
+
   /** The type a variable or field is declared with, and of anything else the one it has */
   private declaredTypeOf(node: ts.Expression): ts.Type {
     while (ts.isParenthesizedExpression(node)) node = node.expression;
@@ -2381,8 +2431,12 @@ export class IRLowering {
     const known = this.isJoinedAsText(node) ? this.asHeld(value) : value;
     const held = shown === 'printed' || this.hasText(known.type) ? known : value;
     const type = held === value ? this.typeChecker.getTypeAtLocation(node) : this.declaredTypeOf(node);
-    const found = this.saysNull(node, this.printed(this.orMissing(node, held, sourceFile, true)), type, sourceFile);
-    if (shown !== 'string') return found;
+    const said = this.printed(this.orMissing(node, held, sourceFile, true));
+    const found = this.saysNull(node, said, type, sourceFile, shown === 'string');
+    if (shown !== 'string') {
+      while (ts.isParenthesizedExpression(node)) node = node.expression;
+      return found === said ? this.toldNothing(node, said, type, sourceFile) : found;
+    }
     // (made a string here, so that + knows it is joining strings, and how a tuple with a rest is to be read)
     const absent = found.type.kind === 'union' && found.type.types.some(isAbsentType);
     return absent || found.type.kind === 'tuple' && found.type.rest ? this.convertToString(found) : found;
@@ -2392,7 +2446,7 @@ export class IRLowering {
    * The text of a string, number or boolean that may be null and not undefined: an empty one
    * is written as "null"
    */
-  private saysNull(node: ts.Expression, value: IRExpr, type: ts.Type, sourceFile: ts.SourceFile): IRExpr {
+  private saysNull(node: ts.Expression, value: IRExpr, type: ts.Type, sourceFile: ts.SourceFile, asText: boolean): IRExpr {
     while (ts.isParenthesizedExpression(node)) node = node.expression;
     // (an element may not be there at all, which its type does not say)
     if (value.kind === 'literal' || ts.isElementAccessExpression(node)) return value;
@@ -2415,9 +2469,13 @@ export class IRLowering {
       }
     }
 
-    if (!this.isAbsentAsNull(type)) return value;
-    if (!this.isOptionalValue(value.type) || !isSimple(value.type)) return value;
-    return call('gs::orNull', [value]);
+    const own = this.nothingOf(type)?.own;
+    if (own === 'null' && this.isOptionalValue(value.type) && isSimple(value.type)) return call('gs::orNull', [value]);
+    // An object or a container made into text
+    if (asText && own && !isSimple(value.type) && this.hasText(value.type) && !isAbsentType(value.type)) {
+      return call(own === 'null' ? 'gs::textOrNull' : 'gs::textOrUndefined', [value]);
+    }
+    return value;
   }
 
   /**
@@ -5641,7 +5699,8 @@ export class IRLowering {
       return types.struct((typeNode.members as ts.NodeArray<ts.PropertySignature>).map(member => {
         const type = this.lowerTypeNode(member.type, sourceFile);
         const name = ts.isStringLiteral(member.name) ? member.name.text : member.name.getText(sourceFile);
-        return member.questionToken ? { name, type: optionalOf(type), optional: true } : { name, type };
+        const nothing = this.nothingField(this.typeChecker.getTypeAtLocation(member), !!member.questionToken);
+        return member.questionToken ? { name, type: optionalOf(type), optional: true, ...nothing } : { name, type, ...nothing };
       }));
     }
     if (ts.isTypeLiteralNode(typeNode) && this.typeChecker) {
@@ -6132,6 +6191,7 @@ export class IRLowering {
               name: prop.getName(),
               type: this.convertTsTypeToIRType(propType, visited),
               ...(prop.flags & ts.SymbolFlags.Optional && { optional: true }),
+              ...this.nothingField(propType, !!(prop.flags & ts.SymbolFlags.Optional)),
             };
           });
           return types.struct(fields);

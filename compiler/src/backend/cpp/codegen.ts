@@ -28,7 +28,7 @@ import type {
   IRStatement,
   IRExpression,
 } from '../../ir/types.js';
-import { Ownership, PrimitiveType, BinaryOp, UnaryOp, type IRLiteral } from '../../ir/types.js';
+import { Ownership, PrimitiveType, BinaryOp, UnaryOp, type IRLiteral, type Nothing } from '../../ir/types.js';
 import { types } from '../../ir/builder.js';
 
 type MemoryMode = 'ownership' | 'gc';
@@ -155,13 +155,21 @@ const isOneOfSeveral = (type: IRType): boolean => type.kind === 'union' &&
 /** What a template string writes of an instance, asked of whatever class it is of */
 const TEXT_MEMBER = 'virtual gs::String gs_text() const { return gs::String::ofObject(this); }';
 
+/** What two types both say of nothing */
+function sharedNothing(a: Nothing | undefined, b: Nothing | undefined): Nothing | undefined {
+  if (!a || !b) return undefined;
+  const own = a.own === b.own ? a.own : undefined;
+  const of = a.of && b.of && a.of.length === b.of.length ? a.of.map((n, i) => sharedNothing(n, b.of![i])) : undefined;
+  return own || of?.some(n => n) ? { ...(own && { own }), ...(of && { of }) } : undefined;
+}
+
 export class CppCodegen {
   private mode: MemoryMode;
   private sourceMap = false;
   private indent = 0;
   private output: string[] = [];
   private currentNamespace: string[] = [];
-  private structRegistry = new Map<string, { name: string; fields: Array<{ name: string; type: IRType }> }>();
+  private structRegistry = new Map<string, { name: string; fields: Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }> }>();
   private structCounter = 0;
   private isGeneratorContext = false; // in a function*, where return is co_return too
   private atModuleScope = false;
@@ -2351,6 +2359,9 @@ export class CppCodegen {
           const alternative = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::${expr.callee.name.slice(3)}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
         }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs::shown') {
+          return `gs::shown<${this.nothingText(expr.callee.nothing)}>(${expr.arguments.map(a => this.generateExpression(a)).join(', ')})`;
+        }
         if (expr.callee.kind === 'identifier' && ['gs::valuesOf', 'gs::entriesOf'].includes(expr.callee.name)) {
           return `${expr.callee.name}<${this.generateCppType(expr.callee.typeArgs![0])}>(${this.generateExpression(expr.arguments[0])})`;
         }
@@ -3887,7 +3898,7 @@ export class CppCodegen {
    * Get or create a struct type name for a set of fields.
    * Returns the C++ type name.
    */
-  private getOrCreateStructType(fields: Array<{ name: string; type: IRType; optional?: boolean }>): string {
+  private getOrCreateStructType(fields: Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }>): string {
     // Create a canonical key from sorted field names and types
     const key = fields
       // (b?: T and b: T | null are held alike, and are written differently)
@@ -3900,11 +3911,24 @@ export class CppCodegen {
     if (!structInfo) {
       // Generate new struct name
       const structName = `AnonymousStruct${this.structCounter++}`;
-      structInfo = { name: structName, fields };
+      structInfo = { name: structName, fields: fields.map(f => ({ ...f })) };
       this.structRegistry.set(key, structInfo);
+    } else {
+      // ({ y: T | undefined } and { y: T | null } are one struct, as either may be given where both are
+      // allowed: it says of a field only what is so in each)
+      for (const held of structInfo.fields) {
+        held.nothing = sharedNothing(held.nothing, fields.find(f => f.name === held.name)?.nothing);
+      }
     }
-    
+
     return structInfo.name;
+  }
+
+  /** What nothing is written as, as the type the runtime takes it by */
+  private nothingText(nothing: Nothing | undefined): string {
+    if (!nothing) return 'gs::Unsaid';
+    const own = { null: 'Null', undefined: 'Undefined', unsaid: 'Unsaid' }[nothing.own ?? 'unsaid'];
+    return `gs::Says<${[`gs::Nothing::${own}`, ...(nothing.of ?? []).map(n => this.nothingText(n))].join(', ')}>`;
   }
 
   private heldMembers(fields: Array<{ name: string; optional?: boolean }>): string[] {
@@ -3920,11 +3944,11 @@ export class CppCodegen {
   }
 
   /** `JSON.stringify` of an object: its fields by name, written by a member the object has */
-  private jsonMember(fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, ofStruct: boolean, virtual: boolean): string[] {
+  private jsonMember(fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean; nothing?: Nothing }>, ofStruct: boolean, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}gs::String gs_json() const {`, '  std::string out = "{";', '  bool first = true;'];
     for (const field of fields) {
       if (field.type.kind === 'function') continue;
-      const omitted = field.optional || field.isOptional;
+      const omitted = field.optional || field.isOptional || field.nothing?.own === 'undefined';
       lines.push(`  gs::JSON::field(out, first, ${JSON.stringify(field.name)}, ${ofStruct ? '' : 'this->'}${this.fieldName(field.name, ofStruct)}, ${!!omitted});`);
     }
     lines.push('  out += "}";', '  return gs::String(out);', '}');
@@ -3932,13 +3956,14 @@ export class CppCodegen {
   }
 
   /** What `console.log` writes of an object: its fields, after the name of its class */
-  private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean }>, ofStruct: boolean, virtual: boolean): string[] {
+  private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean; nothing?: Nothing }>, ofStruct: boolean, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}std::string gs_inspect(gs::Inspector& in, int depth) const {`,
       `  return in.object(${JSON.stringify(shownName(name))}, depth, [&](gs::Inspector::Entries& out) {`];
     for (const field of fields) {
       // (a class has all its fields, and one never given a value is undefined; a plain object has not)
-      const nothing = !(field.optional || field.isOptional) ? 'Null' : name && field.isOptional ? 'Undefined' : 'Omit';
-      lines.push(`    in.field(out, ${JSON.stringify(field.name)}, ${ofStruct ? '' : 'this->'}${this.fieldName(field.name, ofStruct)}, depth, gs::Inspector::Nothing::${nothing});`);
+      const nothing = !(field.optional || field.isOptional) ? (field.nothing?.own === 'undefined' ? 'Undefined' : 'Null') : name && field.isOptional ? 'Undefined' : 'Omit';
+      const says = field.nothing?.of ? `.template field<${this.nothingText(field.nothing)}>` : '.field';
+      lines.push(`    in${says}(out, ${JSON.stringify(field.name)}, ${ofStruct ? '' : 'this->'}${this.fieldName(field.name, ofStruct)}, depth, gs::Nothing::${nothing});`);
     }
     lines.push('  });', '}');
     return lines;

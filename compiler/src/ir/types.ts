@@ -26,7 +26,7 @@ export type IRType =
   // (settled marks what Promise.allSettled gives, which the runtime has a type for)
   // (an optional field that was left out is not a property of the object; any other is, if it holds null;
   // runtime names a struct the runtime declares, such as what FileSystem.stat gives)
-  | { kind: 'struct'; fields: Array<{ name: string; type: IRType; optional?: boolean }>; ownership: Ownership; settled?: IRType; runtime?: string }
+  | { kind: 'struct'; fields: Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }>; ownership: Ownership; settled?: IRType; runtime?: string }
   | { kind: 'array'; element: IRType; ownership: Ownership }
   // (record marks `{ [key: string]: V }`, held as a Map and written as the object it is)
   | { kind: 'map'; key: IRType; value: IRType; ownership: Ownership; record?: boolean }
@@ -172,12 +172,23 @@ export interface IRTypeAliasDecl {
 // Class Members
 // ============================================================================
 
+/**
+ * What nothing is written as. null and undefined are held as one, so which it was is taken from the
+ * TypeScript type: of the value itself, and of what a container holds (its element, its key and its
+ * value, or the elements of a tuple). Left out where the type does not say, or says nothing of it
+ */
+export interface Nothing {
+  own?: 'null' | 'undefined';
+  of?: Array<Nothing | undefined>;
+}
+
 export interface IRField {
   name: string;
   type: IRType;
   initializer?: IRExpression;  // AST-level expression for default value
   isReadonly: boolean;
   isOptional?: boolean;  // Declared with '?': starts out empty
+  nothing?: Nothing;
 }
 
 export interface IRMethod {
@@ -333,6 +344,7 @@ export interface IRVariable {
   version: number; // SSA version
   type: IRType;
   typeArgs?: IRType[]; // for a generic function being called
+  nothing?: Nothing; // for gs::shown
   source?: SourceLocation;
 }
 
@@ -504,7 +516,7 @@ export enum UnaryOp {
  */
 export type IRExpression =
   | { kind: 'literal'; value: number | string | boolean | null; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'identifier'; name: string; ofModule?: boolean; typeArgs?: IRType[]; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'identifier'; name: string; ofModule?: boolean; typeArgs?: IRType[]; nothing?: Nothing; type: IRType; location?: { line: number; column: number } }
   | { kind: 'binary'; operator: BinaryOp; left: IRExpression; right: IRExpression; ownWrites?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'unary'; operator: UnaryOp; operand: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'call'; callee: IRExpression; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }

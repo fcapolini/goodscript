@@ -14,12 +14,16 @@ This is by design.
 - `null === undefined` of two variables is true.
 - Passing `null` for a parameter with a default takes the default.
 - An optional field given `undefined` outright is taken as left out, so it is not among the object's keys.
-- A field typed `T | undefined` that holds nothing is written as `null`.
-- `console.log` writes `null` for some values that are `undefined`.
-- And `undefined` for some that are `null`: a `T | null` inside an array, object, map or set that is
-  printed whole, or read from an array by its index. Otherwise it is written as `null`, also where a
-  value typed `T | null` in fact holds `undefined` (an element past the end that was returned or kept
-  as one).
+- What nothing is printed as is taken from its type: `null` for a `T | null`, `undefined` for a
+  `T | undefined`. So it can be the other one than in Node where the type does not say:
+  - a type that allows both (`T | null | undefined`), also in an array: `const xs = [null, undefined]`
+    prints the same for each. `console.log([f(), g()])` goes by the type of each element;
+  - one shape of object used in a program both with a `T | null` and with a `T | undefined` field;
+  - values TypeScript calls `any`, such as those `Object.values` lists of some objects;
+  - a value typed `T | null` that in fact holds `undefined`, such as an element past the end that was
+    returned or kept as one: it is written as `null`.
+- `JSON.stringify` leaves out a field typed `T | undefined` that holds nothing, as JavaScript does, but
+  writes a value of a record typed so as `null`.
 
 ## Missing elements
 

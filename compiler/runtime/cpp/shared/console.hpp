@@ -36,6 +36,19 @@ private:
     return out;
   }
 
+  /** One whose type says what nothing is in it */
+  template<typename S, typename T>
+  static std::string text(const Shown<S, T>& shown) {
+    if (S::own != Nothing::Unsaid && isNothing(shown.value)) {
+      return S::own == Nothing::Null && !shown.missing ? "null" : "undefined";
+    }
+    if constexpr (std::is_same_v<S, Says<S::own>>) return text(shown.value);
+    else {
+      Inspector inspector;
+      return inspector.value<S>(shown.value, 0);
+    }
+  }
+
   /** One argument */
   template<typename T>
   static std::string text(const T& value) {

@@ -22,6 +22,12 @@ String orNull(const std::optional<std::optional<T>>& value) {
   return value ? orNull(*value) : String("undefined");  // the outer one: nothing was there at all
 }
 
+/** The same of an object or a container, held in whatever way */
+template <typename T>
+String textOrNull(const T& value) { return isNothing(value) ? String("null") : String::from(value); }
+template <typename T>
+String textOrUndefined(const T& value) { return isNothing(value) ? String("undefined") : String::from(value); }
+
 /** typeof of what may be null and not undefined */
 template <typename T>
 String typeOfOrNull(const T& value) {

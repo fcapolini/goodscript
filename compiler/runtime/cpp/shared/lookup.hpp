@@ -131,6 +131,16 @@ Value writeIn(const U& container, const K& key, Value value) {
   return value;
 }
 
+/** Is there nothing at that key, not even a null? */
+template<typename U, typename K>
+bool absentIn(const U& value, const K& key) {
+  bool there = false;
+  const auto look = [&](const auto& held) { there = lookup_detail::look(held, key, [](const auto&) {}); };
+  if constexpr (requires { value.valueless_by_exception(); } || requires { value.has_value(); }) lookup_detail::whichever(value, look);
+  else look(value);
+  return !there;
+}
+
 /** `v[k] === undefined` */
 template<typename U, typename K>
 bool missingIn(const U& value, const K& key) {

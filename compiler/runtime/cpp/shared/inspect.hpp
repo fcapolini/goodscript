@@ -44,8 +44,11 @@ public:
   using Entries = std::vector<std::string>;
 
   /** A value inside another one, where a string is quoted */
-  template<typename T>
+  template<typename S = Unsaid, typename T>
   std::string value(const T& v, int depth) {
+    if constexpr (S::own != Nothing::Unsaid) {
+      if (isNothing(v)) return S::own == Nothing::Null ? "null" : "undefined";
+    }
     if constexpr (std::is_same_v<T, bool>) return v ? "true" : "false";
     // an error of the program's own reads as other errors do
     else if constexpr (std::is_base_of_v<std::exception, T>) return std::string("[") + v.what() + "]";
@@ -56,18 +59,18 @@ public:
     }
     else if constexpr (std::is_same_v<T, String>) return quoted(v.toUtf8());
     else if constexpr (std::is_same_v<T, std::nullptr_t>) return "null";
-    else if constexpr (requires { v.has_value(); *v; }) return v.has_value() ? value(*v, depth) : "undefined";
+    else if constexpr (requires { v.has_value(); *v; }) return v.has_value() ? value<S>(*v, depth) : "undefined";
     else if constexpr (std::is_pointer_v<T>) return v ? value(*v, depth) : "null";
     else if constexpr (union_detail::is_smart_pointer<T>) return v ? value(*v, depth) : "null";
     else if constexpr (requires { v.gs_inspect(*this, depth); }) return v.gs_inspect(*this, depth);
     else if constexpr (requires { v.toISOString(); }) return v.toISOString().toUtf8();
     else if constexpr (requires { v.valueless_by_exception(); }) {
-      return std::visit([&](const auto& held) { return this->value(held, depth); }, v);
+      return std::visit([&](const auto& held) { return this->template value<S>(held, depth); }, v);
     }
-    else if constexpr (requires { T::isRecord; }) return record(v, depth);
-    else if constexpr (requires { v.slots(); v.live(0); }) return table(v, depth);
-    else if constexpr (requires { v.get_or_default(0); v.length(); }) return list(v, depth);
-    else if constexpr (requires { std::tuple_size<T>::value; }) return tuple(v, depth);
+    else if constexpr (requires { T::isRecord; }) return record<S>(v, depth);
+    else if constexpr (requires { v.slots(); v.live(0); }) return table<S>(v, depth);
+    else if constexpr (requires { v.get_or_default(0); v.length(); }) return list<S>(v, depth);
+    else if constexpr (requires { std::tuple_size<T>::value; }) return tuple<S>(v, depth);
     else if constexpr (requires { v.str(); }) return v.str() + "n";
     else if constexpr (requires { v.get_source(); v.get_flags(); }) return "/" + v.get_source().toUtf8() + "/" + v.get_flags().toUtf8();
     else if constexpr (requires { &T::operator(); }) return "[Function (anonymous)]";
@@ -90,10 +93,8 @@ public:
     return join(out, open, "}", depth);
   }
 
-  /** What a field that holds nothing is written as */
-  enum class Nothing { Omit, Null, Undefined };
-
-  template<typename T>
+  /** A field, with what is written when it holds nothing */
+  template<typename S = Unsaid, typename T>
   void field(Entries& out, const char* name, const T& v, int depth, Nothing nothing = Nothing::Omit) {
     if (isNothing(v)) {
       // (a field that holds nothing was never given one, unless its type says it has to be there)
@@ -103,7 +104,7 @@ public:
     indent_ += 2;
     std::string shown;
     if constexpr (requires { &T::operator(); }) shown = std::string("[Function: ") + name + "]";
-    else shown = value(v, depth + 1);
+    else shown = value<S>(v, depth + 1);
     indent_ -= 2;
     out.push_back(key(name) + ": " + shown);
   }
@@ -139,7 +140,7 @@ private:
     return plain ? name : quoted(name);
   }
 
-  template<typename A>
+  template<typename S, typename A>
   std::string list(const A& array, int depth) {
     int length = static_cast<int>(array.length());
     // (nothing is written as it is, however far down)
@@ -153,7 +154,7 @@ private:
       auto element = array.get_or_default(i);
       numbers = numbers && std::is_arithmetic_v<decltype(element)> && !std::is_same_v<decltype(element), bool>;
       indent_ += 2;
-      out.push_back(value(element, depth + 1));
+      out.push_back(value<HeldBy<0, S>>(element, depth + 1));
       indent_ -= 2;
     }
     if (length > 100) out.push_back("... " + std::to_string(length - 100) + " more item" + (length > 101 ? "s" : ""));
@@ -163,30 +164,31 @@ private:
     return join(out, "[", "]", depth, out.size() == entries);
   }
 
-  template<typename T>
+  template<typename S, typename T>
   std::string tuple(const T& items, int depth) {
     if (depth > 2) return "[Array]";
     current_ = depth;
     Entries out;
-    std::apply([&](const auto&... item) {
-      ((indent_ += 2, out.push_back(value(item, depth + 1)), indent_ -= 2), ...);
-    }, items);
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+      ((indent_ += 2, out.push_back(value<HeldBy<I, S>>(std::get<I>(items), depth + 1)), indent_ -= 2), ...);
+    }(std::make_index_sequence<std::tuple_size_v<T>>{});
     if (out.empty()) return "[]";
     return join(out, "[", "]", depth);
   }
 
   // a record is written as the object it is
-  template<typename R>
+  template<typename S, typename R>
   std::string record(const R& held, int depth) {
     return object("", depth, [&](Entries& out) {
       held.list([&](const auto& key, const auto& value) {
-        field(out, String::from(key).toUtf8().c_str(), value, depth, Nothing::Undefined);
+        using V = HeldBy<0, S>;
+        this->template field<V>(out, String::from(key).toUtf8().c_str(), value, depth, V::own == Nothing::Null ? Nothing::Null : Nothing::Undefined);
       });
     });
   }
 
   // a Map's slots are pairs, a Set's are its values
-  template<typename C>
+  template<typename S, typename C>
   std::string table(const C& held, int depth) {
     using Slot = std::remove_cvref_t<decltype(held.slot(0))>;
     constexpr bool pairs = requires(Slot s) { s.first; s.second; };
@@ -199,10 +201,10 @@ private:
       auto slot = held.slot(i);
       indent_ += 2;
       if constexpr (pairs) {
-        std::string k = value(slot.first, depth + 1);
-        out.push_back(k + " => " + value(slot.second, depth + 1));
+        std::string k = value<HeldBy<0, S>>(slot.first, depth + 1);
+        out.push_back(k + " => " + value<HeldBy<1, S>>(slot.second, depth + 1));
       } else {
-        out.push_back(value(slot, depth + 1));
+        out.push_back(value<HeldBy<0, S>>(slot, depth + 1));
       }
       indent_ -= 2;
     }

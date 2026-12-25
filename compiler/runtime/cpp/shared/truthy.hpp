@@ -66,6 +66,34 @@ template<typename T>
 constexpr bool holdsNothing = std::is_pointer_v<T> || requires(const T& value) { value.has_value(); } ||
   (!std::is_arithmetic_v<T> && !std::is_constructible_v<T, const char*> && requires(const T& value) { value == nullptr; });
 
+/** What to write for nothing, which null and undefined are held as alike. (An optional field that holds it is left out) */
+enum class Nothing { Unsaid, Null, Undefined, Omit };
+
+/** What a type says that nothing is, in a value and in what the value holds */
+template<Nothing Own, typename... Held>
+struct Says {
+  static constexpr Nothing own = Own;
+};
+using Unsaid = Says<Nothing::Unsaid>;
+
+namespace nothing_detail {
+template<std::size_t I, typename S> struct HeldBy { using type = Unsaid; };
+template<Nothing Own, typename First, typename... Rest> struct HeldBy<0, Says<Own, First, Rest...>> { using type = First; };
+template<std::size_t I, Nothing Own, typename First, typename... Rest>
+  requires (I > 0)
+struct HeldBy<I, Says<Own, First, Rest...>> : HeldBy<I - 1, Says<Own, Rest...>> {};
+}
+template<std::size_t I, typename S> using HeldBy = typename nothing_detail::HeldBy<I, S>::type;
+
+/** A value for console.log, with what its type says: S::own is for when it holds nothing, unless it was not there at all */
+template<typename S, typename T>
+struct Shown {
+  T value;
+  bool missing;
+};
+template<typename S, typename T>
+Shown<S, T> shown(const T& value, bool missing = false) { return {value, missing}; }
+
 /** Tells the constructor that is given its parameters with their defaults from the one that is called */
 struct WithDefaults {};
 
