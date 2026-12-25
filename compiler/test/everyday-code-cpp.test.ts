@@ -358,6 +358,61 @@ let made = 0; type N = Record<string, number> | Record<string, number | string>;
   'a key written of one of several records with ??= or taken apart': `
 type N = Record<string, number> | Record<string, number | string>; function f(t: N, k: string): void { t[k] ??= 8; } const b: Record<string, number> = { a: 1 }; f(b, 'a'); f(b, 'c'); const m: Record<string, number | string> = { s: 'x' }; f(m, 's'); f(m, 't'); console.log(b, m); function sw(v: (number | string)[] | number[]): void { v[0] = 1; [v[1], v[2]] = [5, 6]; } const a = [9]; sw(a); console.log(a);`,
 
+  'the keys, values and entries of one of several records': `
+type R = Record<string, number> | Record<string, string>;
+function f(r: R): void {
+  console.log(Object.entries(r).sort(([a], [b]) => a < b ? 1 : -1).map(([k]) => k).join());
+  let n = 0;
+  for (const [k, v] of Object.entries(r)) { if (typeof v === 'number') n += v; if (typeof v === 'string') console.log(k, v.length); }
+  for (const e of Object.entries(r)) console.log(e[0], e[1]);
+  console.log(n, Object.values(r).filter(v => typeof v === 'string').length, Object.values(r).map(v => String(v)).join('|'));
+  Object.entries(r).forEach(([k, v]) => { console.log(k + ':' + v); });
+  const all = Object.values(r); console.log(all.length, all[0], all.includes('x'), JSON.stringify(Object.entries(r)));
+  console.log(Object.values(r).reduce((s: string, v) => s + v, ''));
+}
+f({ b: 2, a: 1 }); f({ x: 'x', y: 'yy' });`,
+
+  'the keys of one of several records that a call or a promise gives': `
+class P { n = 1; m(): void {} } class Q { z = 'z'; o?: number; } class QQ extends Q { w = 2; } const ps: (P | Q)[] = [new P(), new Q(), new QQ()]; for (const v of ps) console.log(Object.keys(v).join()); function g(v: number[] | Record<string, number> | P): string { return Object.keys(v).join(); } console.log(g([5, 6]), g({ q: 1 }), g(new P()));`,
+
+  'what one of several classes holds, and what a subclass adds': `
+class Dog { name = 'd'; age = 3; bark(): string { return 'w'; } } class Puppy extends Dog { tiny = true; } class Cat { lives = 9; #secret = 1; peek(): number { return this.#secret; } }
+interface Shape { kind: string; tag?: string } class Sq implements Shape { kind = 'sq'; side = 2; }
+const pets: (Dog | Cat)[] = [new Dog(), new Puppy(), new Cat()];
+for (const p of pets) { console.log(Object.keys(p).join(), Object.values(p).join(), JSON.stringify(Object.entries(p))); for (const [k, v] of Object.entries(p)) console.log(k, typeof v, v); }
+const d: Dog = new Puppy(); console.log(Object.keys(d), Object.values(d), Object.entries(d));
+const s: Shape = new Sq(); console.log(Object.keys(s), Object.values(s)); const s2: Shape = { kind: 'k' }; console.log(Object.keys(s2), Object.values(s2));`,
+
+  'the keys of arrays, tuples, texts and maps among several types': `
+type M = number[] | Record<string, number> | string[]; const f = (m: M): string => Object.keys(m).join() + '/' + Object.values(m).join() + '/' + Object.entries(m).map(([k, v]) => k + v).join();
+console.log(f([5, 6]), f({ z: 1, 0: 2 }), f(['p', 'q']), f([]));
+const g = (m: Map<string, number> | Record<string, number> | string): number => Object.keys(m).length; console.log(g(new Map([['a', 1]])), g({ a: 1, b: 2 }), g('abc'));
+type O = Record<string, number> | Record<string, string> | null; const h = (o: O): number => o ? Object.keys(o).length : -1; console.log(h(null), h({ a: 1 })); const tp: [number, string] = [1, 'a']; console.log(Object.keys(tp), Object.values(tp), Object.entries(tp));
+function gen<T extends object>(o: T): string { return Object.keys(o).join(); } console.log(gen({ a: 1, b: 2 }), gen([1]), Object.keys(new Map([[1, 2]])).length);`,
+
+  'a listed value TypeScript calls any, tested by typeof': `
+class N { id = 1; next: N | null = null; tags: string[] = ['t']; } class NN extends N { extra = 'e'; }
+const a: N = new NN(); a.next = new N(); console.log(Object.keys(a), Object.values(a).length, Object.entries(a).length);
+class B<T> { v: T; constructor(v: T) { this.v = v; } } console.log(Object.entries(new B(true)), Object.values(new B([1])));
+type R = Record<string, number> | Record<string, string>; const f = (r: R): void => { for (const [k, v] of Object.entries(r)) { console.log(typeof v !== 'string' ? String(v + 1) : v.length + k); let w = v; w = v; console.log(w); } }; f({ a: 'xy' }); f({ a: 1 });
+const o: { a?: number; b: string } = { b: 'b' }; for (const [k, v] of Object.entries(o)) console.log(k, v); let made = 0; const mk = (): N => { made++; return new NN(); }; console.log(Object.values(mk()).length, made);
+type T3 = Record<string, number | null> | Record<string, boolean>; const g = (t: T3): void => { for (const v of Object.values(t)) if (v === null) console.log('nil'); else console.log(v); }; g({ a: null, b: 3 }); g({ c: false });`,
+
+  'the keys of objects with fields left out, of linked ones and of this': `
+interface T { v: number; left?: T; right?: T; tag: string | undefined } const leaf: T = { v: 1, tag: undefined }; const root: T = { v: 2, left: leaf, tag: 'r' };
+for (const t of [leaf, root]) { console.log(Object.keys(t), Object.values(t).length, Object.entries(t).map(([k]) => k).join()); for (const [k, x] of Object.entries(t)) if (x !== undefined) console.log(k, typeof x); }
+abstract class Sh { abstract area(): number; label = 'l'; } class Ci extends Sh { r = 2; area(): number { return this.r; } } class Re extends Sh { w = '3'; h: number | null = 7; area(): number { return 1; } }
+const all: Sh[] = [new Ci(), new Re()]; for (const x of all) console.log(Object.keys(x), Object.entries(x).map(([k, v]) => \`\${k}:\${v}\`).join(' '));
+class Base { a = 1; list(): string { return Object.keys(this).join() + Object.values(this).join(); } } class Der extends Base { constructor(public p: string, private q: number) { super(); } get g(): number { return this.q; } } console.log(new Base().list(), new Der('x', 5).list());`,
+
+  'what an object holds, listed with fields that are used and not owned': `
+type own<T> = T; type use<T> = T;
+class Leaf { n = 1; } class Tree { leaves: own<Leaf>[] = [new Leaf(), new Leaf()]; some: use<Leaf>[] = []; first: use<Leaf> | null = null; }
+const t = new Tree(); t.some.push(t.leaves[1]); t.first = t.leaves[0]; console.log(Object.keys(t), Object.values(t).length); for (const [k, v] of Object.entries(t)) console.log(k, typeof v);
+type S = { a: use<Leaf>; n?: number }; const s: S = { a: t.leaves[0] }; console.log(Object.keys(s), Object.values(s).length);
+type V = Tree | Leaf; const f = (v: V): number => Object.values(v).length; console.log(f(t), f(t.leaves[0]));
+class One { x: use<Leaf> | null = null; } const o = new One(); o.x = t.leaves[0]; for (const l of Object.values(o)) if (l) console.log(l.n);`,
+
   'types of several kinds, written in any order': `
 class H { v: Record<string, number | string>; constructor(v: Record<string, number | string>) { this.v = v; } } console.log(new H({ s: 'x' }).v); const a: (boolean | string | number)[] = ['q', 1, true]; function f(xs: (number | boolean | string)[]): number { xs.push(2); return xs.length; } console.log(f(a), a); class P { n = 1; } class Q { z = 'z'; } const m = new Map<string, Q | P>(); m.set('p', new P()); function g(x: Map<string, P | Q>): string { const v = x.get('p'); return v instanceof P ? 'P' : 'Q'; } console.log(g(m)); const u: (null | string[] | number)[] = [1, ['s'], null]; function h(x: (number | null | string[])[]): string { return JSON.stringify(x); } console.log(h(u)); let w: string | number | undefined; console.log(w); w = 5; console.log(w);`,
 };

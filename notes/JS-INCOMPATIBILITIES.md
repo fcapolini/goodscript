@@ -49,14 +49,10 @@ This is by design.
   value: assigning it copies it, where JavaScript shares the reference. Kept twice as an `object`, the
   two are not `===`. The exception is a type that holds itself (a tree, a linked list), whose objects
   are references as in JavaScript.
-- An object of a type that holds itself has all the type's properties: `Object.values` and
-  `Object.entries` list an optional one it was never given.
 - `console.log` of objects that form a cycle writes them nested down to the usual depth, without
   Node's `<ref *1>` and `[Circular *1]`.
 - In ownership mode, objects that refer to each other in a cycle are never freed. Nor is what an
   async function holds while it waits for a promise that nothing can settle any more.
-- `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as,
-  not those a subclass adds. (Held as an `object`, it lists them all.)
 - `k in record` finds only its entries: `'toString' in record` is `false`, where JavaScript also finds
   what every object has.
 - A `Record` over literal or enum keys is a record like any other: it cannot be given where an object

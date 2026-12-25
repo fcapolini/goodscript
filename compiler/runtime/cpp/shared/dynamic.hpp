@@ -257,6 +257,13 @@ public:
     throw std::runtime_error("the object is not of the type it was said to be");
   }
 
+  /** The value, if it is held as just that type */
+  template<typename T>
+  const T* peek() const {
+    const auto* box = dynamic_cast<const Box<T>*>(held_.get());
+    return box ? &box->value : nullptr;
+  }
+
   /** It as the type P (a pointer to a class, counted or not), or nothing if it is not one */
   template<typename P>
   P find() const {
@@ -287,7 +294,10 @@ bool is(const AnyObject& value) { return value.find<P>() != nullptr; }
 template<typename V>
 String typeOfValue(const V& value) {
   if constexpr (std::is_same_v<V, AnyObject>) return value.gs_typeof();
-  else if constexpr (std::is_same_v<V, String>) return String("string");
+  else if constexpr (object_detail::IsOptional<V>::value) return value ? typeOfValue(*value) : String("object");
+  else if constexpr (requires { value.valueless_by_exception(); }) {
+    return std::visit([](const auto& held) { return typeOfValue(held); }, value);
+  } else if constexpr (std::is_same_v<V, String>) return String("string");
   else if constexpr (std::is_same_v<V, bool>) return String("boolean");
   else if constexpr (std::is_arithmetic_v<V>) return String("number");
   else if constexpr (std::is_same_v<V, BigInt>) return String("bigint");

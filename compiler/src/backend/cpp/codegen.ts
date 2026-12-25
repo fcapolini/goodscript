@@ -2336,6 +2336,9 @@ export class CppCodegen {
           const alternative = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::${expr.callee.name.slice(3)}<${alternative}>(${this.generateExpression(expr.arguments[0])})`;
         }
+        if (expr.callee.kind === 'identifier' && ['gs::valuesOf', 'gs::entriesOf'].includes(expr.callee.name)) {
+          return `${expr.callee.name}<${this.generateCppType(expr.callee.typeArgs![0])}>(${this.generateExpression(expr.arguments[0])})`;
+        }
         if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_readIn' || expr.callee.name === 'gs_findIn')) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::${expr.callee.name.slice(3)}<${element}>(${expr.arguments.map(a => this.generateExpression(a)).join(', ')})`;
@@ -3632,7 +3635,8 @@ export class CppCodegen {
   private alternatives(types: IRType[]): string {
     const first = ['gs::String', 'double', 'gs::BigInt', 'bool'];
     const rank = (text: string) => first.includes(text) ? first.indexOf(text) : first.length;
-    return types.map(t => this.generateCppType(t))
+    // (a use<T> and a T are the same where nothing is counted)
+    return [...new Set(types.map(t => this.generateCppType(t)))]
       .sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0)).join(', ');
   }
 

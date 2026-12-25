@@ -53,6 +53,19 @@ function typeKey(type: IRType, depth = 0): string {
   }
 }
 
+/** Is it a use<T>, or a container of them? Those are held otherwise than the same of a T */
+function isWeak(type: IRType): boolean {
+  switch (type.kind) {
+    case 'class':
+    case 'interface': return type.ownership === Ownership.Use;
+    case 'array':
+    case 'set': return isWeak(type.element);
+    case 'map': return isWeak(type.value);
+    case 'union': return type.types.some(isWeak);
+    default: return false;
+  }
+}
+
 /** `{ [key: string]: V }` and Record<K, V> */
 function recordOf(key: IRType, value: IRType): IRType {
   return { ...types.map(key, value), record: true } as IRType;
@@ -92,6 +105,16 @@ function defaultedName(name: string): string {
 }
 
 /** A type the checker could not work out, which says nothing about absence */
+/** The types of which `typeof` gives each word */
+const OF_TYPEOF: Record<string, (t: IRType) => boolean> = {
+  string: t => t.kind === 'primitive' && t.type === PrimitiveType.String,
+  number: t => t.kind === 'primitive' && ([PrimitiveType.Number, PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(t.type),
+  boolean: t => t.kind === 'primitive' && t.type === PrimitiveType.Boolean,
+  bigint: t => t.kind === 'bigint',
+  object: t => ['class', 'interface', 'struct', 'array', 'map', 'set', 'tuple', 'regexp'].includes(t.kind),
+  function: t => t.kind === 'function',
+};
+
 function isUnknown(type: ts.Type): boolean {
   return !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
 }
@@ -482,10 +505,12 @@ export class IRLowering {
 
   /** Does a class that extends or implements the declared one have a member of this name? */
   private isAddedTo(declared: ts.Declaration, name: string): boolean {
-    const derives = (from: ts.ClassDeclaration | ts.InterfaceDeclaration): boolean =>
-      [ts.SyntaxKind.ExtendsKeyword, ts.SyntaxKind.ImplementsKeyword].some(keyword =>
-        this.baseDeclarations(from, keyword).some(base => base === declared || derives(base)));
-    return !!this.classesWith.get(name)?.some(derives);
+    return !!this.classesWith.get(name)?.some(c => this.derivesFrom(c, declared));
+  }
+
+  private derivesFrom(from: ts.ClassDeclaration | ts.InterfaceDeclaration, declared: ts.Declaration): boolean {
+    return [ts.SyntaxKind.ExtendsKeyword, ts.SyntaxKind.ImplementsKeyword].some(keyword =>
+      this.baseDeclarations(from, keyword).some(base => base === declared || this.derivesFrom(base, declared)));
   }
 
   /** The program's own declarations named in an extends or implements clause */
@@ -1762,8 +1787,10 @@ export class IRLowering {
         out.push(...this.destructure(element.name, exprs.identifier(name, type), mutable, sourceFile));
       }
     };
-    const typeOf = (element: ts.BindingElement) =>
-      this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(element.name));
+    const typeOf = (element: ts.BindingElement) => {
+      const type = this.typeChecker.getTypeAtLocation(element.name);
+      return (this.involvesAny(type) ? this.madeType(element) : undefined) ?? this.convertTsTypeToIRType(type);
+    };
 
     if (ts.isArrayBindingPattern(pattern) && source.type.kind === 'primitive' && source.type.type === PrimitiveType.String) {
       // [a, b] of a string takes its characters
@@ -2373,6 +2400,14 @@ export class IRLowering {
       const symbol = ts.isPropertyAccessExpression(node) ? this.typeChecker.getSymbolAtLocation(node.name)
         : ts.isIdentifier(node) ? this.symbolOf(node) : undefined;
       const declaredTs = symbol && this.typeChecker.getTypeOfSymbol(symbol);
+      const made = this.madeUnion(node);
+      if (made) {
+        const here = this.typeChecker.getTypeAtLocation(node);
+        const left = isUnknown(here) ? this.leftByTypeof(node as ts.Identifier, made) : [];
+        const alternative = left.length === 1 ? left[0] : isUnknown(here) || here.isUnion() && !(here.flags & ts.TypeFlags.BooleanLike) ? undefined
+          : this.alternativeOf(made, this.convertTsTypeToIRType(here));
+        if (alternative) return this.variantCall('gs_as', { ...value, type: made } as IRExpr, alternative, alternative);
+      }
       if (declaredTs?.isUnion() && !(declaredTs.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.EnumLike))) {
         const declared = this.convertTsTypeToIRType(declaredTs);
         const here = this.typeChecker.getTypeAtLocation(node);
@@ -2556,8 +2591,44 @@ export class IRLowering {
       const declared = this.convertTsTypeToIRType(declaredTs);
       if (this.isVariantUnion(declared)) return { ...this.lowerValue(node, sourceFile), type: declared } as IRExpr;
     }
+    const made = this.madeUnion(node);
+    if (made) return { ...this.lowerValue(node, sourceFile), type: made } as IRExpr;
     const value = this.lowerExpr(node, sourceFile);
     return this.isVariantUnion(value.type) ? value : undefined;
+  }
+
+  /** The union that a variable TypeScript calls `any` holds, such as v of Object.entries(o) */
+  private madeUnion(node: ts.Expression): Extract<IRType, { kind: 'union' }> | undefined {
+    const symbol = ts.isIdentifier(node) ? this.symbolOf(node) : undefined;
+    if (!symbol?.valueDeclaration || !(this.typeChecker.getTypeOfSymbol(symbol).flags & ts.TypeFlags.Any)) return undefined;
+    const made = this.madeType(node);
+    return made && this.isVariantUnion(made) ? made : undefined;
+  }
+
+  /**
+   * What a constant can still be in the else of `if (typeof v === "string")`: TypeScript, which calls
+   * it `any`, rules nothing out there
+   */
+  private leftByTypeof(node: ts.Identifier, made: Extract<IRType, { kind: 'union' }>): IRType[] {
+    const symbol = this.symbolOf(node);
+    let left = made.types.filter(t => !isAbsentType(t));
+    const declaration = symbol?.valueDeclaration;
+    if (!declaration || !(ts.getCombinedNodeFlags(declaration as ts.Declaration) & ts.NodeFlags.Const)) return [];
+    for (let at: ts.Node = node; at.parent && !ts.isSourceFile(at.parent) && at !== declaration; at = at.parent) {
+      const branch = at.parent;
+      const [test, then, otherwise] = ts.isIfStatement(branch) ? [branch.expression, branch.thenStatement, branch.elseStatement]
+        : ts.isConditionalExpression(branch) ? [branch.condition, branch.whenTrue, branch.whenFalse] : [];
+      if (!test || !ts.isBinaryExpression(test) || at !== then && at !== otherwise) continue;
+      const asked = ts.isTypeOfExpression(test.left) ? test.left.expression : undefined;
+      const { kind } = test.operatorToken;
+      const equal = kind === ts.SyntaxKind.EqualsEqualsEqualsToken || kind === ts.SyntaxKind.EqualsEqualsToken;
+      const unequal = kind === ts.SyntaxKind.ExclamationEqualsEqualsToken || kind === ts.SyntaxKind.ExclamationEqualsToken;
+      if (!asked || !ts.isIdentifier(asked) || this.symbolOf(asked) !== symbol || !ts.isStringLiteralLike(test.right)) continue;
+      const is = OF_TYPEOF[test.right.text];
+      if (is && (equal && at === otherwise || unequal && at === then)) left = left.filter(t => !is(t));
+    }
+    // (null is an object too, which a value that may be absent can still be)
+    return made.types.some(isAbsentType) ? [] : left;
   }
 
   /** gs_is<T>(v) tells whether the union holds a T, and gs_as<T>(v) is that T */
@@ -2609,15 +2680,7 @@ export class IRLowering {
       if (typeofSide && ts.isStringLiteralLike(wordSide)) {
         const value = this.asUnion(typeofSide.expression, sourceFile);
         if (!value || !this.isVariantUnion(value.type)) return undefined;
-        const wanted: Record<string, (t: IRType) => boolean> = {
-          string: t => t.kind === 'primitive' && t.type === PrimitiveType.String,
-          number: t => t.kind === 'primitive' && ([PrimitiveType.Number, PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(t.type),
-          boolean: t => t.kind === 'primitive' && t.type === PrimitiveType.Boolean,
-          bigint: t => t.kind === 'bigint',
-          object: t => ['class', 'interface', 'struct', 'array', 'map', 'set', 'tuple', 'regexp'].includes(t.kind),
-          function: t => t.kind === 'function',
-        };
-        const test = wanted[wordSide.text];
+        const test = OF_TYPEOF[wordSide.text];
         if (!test) return undefined;
         const found = anyOf(value, value.type, value.type.types.filter(t => !isAbsentType(t) && test(t)));
         return found && (unequal ? negate(found) : found);
@@ -3745,6 +3808,7 @@ export class IRLowering {
           paramType = types.void();
         }
       }
+      if (!p.type && !p.questionToken) paramType = this.madeType(p) ?? paramType;
 
       if (p.initializer && ts.isIdentifier(p.name)) {
         if (this.cells.has(p)) this.unsupported(p, sourceFile, 'a parameter with a default value that a closure keeps and changes is not supported yet');
@@ -4684,8 +4748,8 @@ export class IRLowering {
   }
 
   /** The fields an instance of a class of the program has, in the order JavaScript gives them */
-  private instanceFields(node: ts.Expression): Array<{ name: string; type: IRType }> | undefined {
-    const fields: Array<{ name: string; type: IRType }> = [];
+  private instanceFields(instance: ts.Type): Array<{ name: string; type: IRType; absent: boolean }> | undefined {
+    const fields: Array<{ name: string; type: IRType; absent: boolean }> = [];
     const visit = (type: ts.Type): boolean => {
       const declaration = type.symbol?.declarations?.find(ts.isClassDeclaration);
       if (!declaration || declaration.getSourceFile().isDeclarationFile) return false;
@@ -4702,12 +4766,92 @@ export class IRLowering {
         const name = member.name as ts.Node;
         if (ts.isPrivateIdentifier(name) || !ts.isIdentifier(name)) continue;
         if (fields.some(f => f.name === name.text)) continue;
-        fields.push({ name: name.text, type: this.convertTsTypeToIRType(
-          this.typeChecker.getBaseTypeOfLiteralType(this.typeChecker.getTypeAtLocation(member))) });
+        // (as the instance has it: T is number in a Box<number>)
+        const property = this.typeChecker.getPropertyOfType(instance, name.text);
+        const found = property ? this.typeChecker.getTypeOfSymbolAtLocation(property, member) : this.typeChecker.getTypeAtLocation(member);
+        const type = this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(found));
+        // (and as it is held: a use<T> is, which TypeScript does not tell from a T)
+        fields.push({ name: name.text, type: this.declaredOwnership.apply(type, name), absent: this.mayBeAbsent(found) });
       }
       return true;
     };
-    return visit(this.typeChecker.getTypeAtLocation(node)) ? fields : undefined;
+    return visit(instance) ? fields : undefined;
+  }
+
+  /** The classes that extend or implement the declared one, those that add no member left out */
+  private classesBelow(declared: ts.Declaration): ts.ClassDeclaration[] {
+    return [...new Set([...this.classesWith.values()].flat())].filter(c => this.derivesFrom(c, declared));
+  }
+
+  /**
+   * The types of the values that Object.values lists of whatever is held as the type: what an object
+   * of a class that extends it has too, as only the object knows which it is. Undefined if not known
+   */
+  private listedTypes(held: ts.Type): IRType[] | undefined {
+    const all = (types: readonly ts.Type[]): IRType[] | undefined => {
+      const listed = types.map(t => this.listedTypes(t));
+      return listed.every(l => !!l) ? listed.flat() as IRType[] : undefined;
+    };
+    // (a class that may be null converts to itself, as it can be nothing anyway)
+    const as = (type: ts.Type): IRType[] => [this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(type)),
+      ...(this.mayBeAbsent(type) ? [types.void()] : [])];
+    if (held.isUnion()) return all(held.types);
+    // (`this` is of the class it is written in, or of one below)
+    if (held.flags & ts.TypeFlags.TypeParameter && held.symbol?.declarations?.some(ts.isClassDeclaration)) {
+      const constraint = this.typeChecker.getBaseConstraintOfType(held);
+      return constraint && constraint !== held ? this.listedTypes(constraint) : undefined;
+    }
+    if (held.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike |
+      ts.TypeFlags.BigIntLike)) return [];
+    if (this.isCharacters(held)) return [types.string()];
+    if (this.typeChecker.isArrayType(held) || this.typeChecker.isTupleType(held)) {
+      return this.typeChecker.getTypeArguments(held as ts.TypeReference).flatMap(as);
+    }
+    const entry = recordValue(held);
+    if (entry) return as(entry);
+    const declarations = held.symbol?.declarations ?? [];
+    if (held.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive) ||
+        declarations.length === 0) return undefined;
+    // (a Map, a Date and the like have no fields of their own)
+    if (declarations.some(d => d.getSourceFile().isDeclarationFile)) return [];
+    const ofFields = (fields: Array<{ type: IRType; absent: boolean }>) =>
+      fields.flatMap(f => [f.type, ...(f.absent ? [types.void()] : [])]);
+    const instance = this.instanceFields(held);
+    const own = instance ? ofFields(instance) : held.getProperties()
+      .filter(p => !(p.flags & ts.SymbolFlags.Method))
+      // (an optional field is listed only when it was given a value)
+      .flatMap(p => {
+        const type = this.typeChecker.getTypeOfSymbolAtLocation(p, p.valueDeclaration ?? declarations[0]);
+        const [held, ...absent] = as(p.flags & ts.SymbolFlags.Optional && !this.typeChecker.typeToString(type).includes('null')
+          ? this.typeChecker.getNonNullableType(type) : type);
+        const name = p.valueDeclaration && ts.getNameOfDeclaration(p.valueDeclaration);
+        return [name ? this.declaredOwnership.apply(held, name) : held, ...absent];
+      });
+    const below = declarations.flatMap(d => this.classesBelow(d))
+      .map(c => this.instanceFields(this.typeChecker.getTypeAtLocation(c)));
+    return below.every(f => !!f) ? [...own, ...below.flatMap(f => ofFields(f!))] : undefined;
+  }
+
+  /** The fields of a value that has them all whatever it was given, and no other, if that is known of it */
+  private fieldsAlways(owner: ts.Type, held: IRType): Array<{ name: string; type: IRType }> | undefined {
+    if (held.kind === 'struct') return held.fields.some(f => f.optional) ? undefined : held.fields;
+    if (held.kind !== 'class' || this.referenceObjects.has(held.name) ||
+        owner.symbol?.declarations?.some(d => this.classesBelow(d).length > 0)) return undefined;
+    return this.instanceFields(owner);
+  }
+
+  /** What Object.values gives an array of, or undefined if that is not known */
+  private listedValue(held: ts.Type): IRType | undefined {
+    const listed = this.listedTypes(this.typeChecker.getNonNullableType(held));
+    if (!listed) return undefined;
+    const flat = listed.flatMap(t => t.kind === 'union' ? t.types : [t]);
+    const present = flat.filter(t => !isAbsentType(t));
+    const heldKey = (t: IRType) => typeKey(t) + (isWeak(t) ? ' use' : '');
+    const distinct = present.filter((t, i) => present.findIndex(o => heldKey(o) === heldKey(t)) === i);
+    // (nothing is listed, so that it does not matter)
+    if (distinct.length === 0) return types.string();
+    const value = distinct.length === 1 ? distinct[0] : types.union(distinct);
+    return present.length === flat.length ? value : distinct.length === 1 ? optionalOf(value) : types.union([...distinct, types.void()]);
   }
 
   /** `Array(n)` and `new Array(n)`: an array of a length, rather than of the values given */
@@ -4773,13 +4917,16 @@ export class IRLowering {
       const { expression: owner, name } = node.expression;
       if (ts.isIdentifier(owner) && owner.text === 'Object' && ['values', 'entries'].includes(name.text) &&
           node.arguments.length === 1) {
-        const fields = this.instanceFields(node.arguments[0]);
-        if (!fields?.length) return undefined;
-        const distinct = fields.map(f => f.type).filter((t, i, all) => all.findIndex(o => typeKey(o) === typeKey(t)) === i);
-        const value = distinct.length === 1 ? distinct[0] : types.union(distinct);
-        return types.array(name.text === 'values' ? value : { kind: 'tuple', elements: [types.string(), value] } as IRType);
+        if (this.isUnknownObject(node.arguments[0])) return undefined;
+        const value = this.listedValue(this.typeChecker.getTypeAtLocation(node.arguments[0]));
+        return value && types.array(name.text === 'values' ? value : { kind: 'tuple', elements: [types.string(), value] } as IRType);
       }
-      if (name.text === 'fill') return this.madeType(owner, seen);
+      if (['fill', 'filter', 'slice', 'sort', 'toSorted', 'reverse', 'toReversed'].includes(name.text)) return this.madeType(owner, seen);
+      if (name.text === 'map' && node.arguments.length === 1 && this.madeType(owner, new Set(seen))) {
+        const mapper = node.arguments[0];
+        const element = ts.isArrowFunction(mapper) && !ts.isBlock(mapper.body) ? valueType(mapper.body) : undefined;
+        return element && types.array(element);
+      }
       if (name.text === 'from' && ts.isIdentifier(owner) && owner.text === 'Array' && node.arguments.length === 2 &&
           this.lengthOnly(node.arguments[0])) {
         const mapper = node.arguments[1];
@@ -4793,12 +4940,33 @@ export class IRLowering {
     if (ts.isElementAccessExpression(node)) return elementOf(this.madeType(node.expression, seen));
     if (ts.isIdentifier(node)) {
       const declaration = this.typeChecker.getSymbolAtLocation(node)?.valueDeclaration;
+      if (declaration && (ts.isBindingElement(declaration) || ts.isParameter(declaration))) return this.madeType(declaration, seen);
       if (!declaration || !ts.isVariableDeclaration(declaration) || declaration.type) return undefined;
       if (declaration.initializer) return this.madeType(declaration.initializer, seen);
       const loop = declaration.parent.parent;
       return ts.isForOfStatement(loop) ? elementOf(this.madeType(loop.expression, seen)) : undefined;
     }
-    if (ts.isVariableDeclaration(node) && !node.type) return this.madeType(node.name, seen);
+    if (ts.isVariableDeclaration(node) && !node.type) {
+      if (ts.isIdentifier(node.name)) return this.madeType(node.name, seen);
+      if (node.initializer) return this.madeType(node.initializer, seen);
+      const loop = node.parent.parent;
+      return ts.isForOfStatement(loop) ? elementOf(this.madeType(loop.expression, seen)) : undefined;
+    }
+    // [k, v] of an entry
+    if (ts.isBindingElement(node) && ts.isArrayBindingPattern(node.parent) && !node.dotDotDotToken) {
+      const held = this.madeType(node.parent.parent, seen);
+      return held?.kind === 'tuple' && !held.rest ? held.elements[node.parent.elements.indexOf(node)] : elementOf(held);
+    }
+    // What a function given to an array's method is called with
+    if (ts.isParameter(node) && !node.type && (ts.isArrowFunction(node.parent) || ts.isFunctionExpression(node.parent))) {
+      const call = node.parent.parent;
+      if (!ts.isCallExpression(call) || call.arguments[0] !== node.parent || !ts.isPropertyAccessExpression(call.expression)) return undefined;
+      const at = node.parent.parameters.indexOf(node);
+      const method = call.expression.name.text;
+      const takesElement = method === 'sort' || method === 'toSorted' ? at < 2 : method === 'reduce' ? at === 1
+        : at === 0 && ['map', 'filter', 'forEach', 'some', 'every', 'find', 'findIndex', 'flatMap'].includes(method);
+      return takesElement ? elementOf(this.madeType(call.expression.expression, seen)) : undefined;
+    }
     return undefined;
   }
 
@@ -4836,39 +5004,28 @@ export class IRLowering {
           : types.array(which === 'values' ? held : { kind: 'tuple', elements: [types.string(), held] } as IRType);
         return this.askObject(node.arguments[0], which as 'keys' | 'values' | 'entries', [], given, sourceFile);
       }
-      const subject = this.lowerExpr(node.arguments[0], sourceFile);
-      if (subject.type.kind === 'map') {
+      const given = this.lowerExpr(node.arguments[0], sourceFile);
+      // (Object.entries takes a {}, which is how `new C()` written there is lowered)
+      const subject = this.instanceFields(this.typeChecker.getTypeAtLocation(node.arguments[0]))
+        ? { ...given, type: this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(node.arguments[0])) } as IRExpr : given;
+      if (subject.type.kind === 'map' && recordValue(this.typeChecker.getTypeAtLocation(node.arguments[0]))) {
         return expr.call(expr.fieldAccess(subject, which, types.function([], result), false), [], result);
       }
-      // (a plain object held by reference says itself which keys it was given)
-      const shown = presentType(subject.type);
-      if (which === 'keys' && shown.kind === 'class' && this.referenceObjects.has(shown.name)) {
-        const held = expr.call(expr.variable('gs::AnyObject', 0, types.function([subject.type], { kind: 'object' })), [subject], { kind: 'object' });
-        return expr.call(expr.fieldAccess(held, 'keys', types.function([], result), false), [], result);
-      }
-      // A struct has the fields its type says
-      const instance = subject.type.kind === 'struct' ? undefined : this.instanceFields(node.arguments[0]);
-      const fields = subject.type.kind === 'struct' ? subject.type.fields : instance;
-      if (fields && result.kind === 'array') {
-        // (Object.entries takes a {}, which is how `new C()` written there is lowered, and gives any)
-        const held = instance
-          ? { ...subject, type: this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(node.arguments[0])) } as IRExpr
-          : subject;
-        const distinct = fields.map(f => f.type).filter((t, i, all) => all.findIndex(o => typeKey(o) === typeKey(t)) === i);
-        const value = distinct.length === 1 ? distinct[0] : types.union(distinct);
-        const given = !instance || which === 'keys' ? result : types.array(which === 'values'
-          ? value : { kind: 'tuple', elements: [types.string(), value] } as IRType);
-        const element = (given as Extract<IRType, { kind: 'array' }>).element;
-        const listed = (object: IRExpr) => expr.array(fields.map(f => which === 'keys' ? expr.literal(f.name, types.string())
-          : which === 'values' ? this.keyedField(object, f)
-          : expr.array([expr.literal(f.name, types.string()), this.keyedField(object, f)], element)), given);
-        if (isRepeatable(node.arguments[0])) return listed(held);
-        const name = this.freshName();
-        this.declaredVariables.set(name, held.type);
-        return this.immediately([
-          stmts.variableDeclaration(name, held.type, this.convertExprToExpression(held), false),
-          stmts.return(this.convertExprToExpression(listed(expr.variable(name, 0, held.type)))),
-        ], given);
+      const owner = this.typeChecker.getTypeAtLocation(node.arguments[0]);
+      if (result.kind === 'array' && (which === 'keys' || !this.involvesAny(this.typeChecker.getTypeAtLocation(node)) ||
+          this.madeType(node))) {
+        // An object whose every field is there, and that is of no other class, has those its type says
+        const fields = this.fieldsAlways(owner, subject.type);
+        if (fields && isRepeatable(node.arguments[0])) {
+          return expr.array(fields.map(f => which === 'keys' ? expr.literal(f.name, types.string())
+            : which === 'values' ? this.keyedField(subject, f)
+            : expr.array([expr.literal(f.name, types.string()), this.keyedField(subject, f)], result.element)), result);
+        }
+        // Anything else is asked
+        const value = result.element.kind === 'tuple' ? result.element.elements[1] : result.element;
+        const callee = { ...expr.variable(`gs::${which}Of`, 0, types.function([subject.type], result)),
+          ...(which !== 'keys' && { typeArgs: [value] }) };
+        return expr.call(callee as IRExpr, [subject], result);
       }
       this.unsupported(node, sourceFile, `Object.${which} needs a map or an object whose fields are known`);
     }

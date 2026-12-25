@@ -9,8 +9,9 @@ const cases: Record<string, [string, string[]]> = {
     ['a,b', '2'],
   ],
   'Object.entries of a Map': [
-    `const m = new Map<string, number>();\nm.set('a', 1);\nfor (const [k, v] of Object.entries(m)) console.log(k, v);`,
-    ['a 1'],
+    // (a Map has no properties of its own: what it holds is given by m.entries())
+    `const m = new Map<string, number>();\nm.set('a', 1);\nfor (const [k, v] of Object.entries(m)) console.log(k, v);\nconsole.log(Object.entries(m).length, m.size);`,
+    ['0 1'],
   ],
   'Object.keys and values of an object': [
     `const o = { a: 1, b: 2 };\nconsole.log(Object.keys(o).join(','));\nconsole.log(Object.values(o).join(','));`,

@@ -3,6 +3,7 @@
 // `v[k]` where v is one of several containers (a union): the element at k of whichever it
 // holds, as the type the whole expression has. Included after the rest of the runtime.
 
+#include "dynamic.hpp"
 #include "truthy.hpp"
 #include "union.hpp"
 #include <cstdlib>
@@ -138,6 +139,113 @@ bool missingIn(const U& value, const K& key) {
     lookup_detail::look(held, key, [&](const auto& element) { there = !isNothing(element); });
   });
   return !there;
+}
+
+namespace lookup_detail {
+/** What an object said it holds, as the type T that TypeScript has found it to be */
+template<typename T, typename Take>
+bool asHeld(const AnyObject& value, Take&& take) {
+  if constexpr (std::is_same_v<T, AnyObject>) return take(value), true;
+  else if constexpr (union_detail::is_optional<T>) return asHeld<typename T::value_type>(value, take);
+  else if constexpr (union_detail::is_number<T>) {
+    const double* number = value.peek<double>();
+    if (number) take(static_cast<T>(*number));
+    return number != nullptr;
+  } else if constexpr (std::is_pointer_v<T> || union_detail::is_shared<T>) {
+    const T found = value.find<T>();
+    if (found) take(found);
+    return found != nullptr;
+  } else {
+    const T* found = value.peek<T>();
+    if (found) take(*found);
+    return found != nullptr;
+  }
+}
+template<typename T> struct HeldAs {
+  static T from(const AnyObject& value) {
+    std::optional<T> out;
+    if constexpr (holdsNothing<T>) {
+      if (value.isEmpty()) return T{};
+    }
+    if constexpr (union_detail::is_optional<T>) return T(HeldAs<typename T::value_type>::from(value));
+    else {
+      asHeld<T>(value, [&](const auto& held) { out.emplace(held); });
+      if (!out) throw std::runtime_error("a value of the object is not of the type it was said to be");
+      return *out;
+    }
+  }
+};
+template<typename... Ts> struct HeldAs<Union<Ts...>> {
+  static Union<Ts...> from(const AnyObject& value) {
+    std::optional<Union<Ts...>> out;
+    (asHeld<Ts>(value, [&](const auto& held) { out.emplace(held); }) || ...);
+    if (!out) throw std::runtime_error("a value of the object is not of the type it was said to be");
+    return *out;
+  }
+};
+
+/** Calls take(key, value) for each property that Object.keys lists, the value as a T */
+template<typename T, typename V, typename Take>
+void eachOf(const V& value, Take&& take) {
+  if constexpr (std::is_same_v<V, String>) {
+    for (int i = 0; i < static_cast<int>(value.length()); ++i) take(String::from(i), refine<T>(value.charAt(i)));
+  } else if constexpr (std::is_same_v<V, AnyObject>) {
+    const auto entries = value.entries();
+    for (int i = 0; i < static_cast<int>(entries.length()); ++i) {
+      const auto entry = entries.get_or_default(i);
+      take(std::get<0>(entry), HeldAs<T>::from(std::get<1>(entry)));
+    }
+  } else if constexpr (requires { value.has_value(); }) {
+    if (value) eachOf<T>(*value, take);
+  } else if constexpr (requires { value.valueless_by_exception(); }) {
+    gs::visit(value, [&](const auto& held) { eachOf<T>(held, take); });
+  } else if constexpr (requires { V::isRecord; }) {
+    value.list([&](const auto& key, const auto& held) { take(String::from(key), asElement<T>(held)); });
+  } else if constexpr (requires { value.length(); value.get_or_default(0); }) {
+    for (int i = 0; i < static_cast<int>(value.length()); ++i) take(String::from(i), asElement<T>(value.get_or_default(i)));
+  } else eachOf<T>(AnyObject::of(value), take);
+}
+
+/** The same of the keys alone */
+template<typename V, typename Take>
+void eachKey(const V& value, Take&& take) {
+  if constexpr (std::is_same_v<V, String> || requires { value.length(); value.get_or_default(0); }) {
+    for (int i = 0; i < static_cast<int>(value.length()); ++i) take(String::from(i));
+  } else if constexpr (std::is_same_v<V, AnyObject>) {
+    const auto keys = value.keys();
+    for (int i = 0; i < static_cast<int>(keys.length()); ++i) take(keys.get_or_default(i));
+  } else if constexpr (requires { value.has_value(); }) {
+    if (value) eachKey(*value, take);
+  } else if constexpr (requires { value.valueless_by_exception(); }) {
+    gs::visit(value, [&](const auto& held) { eachKey(held, take); });
+  } else if constexpr (requires { V::isRecord; }) {
+    value.list([&](const auto& key, const auto&) { take(String::from(key)); });
+  } else eachKey(AnyObject::of(value), take);
+}
+}  // namespace lookup_detail
+
+/** `Object.keys(v)`, of a value that itself knows what it has: one of several types, or of a class that is extended */
+template<typename V>
+Array<String> keysOf(const V& value) {
+  Array<String> out;
+  lookup_detail::eachKey(value, [&](const String& key) { out.push(key); });
+  return out;
+}
+
+/** `Object.values(v)`: T is what any of them may be */
+template<typename T, typename V>
+Array<T> valuesOf(const V& value) {
+  Array<T> out;
+  lookup_detail::eachOf<T>(value, [&](const String&, const T& held) { out.push(held); });
+  return out;
+}
+
+/** `Object.entries(v)` */
+template<typename T, typename V>
+Array<std::tuple<String, T>> entriesOf(const V& value) {
+  Array<std::tuple<String, T>> out;
+  lookup_detail::eachOf<T>(value, [&](const String& key, const T& held) { out.push(std::make_tuple(key, held)); });
+  return out;
 }
 
 }  // namespace gs
