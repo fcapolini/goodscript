@@ -100,6 +100,16 @@ function awaits(node: unknown): boolean {
   return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && awaits(child));
 }
 
+/** Do the statements await or yield, other than inside a function of their own? */
+function suspends(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(suspends);
+  if (!node || typeof node !== 'object') return false;
+  const { kind, operator, await: forAwait } = node as { kind?: string; operator?: string; await?: boolean };
+  if (kind === 'lambda' || kind === 'functionDecl') return false;
+  if (kind === 'await' || kind === 'unary' && (operator === UnaryOp.Await || operator === UnaryOp.Yield) || forAwait === true) return true;
+  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && suspends(child));
+}
+
 /** A number as a C++ literal: one too large for an int is written as a double */
 export function cppNumber(value: number): string {
   if (Number.isInteger(value) && Math.abs(value) > 2147483647) return value.toExponential();
@@ -1489,13 +1499,30 @@ export class CppCodegen {
           this.emit(`} __runner{__finally_guard${mayBeLeft ? ', co_await gs::WhetherLeft{}' : ''}};`);
         }
         
+        // (nothing can be awaited in a handler: what awaits runs after it, with the error it kept)
+        const caught = stmt.catchClause && suspends(stmt.catchClause.body) ? `gs_caught${this.lockCount++}` : undefined;
+        if (caught) {
+          this.emit('{');
+          this.indent++;
+          this.emit(`std::exception_ptr ${caught};`);
+        }
         this.emit('try {');
         this.indent++;
         this.generateStatements(stmt.tryBlock);
         this.indent--;
         this.emit('}');
         
-        if (stmt.catchClause) {
+        if (stmt.catchClause && caught) {
+          this.emit(`catch (const gs::Error&) { ${caught} = std::current_exception(); }`);
+          this.emit(`if (${caught}) {`);
+          this.indent++;
+          this.emit(`const gs::Error& ${this.sanitizeIdentifier(stmt.catchClause.variable)} = gs::errorIn(${caught});`);
+          this.generateStatements(stmt.catchClause.body);
+          this.indent--;
+          this.emit('}');
+          this.indent--;
+          this.emit('}');
+        } else if (stmt.catchClause) {
           const catchVar = this.sanitizeIdentifier(stmt.catchClause.variable);
           // In C++, catch exceptions by const reference, not by value or unique_ptr
           // Always catch gs::Error& for GoodScript exceptions

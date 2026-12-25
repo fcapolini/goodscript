@@ -19,6 +19,7 @@ describe('Expressions the compiler cannot translate', () => {
     ['what next() sends, with no type for it', 'function* g(): Generator<number> { yield 1; } const it = g(); it.next(5);', 'say what next() sends the generator'],
     ['next() of an async generator', 'async function* g(): AsyncGenerator<number> { yield 1; } g().next();', 'read it with for await'],
     ['next() of what a map gives', 'const m = new Map([[1, 2]]); m.keys().next();', 'read this with for...of'],
+    ['await in a finally block', 'async function f(): Promise<void> { try { console.log(1); } finally { await f(); } }', 'await in a finally block'],
     ['a union that holds itself through arrays only', 'type Json = number | string | Json[];', 'write it as a class'],
     ['an interface that extends another and holds itself', 'interface A { a: number } interface N extends A { next?: N }', 'write it as a class'],
     ['hasOwn of the name of an error', 'const e = new Error("x"); console.log(Object.hasOwn(e, "name"));', 'whether an error has a name of its own is not known'],

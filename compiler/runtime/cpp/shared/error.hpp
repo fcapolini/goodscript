@@ -232,4 +232,15 @@ template<typename P>
   requires requires(const P& p) { p->gs_raise(); }
 [[noreturn]] void raise(const P& error) { error->gs_raise(); }
 
+/**
+ * The Error that was caught, for a catch clause that awaits: C++ has no co_await in a handler, so the
+ * clause runs after it. It is the one that was thrown, and is there for as long as `caught` is
+ */
+inline const Error& errorIn(const std::exception_ptr& caught) {
+  const Error* error = nullptr;
+  try { std::rethrow_exception(caught); }
+  catch (const Error& thrown) { error = &thrown; }
+  return *error;
+}
+
 } // namespace gs

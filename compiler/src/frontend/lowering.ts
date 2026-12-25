@@ -1481,6 +1481,12 @@ export class IRLowering {
         };
       }
 
+      const waits = (n: ts.Node): ts.Node | undefined => ts.isAwaitExpression(n) || ts.isYieldExpression(n) ||
+        ts.isForOfStatement(n) && n.awaitModifier ? n : ts.isFunctionLike(n) || ts.isClassLike(n) ? undefined : ts.forEachChild(n, waits);
+      const waiting = node.finallyBlock && waits(node.finallyBlock);
+      if (waiting) {
+        this.unsupported(waiting, sourceFile, `${ts.isYieldExpression(waiting) ? 'yield' : 'await'} in a finally block is not supported yet`);
+      }
       const finallyBlock = node.finallyBlock 
         ? this.lowerStatements(node.finallyBlock.statements)
         : undefined;

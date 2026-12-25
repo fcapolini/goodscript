@@ -106,6 +106,7 @@ This is by design.
   `catch (e)` itself, `throw e` and `e instanceof MyError` keep it.
 - An async function that returns a promise settles one microtask sooner than in JavaScript, so the
   order of two chains running side by side can differ by a step.
+- `await` in a `finally` block does not compile.
 - What `reject` is given, or `throw`, arrives as an `Error`: a string becomes its message.
 - What `setTimeout` and `setInterval` give is a number, as in a browser: `typeof` says so, where Node's is
   an object (with `unref` and others, which there are not).
@@ -137,7 +138,7 @@ Behaviour that matches JavaScript because of something the generated code relies
 - What a generator returns, and what `next(v)` sends it, has to be in its type:
   `Generator<T, TReturn, TNext>`. A generator given where a `Generator<T>` is wanted returns `undefined`.
 - Where nothing was sent, `const x = yield v` is the default of a type that does not allow `undefined`.
-- `yield` in a `catch` or `finally` block does not compile.
+- `yield` in a `finally` block does not compile.
 
 ## Bytes (`Uint8Array`)
 
