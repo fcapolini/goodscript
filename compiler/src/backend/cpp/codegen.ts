@@ -77,7 +77,7 @@ function returnsSomewhere(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(returnsSomewhere);
   if (!node || typeof node !== 'object') return false;
   const { kind } = node as { kind?: string };
-  if (kind === 'lambda') return false;
+  if (kind === 'lambda' || kind === 'functionDecl') return false;
   if (kind === 'return') return true;
   return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && returnsSomewhere(child));
 }
@@ -108,6 +108,30 @@ function suspends(node: unknown): boolean {
   if (kind === 'lambda' || kind === 'functionDecl') return false;
   if (kind === 'await' || kind === 'unary' && (operator === UnaryOp.Await || operator === UnaryOp.Yield) || forAwait === true) return true;
   return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && suspends(child));
+}
+
+/** The labels that are set in the statements, which a goto from among them does not leave by */
+function labelsIn(node: unknown, found = new Set<string>()): Set<string> {
+  if (Array.isArray(node)) node.forEach(n => labelsIn(n, found));
+  else if (node && typeof node === 'object') {
+    const { kind, name } = node as { kind?: string; name?: string };
+    if (kind === 'label' && name) found.add(name);
+    else if (kind !== 'lambda' && kind !== 'functionDecl') Object.entries(node).forEach(([key, child]) => { if (key !== 'type' && key !== 'source') labelsIn(child, found); });
+  }
+  return found;
+}
+
+/** A try whose finally block is to run before it is left, by whichever way */
+interface Leaving {
+  id: number;
+  /** How many loops, and loops and switches, of its own a statement in it is in */
+  loops: number;
+  breaks: number;
+  labels: Set<string>;
+  /** The breaks and continues that leave it, each numbered by its place from 1 */
+  ways: IRStatement[];
+  gives: boolean;
+  promises: boolean;
 }
 
 /** A number as a C++ literal: one too large for an int is written as a double */
@@ -1278,6 +1302,8 @@ export class CppCodegen {
     this.isAsyncContext = isAsync ?? false;
     const wasGenerator = this.isGeneratorContext;
     this.isGeneratorContext = isGenerator;
+    const wasLeaving = this.leaving;
+    this.leaving = null;
     
     // Support both old IRBlock format (from tests) and new IRFunctionBody format
     if ('statements' in body) {
@@ -1305,6 +1331,7 @@ export class CppCodegen {
     
     this.isAsyncContext = wasAsync;
     this.isGeneratorContext = wasGenerator;
+    this.leaving = wasLeaving;
   }
 
   /**
@@ -1320,7 +1347,173 @@ export class CppCodegen {
       : stmt.kind === 'for-of' ? stmt.iterable
       : stmt.kind === 'switch' ? [stmt.expression, stmt.cases.map(c => c.values)]
       : undefined;
+    const leaving = this.leaving;
+    const isLoop = stmt.kind === 'while' || stmt.kind === 'for' || stmt.kind === 'for-of';
+    if (leaving && (isLoop || stmt.kind === 'switch')) {
+      leaving.breaks++;
+      if (isLoop) leaving.loops++;
+    }
     this.calmly(parts, () => this.generateStatementCode(stmt));
+    if (leaving && (isLoop || stmt.kind === 'switch')) {
+      leaving.breaks--;
+      if (isLoop) leaving.loops--;
+    }
+  }
+
+  private leaving: Leaving | null = null;
+
+  /** What the function being generated gives, once waited for */
+  private givenType(): IRType | null {
+    const returns = this.currentFunctionReturnType;
+    return this.isAsyncContext && returns?.kind === 'promise' ? returns.resultType : returns;
+  }
+
+  /** `return v`, where the finally block is still to run: v is worked out now, and given after it */
+  private leaveWith(leaving: Leaving, value: string, isPromise: boolean): void {
+    if (value && isPromise) leaving.promises = true;
+    else if (value) leaving.gives = true;
+    const name = `gs_${isPromise ? 'promised' : 'given'}${leaving.id}`;
+    const kept = !value ? '' : !isPromise && this.givenType()?.kind === 'typeParam' ? `void((${value}, ${name})); ` : `${name}.emplace(${value}); `;
+    this.emit(`{ ${kept}gs_way${leaving.id} = ${!value ? -1 : isPromise ? -3 : -2}; goto gs_finally${leaving.id}; }`);
+  }
+
+  private generateReturn(stmt: Extract<IRStatement, { kind: 'return' }>): void {
+    const leaving = this.leaving;
+    if (!leaving) return this.generateReturnCode(stmt);
+    const isPromise = this.isAsyncContext && stmt.value?.type.kind === 'promise';
+    if (isPromise) return this.leaveWith(leaving, this.generateExpression(stmt.value!), true); // it is waited for after the block
+    this.leaving = null;
+    this.generateReturnCode(stmt);
+    this.leaving = leaving;
+    // (what comes before it, such as a call whose result is not wanted, stays as it is)
+    const returned = /^\s*(?:co_)?return\b\s*([\s\S]*);$/.exec(this.output.pop()!)!;
+    const given = this.givenType();
+    if (!this.isAsyncContext && returned[1] && given && this.isVoidType(given)) this.emit(`${returned[1]};`);
+    this.leaveWith(leaving, !this.isAsyncContext && given && this.isVoidType(given) ? '' : returned[1], false);
+  }
+
+  private generateReturnCode(stmt: Extract<IRStatement, { kind: 'return' }>): void {
+    if (stmt.value) {
+      const returnKeyword = this.isAsyncContext || this.isGeneratorContext ? 'co_return' : 'return';
+
+      if (this.isGeneratorContext && !(this.currentFunctionReturnType?.kind === 'generator' && this.currentFunctionReturnType.returns)) {
+        // (what it returns is nothing that next() could give)
+        const done = this.generateExpression(stmt.value);
+        if (done !== 'nullptr' && done !== 'undefined') this.emit(`${done};`);
+        this.emit('co_return;');
+        return;
+      }
+      if (this.isGeneratorContext && stmt.value.kind === 'literal' && (stmt.value as IRLiteral).value === null) {
+        this.emit(this.returnsNothing());
+        return;
+      }
+      
+      // Check if we're returning null from a function with optional return type
+      const isNullReturn = stmt.value.kind === 'literal' && (stmt.value as IRLiteral).value === null;
+      const returnTypeIsOptional = this.currentFunctionReturnType && 
+                                  this.currentFunctionReturnType.kind === 'union' && 
+                                  this.isUnionWithNull(this.currentFunctionReturnType);
+      
+      const returns = this.currentFunctionReturnType;
+      if (this.isAsyncContext && !this.isGeneratorContext && returns?.kind === 'promise' && this.isVoidType(returns.resultType)) {
+        // there is nothing to give: what is returned is done, and waited for if it is a promise
+        const done = this.generateExpression(stmt.value);
+        if (done !== 'nullptr' && done !== 'undefined') {
+          this.emit(`${stmt.value.type.kind === 'promise' ? `co_await ${done}` : done};`);
+        }
+        this.emit('co_return;');
+        return;
+      }
+
+      let valueCode: string;
+      if (isNullReturn && returnTypeIsOptional) {
+        valueCode = this.absentOf(this.currentFunctionReturnType!);
+      } else {
+        valueCode = this.generateExpression(stmt.value);
+      }
+      
+      // For void async functions, don't emit nullptr/undefined
+      if (this.isAsyncContext && (valueCode === 'nullptr' || valueCode === 'undefined')) {
+        this.emit(this.returnsNothing());
+      } else {
+        this.emit(`${returnKeyword} ${valueCode};`);
+      }
+    } else {
+      this.emit(this.returnsNothing());
+    }
+  }
+
+  /** `break` and `continue` that leave a try whose finally block is still to run */
+  private leavesTry(stmt: Extract<IRStatement, { kind: 'break' | 'continue' }>): boolean {
+    const leaving = this.leaving;
+    if (!leaving) return false;
+    const stays = stmt.label ? leaving.labels.has(`${stmt.label}_${stmt.kind}`)
+      : (stmt.kind === 'break' ? leaving.breaks : leaving.loops) > 0;
+    if (stays) return false;
+    let way = leaving.ways.findIndex(w => w.kind === stmt.kind && (w as typeof stmt).label === stmt.label);
+    if (way < 0) way = leaving.ways.push(stmt) - 1;
+    this.emit(`{ gs_way${leaving.id} = ${way + 1}; goto gs_finally${leaving.id}; }`);
+    return true;
+  }
+
+  /**
+   * try with a finally block. However the try is left (at its end, by an error, return, break or
+   * continue), that is kept, the block runs as any other code does, and then it is gone on with.
+   * So the block may await, throw, or return something else
+   */
+  private generateFinally(stmt: Extract<IRStatement, { kind: 'try' }>): void {
+    const id = this.lockCount++;
+    const outer = this.leaving;
+    const leaving: Leaving = { id, loops: 0, breaks: 0, labels: labelsIn([stmt.tryBlock, stmt.catchClause?.body]), ways: [], gives: false, promises: false };
+    this.emit('{');
+    this.indent++;
+    this.emit(`int gs_way${id} = 0;`);
+    this.emit(`std::optional<std::exception_ptr> gs_error${id};`);
+    const at = this.output.length;
+    this.emit('try {');
+    this.indent++;
+    this.leaving = leaving;
+    if (stmt.catchClause) this.generateStatementCode({ ...stmt, finallyBlock: undefined });
+    else this.generateStatements(stmt.tryBlock);
+    this.leaving = outer;
+    this.indent--;
+    this.emit('}');
+    this.emit(`catch (...) { gs_error${id} = std::current_exception(); }`);
+    if (this.output.slice(at).some(line => line.includes(`goto gs_finally${id};`))) this.emit(`gs_finally${id}:;`);
+    this.emit('{');
+    this.indent++;
+    this.generateStatements(stmt.finallyBlock!);
+    this.indent--;
+    this.emit('}');
+    this.emit(`if (gs_error${id}) std::rethrow_exception(*gs_error${id});`);
+
+    const returns = this.currentFunctionReturnType;
+    const given = this.givenType();
+    const kept: string[] = [];
+    const goOn = (way: number, value: string, isPromise: boolean) => {
+      this.emit(`if (gs_way${id} == ${way}) {`);
+      this.indent++;
+      if (outer) this.leaveWith(outer, value, isPromise);
+      else this.emit(`${this.isAsyncContext ? 'co_return' : 'return'}${value && ` ${value}`};`);
+      this.indent--;
+      this.emit('}');
+    };
+    const pad = '  '.repeat(this.indent);
+    if (leaving.gives) kept.push(`${pad}${given!.kind === 'typeParam' ? 'gs::Kept' : 'std::optional'}<${this.generateCppType(given!)}> gs_given${id};`);
+    if (leaving.promises) kept.push(`${pad}std::optional<${this.generateCppType(returns!)}> gs_promised${id};`);
+    this.output.splice(at, 0, ...kept);
+    if (this.output.slice(at).some(line => line.includes(`gs_way${id} = -1;`))) goOn(-1, '', false);
+    if (leaving.gives) goOn(-2, given!.kind === 'typeParam' ? `gs_given${id}.take()` : `std::move(*gs_given${id})`, false);
+    if (leaving.promises) goOn(-3, outer ? `std::move(*gs_promised${id})` : `co_await std::move(*gs_promised${id})`, true);
+    leaving.ways.forEach((way, i) => {
+      this.emit(`if (gs_way${id} == ${i + 1}) {`);
+      this.indent++;
+      this.generateStatement(way);
+      this.indent--;
+      this.emit('}');
+    });
+    this.indent--;
+    this.emit('}');
   }
 
   private generateStatementCode(stmt: IRStatement): void {
@@ -1417,62 +1610,21 @@ export class CppCodegen {
         break;
       
       case 'return':
-        if (stmt.value) {
-          const returnKeyword = this.isAsyncContext || this.isGeneratorContext ? 'co_return' : 'return';
-
-          if (this.isGeneratorContext && !(this.currentFunctionReturnType?.kind === 'generator' && this.currentFunctionReturnType.returns)) {
-            // (what it returns is nothing that next() could give)
-            const done = this.generateExpression(stmt.value);
-            if (done !== 'nullptr' && done !== 'undefined') this.emit(`${done};`);
-            this.emit('co_return;');
-            break;
-          }
-          if (this.isGeneratorContext && stmt.value.kind === 'literal' && (stmt.value as IRLiteral).value === null) {
-            this.emit(this.returnsNothing());
-            break;
-          }
-          
-          // Check if we're returning null from a function with optional return type
-          const isNullReturn = stmt.value.kind === 'literal' && (stmt.value as IRLiteral).value === null;
-          const returnTypeIsOptional = this.currentFunctionReturnType && 
-                                      this.currentFunctionReturnType.kind === 'union' && 
-                                      this.isUnionWithNull(this.currentFunctionReturnType);
-          
-          const returns = this.currentFunctionReturnType;
-          if (this.isAsyncContext && !this.isGeneratorContext && returns?.kind === 'promise' && this.isVoidType(returns.resultType)) {
-            // there is nothing to give: what is returned is done, and waited for if it is a promise
-            const done = this.generateExpression(stmt.value);
-            if (done !== 'nullptr' && done !== 'undefined') {
-              this.emit(`${stmt.value.type.kind === 'promise' ? `co_await ${done}` : done};`);
-            }
-            this.emit('co_return;');
-            break;
-          }
-
-          let valueCode: string;
-          if (isNullReturn && returnTypeIsOptional) {
-            valueCode = this.absentOf(this.currentFunctionReturnType!);
-          } else {
-            valueCode = this.generateExpression(stmt.value);
-          }
-          
-          // For void async functions, don't emit nullptr/undefined
-          if (this.isAsyncContext && (valueCode === 'nullptr' || valueCode === 'undefined')) {
-            this.emit(this.returnsNothing());
-          } else {
-            this.emit(`${returnKeyword} ${valueCode};`);
-          }
-        } else {
-          this.emit(this.returnsNothing());
-        }
+        this.generateReturn(stmt);
         break;
-      
+
       case 'throw': {
         this.emit(`gs::raise(${this.generateExpression(stmt.expression)});`);
         break;
       }
       
       case 'try': {
+        if (stmt.finallyBlock?.length && !this.isGeneratorContext) {
+          this.generateFinally(stmt);
+          break;
+        }
+        // In a generator, which may be done with while it waits in the try, the block runs when what it
+        // is in goes
         // For try-finally or try-catch-finally, we need finally to run in all cases
         // C++ doesn't have native finally, so we use a scope guard pattern
         
@@ -1666,10 +1818,12 @@ export class CppCodegen {
       }
       
       case 'break':
+        if (this.leavesTry(stmt)) break;
         this.emit(stmt.label ? `goto ${stmt.label}_break;` : 'break;');
         break;
       
       case 'continue':
+        if (this.leavesTry(stmt)) break;
         this.emit(stmt.label ? `goto ${stmt.label}_continue;` : 'continue;');
         break;
 

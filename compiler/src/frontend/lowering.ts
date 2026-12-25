@@ -127,6 +127,12 @@ function isPlain(node: ts.Node): boolean {
     !ts.forEachChild(node, child => !isPlain(child));
 }
 
+/** Is there a finally block in it, past which what it returns is kept? */
+function hasFinally(node: ts.Node | undefined): boolean {
+  return !!node && !ts.isFunctionLike(node) && !ts.isClassLike(node) &&
+    (ts.isTryStatement(node) && !!node.finallyBlock || !!ts.forEachChild(node, hasFinally));
+}
+
 /** Is it null, undefined or either, and nothing else? */
 function isNothing(type: ts.Type): boolean {
   return (type.isUnion() ? type.types : [type]).every(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
@@ -1481,11 +1487,12 @@ export class IRLowering {
         };
       }
 
-      const waits = (n: ts.Node): ts.Node | undefined => ts.isAwaitExpression(n) || ts.isYieldExpression(n) ||
+      const waits = (n: ts.Node): ts.Node | undefined => ts.isAwaitExpression(n) || ts.isReturnStatement(n) || ts.isYieldExpression(n) ||
         ts.isForOfStatement(n) && n.awaitModifier ? n : ts.isFunctionLike(n) || ts.isClassLike(n) ? undefined : ts.forEachChild(n, waits);
-      const waiting = node.finallyBlock && waits(node.finallyBlock);
+      const maker = ts.findAncestor(node, ts.isFunctionLike);
+      const waiting = node.finallyBlock && maker && (maker as ts.FunctionDeclaration).asteriskToken && waits(node.finallyBlock);
       if (waiting) {
-        this.unsupported(waiting, sourceFile, `${ts.isYieldExpression(waiting) ? 'yield' : 'await'} in a finally block is not supported yet`);
+        this.unsupported(waiting, sourceFile, `${ts.isYieldExpression(waiting) ? 'yield' : ts.isReturnStatement(waiting) ? 'return' : 'await'} in a finally block of a generator is not supported yet`);
       }
       const finallyBlock = node.finallyBlock 
         ? this.lowerStatements(node.finallyBlock.statements)
@@ -4055,7 +4062,7 @@ export class IRLowering {
     const self = selfReference(node, this.typeChecker);
     // (nor what one gives that sometimes returns nothing)
     const isGenerator = !ts.isArrowFunction(node) && !!node.asteriskToken;
-    const saysType = !!self || isAsync || isGenerator || !node.type && (this.endsUndefined(node) || this.returnsBare(node));
+    const saysType = !!self || isAsync || isGenerator || !node.type && (this.endsUndefined(node) || this.returnsBare(node) || hasFinally(node.body));
     // x => x, where x is only ever null or undefined, still gives a value
     const given = ts.isArrowFunction(node) && !node.type && ts.isIdentifier(node.body) && node.body.text !== 'undefined' &&
       isNothing(this.typeChecker.getTypeAtLocation(node.body));
