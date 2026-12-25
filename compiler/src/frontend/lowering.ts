@@ -148,6 +148,12 @@ const ARITHMETIC = new Set([
   ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
 ]);
 
+/** The object Node's typings say setTimeout and setInterval give */
+function isTimer(type: ts.Type): boolean {
+  return ['Timeout', 'Timer'].includes(type.symbol?.name ?? '') &&
+    !!type.symbol.declarations?.every(d => d.getSourceFile().isDeclarationFile);
+}
+
 /** What `in` finds in any object at all */
 const OF_EVERY_OBJECT = new Set(['constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
   'toLocaleString', 'toString', 'valueOf']);
@@ -3067,9 +3073,12 @@ export class IRLowering {
         type = types.union([first, second]);
       }
       // c ? { kind: 'a' } : { kind: 'b', n: 1 }: each is made as the one of the wanted types that it is
-      const place = this.isVariantUnion(type) ? this.typeChecker.getContextualType(node) : undefined;
-      const wanted = place?.isUnion() ? this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(place)) : undefined;
-      if (wanted && this.isVariantUnion(wanted) && [whenTrue, whenFalse].every(side => !!this.alternativeOf(wanted, side.type))) type = wanted;
+      // (or as that and nothing: c ? { n: 1 } : undefined)
+      const place = type.kind === 'union' ? this.typeChecker.getContextualType(node) : undefined;
+      const wanted = place?.isUnion() ? this.convertTsTypeToIRType(place) : undefined;
+      const given = [whenTrue, whenFalse].flatMap(side => side.type.kind === 'union' ? side.type.types : [side.type]);
+      if (wanted?.kind === 'union' && given.every(t =>
+        isAbsentType(t) ? wanted.types.some(isAbsentType) : !!this.alternativeOf(wanted, t))) type = wanted;
       return expr.conditional(condition, whenTrue, whenFalse, type);
     }
 
@@ -5321,6 +5330,13 @@ export class IRLowering {
 
       const expanded = this.expandTypeAlias(typeNode, sourceFile);
       if (expanded) return expanded;
+      // ReturnType<typeof f>, Partial<T> and the library's others: what TypeScript works out that they are
+      if (name === 'NodeJS.Timeout' || name === 'NodeJS.Timer') return types.number();
+      const alias = named?.declarations?.find(ts.isTypeAliasDeclaration);
+      if (alias?.getSourceFile().isDeclarationFile && typeNode.typeArguments?.length) {
+        const said = this.typeChecker.getTypeFromTypeNode(typeNode);
+        if (!isUnknown(said)) return this.convertTsTypeToIRType(said);
+      }
       // Box<number>: a generic class with the types it is given
       if (typeNode.typeArguments?.length && named?.declarations?.some(d =>
           ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d))) {
@@ -5598,6 +5614,8 @@ export class IRLowering {
     if (tsType.aliasSymbol?.name === 'Awaited' && tsType.aliasTypeArguments?.length === 1) {
       return this.convertTsTypeToIRType(tsType.aliasTypeArguments[0], visited);
     }
+    // (what setTimeout gives is an object to Node's typings, and a number to the runtime, as in a browser)
+    if (isTimer(tsType)) return types.number();
     const settled = this.settledResult(tsType, visited);
     if (settled) return settled;
     const runtime = this.runtimeType(tsType, visited);

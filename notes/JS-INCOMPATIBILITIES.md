@@ -105,6 +105,8 @@ This is by design.
 - An async function that returns a promise settles one microtask sooner than in JavaScript, so the
   order of two chains running side by side can differ by a step.
 - What `reject` is given, or `throw`, arrives as an `Error`: a string becomes its message.
+- What `setTimeout` and `setInterval` give is a number, as in a browser: `typeof` says so, where Node's is
+  an object (with `unref` and others, which there are not).
 - A rejection nothing handles prints `Uncaught (in promise)` and the error on one line, without Node's
   stack.
 

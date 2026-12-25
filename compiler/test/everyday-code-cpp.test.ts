@@ -306,6 +306,39 @@ let c = 0; function g(): number { c++; return c; } const s: Record<string, numbe
 
   'a value written to a record, used and written by key': `
 let c = 0; function g(): number { c++; return c; } const s: Record<string, number> = {}; const v = s['a'] = g(); let w = 0; w = s['b'] = g(); console.log(v, w, c, s); s['c'] = s['d'] = g(); console.log(c, s); const f = (k: string): number => s[k] = g(); console.log(f('e'), c); class K { m: Record<string, string[]> = {}; key(): string { c++; return 'k'; } go(): void { this.m[this.key()] = ['a']; this.m[this.key()].push('b'); } } const k = new K(); k.go(); console.log(k.m, c); for (const w2 of ['x', 'y']) s[w2] = g(); console.log(c, Object.keys(s).length); s['a'] += g(); s['a']++; console.log(s['a'], c);`,
+
+  'what is asked with ?. and what is kept in a record, worked out once': `
+class N { n = 1; next: N | null = null; s = 'x'; } let c = 0; function mk(some: boolean): N | null { c++; return some ? new N() : null; } console.log(mk(true)?.n, c, mk(false)?.n ?? 'none', c, mk(true)?.next?.n ?? 'no', c, mk(true)?.s.length, c); interface V { a: number; t?: string } function v(some: boolean): V | undefined { c++; return some ? { a: 1 } : undefined; } console.log(v(true)?.a, c, v(false)?.a ?? 0, c, v(true)?.t ?? 'nt', c); const r: Record<string, N> = {}; const kept = r['a'] = new N(); kept.n = 9; console.log(r['a'].n, r['a'] === kept); const fs: Record<string, (n: number) => number> = {}; fs['d'] = n => n * 2; console.log(fs['d'](4)); const o: Record<string, number | null> = {}; o['x'] = null; o['y'] = 3; console.log(Object.keys(o).length, o['y']); const u: Record<string, string | number> = {}; u['a'] = 'q'; u['b'] = 2; const e: Record<string, string[]> = {}; e['l'] = []; e['l'].push('z'); const d: Record<string, Record<string, number>> = {}; d['i'] = {}; d['i']['j'] = c++; console.log(u, e, d, c);`,
+
+  'an object literal or nothing, by a condition': `
+interface V { a: number; t?: string } function v(some: boolean): V | undefined { return some ? { a: 1 } : undefined; } console.log(v(true) !== undefined, v(false) === undefined);`,
+
+  'a timer kept as ReturnType<typeof setTimeout> or null': `
+class K { h: ReturnType<typeof setTimeout> | null = null; go(): void { this.h = setTimeout(() => { console.log('k'); this.h = null; }, 2); } } const k = new K(); console.log(k.h === null); k.go(); console.log(k.h !== null); const u: ReturnType<typeof setTimeout> | undefined = setTimeout(() => console.log('never'), 50); if (u) clearTimeout(u);`,
+
+  'timers in an array': `
+const hs = [setTimeout(() => console.log('a'), 1), setTimeout(() => console.log('b'), 2)]; clearTimeout(hs[0]); for (const h of hs) if (h === hs[0]) clearTimeout(h); console.log(hs.length);`,
+
+  'a timer in an optional field': `
+class Debounce { private timer?: ReturnType<typeof setTimeout>; calls = 0; call(): void { if (this.timer !== undefined) clearTimeout(this.timer); this.timer = setTimeout(() => { this.calls++; this.timer = undefined; console.log('called', this.calls); }, 5); } cancel(): void { clearTimeout(this.timer); } } const d = new Debounce(); d.call(); d.call(); d.call(); const e = new Debounce(); e.call(); e.cancel();`,
+
+  'an interval that stops itself, and one a function gives': `
+let iv: ReturnType<typeof setInterval>; let n = 0; iv = setInterval(() => { n++; if (n === 3) { clearInterval(iv); console.log('stopped', n); } }, 1); let maybe: ReturnType<typeof setInterval> | null = null; function start(): ReturnType<typeof setInterval> { return setInterval(() => { console.log('tick'); if (maybe) clearInterval(maybe); maybe = null; }, 250); } maybe = start();`,
+
+  'timers in a map, a record and an object': `
+const m = new Map<string, ReturnType<typeof setTimeout>>(); m.set('x', setTimeout(() => console.log('x'), 1)); m.set('y', setTimeout(() => console.log('y'), 1)); const y = m.get('y'); if (y) clearTimeout(y); m.delete('y'); console.log(m.size, m.has('x')); type Timer = ReturnType<typeof setTimeout>; interface S { t: Timer | null; name: string } const s: S = { t: null, name: 's' }; s.t = setTimeout(() => console.log('s'), 3); const r: Record<string, Timer> = {}; r['q'] = setTimeout(() => console.log('q'), 4); clearTimeout(r['q']); function stop(t: Timer | undefined): void { if (t !== undefined) clearTimeout(t); } stop(undefined); stop(setTimeout(() => console.log('no'), 5));`,
+
+  'ReturnType of the functions of the program': `
+const add = (a: number, b: number): number => a + b; type Sum = ReturnType<typeof add>; const x: Sum = add(1, 2); function mk(): { id: number; name: string } { return { id: 1, name: 'n' }; } type Made = ReturnType<typeof mk>; const list: Made[] = [mk()]; const one: ReturnType<typeof mk> = list[0]; function show(m: ReturnType<typeof mk>): string { return m.name + m.id; } console.log(x, show(mk()), one.name); class P { n = 1; } const mp = (): P => new P(); class H { p: ReturnType<typeof mp> | null = null; ps: Array<ReturnType<typeof mp>> = []; } const h = new H(); h.p = mp(); h.ps.push(mp()); console.log(h.p.n, h.ps.length);`,
+
+  'a timer inside a promise': `
+async function wait(ms: number): Promise<string> { return new Promise(resolve => { const t: ReturnType<typeof setTimeout> = setTimeout(() => { clearTimeout(t); resolve('ok'); }, ms); }); } async function limit(p: Promise<string>, ms: number): Promise<string> { let t: ReturnType<typeof setTimeout> | undefined; const late = new Promise<string>(r => { t = setTimeout(() => r('late'), ms); }); const got = await Promise.race([p, late]); clearTimeout(t); return got; } async function main(): Promise<void> { console.log(await wait(1), await limit(wait(1), 400)); } main();`,
+
+  'a timer kept as NodeJS.Timeout': `
+const t: NodeJS.Timeout = setTimeout(() => console.log('t'), 1); let q: NodeJS.Timeout | null = null; q = setTimeout(() => console.log('q'), 1); clearTimeout(q); const w: number | undefined = undefined; console.log(w);`,
+
+  'the utility types of the library': `
+class Q { a = 1; b?: string; } interface C { x: number; y?: string } function f(c: Partial<C>, r: Required<C>, p: Pick<C, 'x'>, o: Omit<C, 'x'>): string { return \`\${c.x ?? 'none'} \${r.y} \${p.x} \${o.y ?? '-'}\`; } console.log(f({}, { x: 1, y: 'y' }, { x: 3 }, {})); let nn: NonNullable<string | null> = 'v'; nn += '!'; const pr: Parameters<typeof f>[1] = { x: 5, y: 'p' }; console.log(nn, pr.y); type E = Exclude<'a' | 'b', 'a'>; const e: E = 'b'; const ins: InstanceType<typeof Q> = new Q(); const ro: Readonly<C> = { x: 9 }; console.log(e, ins.a, ro.x); async function g(): Promise<number> { return 4; } type G = Awaited<ReturnType<typeof g>>; let got: G = 0; async function m(): Promise<void> { got = await g(); console.log(got); } m(); class Holds { opts: Partial<C> = {}; q: ReturnType<typeof f> = ''; list: Array<Readonly<C>> = []; } const h = new Holds(); h.opts = { y: 'z' }; h.list.push(ro); console.log(h.opts.y, h.q === '', h.list.length);`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };

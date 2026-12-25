@@ -17,6 +17,7 @@
 
 #include <functional>
 #include <chrono>
+#include <cstddef>
 #include <optional>
 
 #include "event_loop.hpp"
@@ -95,20 +96,19 @@ public:
     }
 };
 
-inline int setTimeout(std::function<void()> callback, int milliseconds) {
+// (a timer is a number to the program, which may keep it in an array or a field, or have none)
+inline double setTimeout(std::function<void()> callback, int milliseconds) {
     return TimerManager::setTimeout(std::move(callback), milliseconds);
 }
-inline void clearTimeout(int id) { TimerManager::clearTimeout(id); }
-inline void clearTimeout(std::optional<double> id) {
-    if (id.has_value()) TimerManager::clearTimeout(static_cast<int>(id.value()));
-}
-inline int setInterval(std::function<void()> callback, int milliseconds) {
+inline double setInterval(std::function<void()> callback, int milliseconds) {
     return TimerManager::setInterval(std::move(callback), milliseconds);
 }
-inline void clearInterval(int id) { TimerManager::clearInterval(id); }
-inline void clearInterval(std::optional<double> id) {
-    if (id.has_value()) TimerManager::clearInterval(static_cast<int>(id.value()));
-}
+inline void clearTimeout(double id) { TimerManager::clearTimeout(static_cast<int>(id)); }
+inline void clearTimeout(std::optional<double> id) { if (id) clearTimeout(*id); }
+inline void clearTimeout(std::nullptr_t) {}
+inline void clearInterval(double id) { TimerManager::clearInterval(static_cast<int>(id)); }
+inline void clearInterval(std::optional<double> id) { if (id) clearInterval(*id); }
+inline void clearInterval(std::nullptr_t) {}
 
 /** Run the timers that are due now */
 inline int processTimers(int = 0) {
@@ -154,8 +154,10 @@ inline bool hasPendingTimers() { return false; }
 // Optional overloads
 inline double setTimeout(std::function<void()>, std::optional<double>) { return -1.0; }
 inline void clearTimeout(std::optional<double>) {}
+inline void clearTimeout(std::nullptr_t) {}
 inline double setInterval(std::function<void()>, std::optional<double>) { return -1.0; }
 inline void clearInterval(std::optional<double>) {}
+inline void clearInterval(std::nullptr_t) {}
 
 } // namespace gs
 
