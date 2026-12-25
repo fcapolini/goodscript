@@ -503,6 +503,23 @@ const tick = (n: number): Promise<number> => new Promise(r => setTimeout(() => r
 function outer(k: string): void { let count = 0; const parts = [k]; async function inner(n: number): Promise<string | null> { count++; const got = await tick(n); parts.push(String(got)); if (n > 2) return null; return parts.join('+') + k + count; } inner(1).then(v => console.log(v)); inner(3).then(v => console.log(v)); } outer('zz');
 function rec(): void { const base = 'b'; async function down(n: number): Promise<string> { if (n === 0) return base; await tick(n); return (await down(n - 1)) + n; } down(3).then(v => console.log(v)); } rec();`,
 
+  'function* expressions, and functions that give a generator they have': `
+const g = function* (n: number): Generator<number> { for (let i = 0; i < n; i++) yield i; }; console.log([...g(3)]);`,
+
+  'function* expressions, and functions that give a generator they have (2)': `
+function* a(): Generator<number> { yield 1; yield 2; } function b(): Generator<number> { return a(); } for (const x of b()) console.log(x); class K { *it(): Generator<string> { yield 'k'; } same(): Generator<string> { return this.it(); } } for (const s of new K().same()) console.log(s);`,
+
+  'a function* inside another function': `
+function outer(xs: number[]): Generator<number> { let seen = 0; const label = 'L'; function* inner(from: number): Generator<number> { for (const x of xs) { if (x < from) continue; seen++; yield x * 10; } console.log(label, seen); } return inner(2); } for (const v of outer([1, 2, 3])) console.log(v);
+function main(): void { let n = 0; function* count(to: number): Generator<number> { while (n < to) yield n++; } console.log([...count(3)], n, [...count(5)]); const pairs = function* (): Generator<[string, number]> { yield ['a', 1]; yield ['b', 2]; }; for (const [k, v] of pairs()) console.log(k, v); function* both(): Generator<number> { yield* count(7); yield 100; return; } console.log(Array.from(both())); } main();`,
+
+  'a function* inside another function (2)': `
+class Tree { constructor(public v: number, public kids: Tree[] = []) {} walk(): Generator<number> { const self = this; function* go(t: Tree): Generator<number> { yield t.v; for (const k of t.kids) yield* go(k); } return go(self); } *names(): Generator<string> { yield 'n' + this.v; } same(): Generator<string> { return this.names(); } } console.log([...new Tree(1, [new Tree(2, [new Tree(3)]), new Tree(4)]).walk()], [...new Tree(5).same()]);
+async function main(): Promise<void> { function* g(): Generator<string> { yield 'in async'; } for (const s of g()) console.log(s); const base = 5; async function* ag(n: number): AsyncGenerator<number> { for (let i = 0; i < n; i++) { await Promise.resolve(); yield base + i; } } for await (const x of ag(2)) console.log(x); } main();`,
+
+  'a nested function that reads a field a constructor declares': `
+class T { constructor(public v: number, public kids: T[] = []) {} } function run(): void { const by = 2; function sum(t: T): number { let n = t.v * by; for (const k of t.kids) n += sum(k); return n; } const twice = (t: T): number => t.v * 2 + by; const keep: Array<() => number> = []; const one = new T(5); keep.push(() => one.v + by); console.log(sum(new T(1, [new T(2)])), twice(one), keep[0]()); } run();`,
+
   'types of several kinds, written in any order': `
 class H { v: Record<string, number | string>; constructor(v: Record<string, number | string>) { this.v = v; } } console.log(new H({ s: 'x' }).v); const a: (boolean | string | number)[] = ['q', 1, true]; function f(xs: (number | boolean | string)[]): number { xs.push(2); return xs.length; } console.log(f(a), a); class P { n = 1; } class Q { z = 'z'; } const m = new Map<string, Q | P>(); m.set('p', new P()); function g(x: Map<string, P | Q>): string { const v = x.get('p'); return v instanceof P ? 'P' : 'Q'; } console.log(g(m)); const u: (null | string[] | number)[] = [1, ['s'], null]; function h(x: (number | null | string[])[]): string { return JSON.stringify(x); } console.log(h(u)); let w: string | number | undefined; console.log(w); w = 5; console.log(w);`,
 };

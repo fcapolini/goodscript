@@ -35,6 +35,8 @@ export function staysLocal(closure: Closure, checker: ts.TypeChecker): boolean {
   const isLocal = (fn: Closure): boolean => {
     // An async closure can still be running after its caller has returned
     if (fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) return false;
+    // (and what a function* gives can be read then)
+    if ('asteriskToken' in fn && fn.asteriskToken) return false;
     // A function that calls itself is as local as its other uses
     if (checking.has(fn)) return true;
     checking.add(fn);

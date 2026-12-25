@@ -120,4 +120,29 @@ G holding(Counted<void> keep, G inner) {
   for (auto&& item : inner) co_yield item;
 }
 
+/** A function* inside another: the closure lives as long as what a call of it gives is read, as its captures must */
+template<typename F>
+class GeneratorClosure {
+public:
+  explicit GeneratorClosure(F body) : body_(makeCounted<F>(std::move(body))) {}
+
+  template<typename... A>
+  auto operator()(A&&... args) const -> decltype(std::declval<F&>()(std::forward<A>(args)...)) {
+    using G = decltype(std::declval<F&>()(std::forward<A>(args)...));
+    if constexpr (requires(G g) { g.end(); g.begin().await_ready(); }) return holdingAsync(body_, (*body_)(std::forward<A>(args)...));
+    else return holding(body_, (*body_)(std::forward<A>(args)...));
+  }
+
+private:
+  template<typename G>
+  static G holdingAsync(Counted<void> keep, G inner) {
+    for (auto it = co_await inner.begin(); it != inner.end(); co_await ++it) co_yield *it;
+  }
+
+  Counted<F> body_;
+};
+
+template<typename F>
+GeneratorClosure<F> generatorClosure(F body) { return GeneratorClosure<F>(std::move(body)); }
+
 } // namespace gs

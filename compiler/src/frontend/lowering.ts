@@ -1015,6 +1015,7 @@ export class IRLowering {
       returnType,
       body,
       async,
+      generator: !!node.asteriskToken,
       ...(typeParams && typeParams.length > 0 ? { typeParams } : {}),
     };
   }
@@ -1209,7 +1210,7 @@ export class IRLowering {
     };
   }
 
-  private lowerMethod(node: ts.MethodDeclaration, sourceFile: ts.SourceFile): { name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; async?: boolean; isStatic: boolean } | null {
+  private lowerMethod(node: ts.MethodDeclaration, sourceFile: ts.SourceFile): { name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; async?: boolean; generator?: boolean; isStatic: boolean } | null {
     // *[Symbol.iterator]() is what a loop over an instance calls
     const symbolic = ts.isComputedPropertyName(node.name) && node.name.expression.getText(sourceFile) === 'Symbol.iterator';
     if (symbolic && !node.asteriskToken) {
@@ -1230,6 +1231,7 @@ export class IRLowering {
       returnType,
       body,
       async,
+      generator: !!node.asteriskToken,
       ...(node.typeParameters?.length ? { typeParams: this.lowerTypeParams(node.typeParameters, sourceFile) } : {}),
       isStatic,
     };
@@ -1644,7 +1646,7 @@ export class IRLowering {
       const iterable = this.convertExprToExpression(this.characters(this.walked(walked, this.lowerExpr(walked, sourceFile))));
       // (a pattern says nothing of what is taken apart: that is the element of what is iterated)
       if (loopPattern && !(varDecl as ts.VariableDeclarationList).declarations[0].type &&
-          (iterable.type.kind === 'array' || iterable.type.kind === 'set') &&
+          (iterable.type.kind === 'array' || iterable.type.kind === 'set' || iterable.type.kind === 'generator') &&
           // (as is what is held by reference: the pattern's own type would be a copy's shape)
           (ts.isArrayBindingPattern(loopPattern) ? iterable.type.element.kind === 'tuple' : iterable.type.element.kind === 'class')) {
         varType = iterable.type.element;
@@ -1726,7 +1728,7 @@ export class IRLowering {
         outer && staysLocal(node, this.typeChecker)
       );
       return {
-        ...declaration, captures, usesOuter: outer,
+        ...declaration, captures, usesOuter: outer, generator: !!node.asteriskToken,
         recursive: !!selfReference(node, this.typeChecker),
       } as IRStatement;
     }
@@ -2265,6 +2267,7 @@ export class IRLowering {
           selfName: ssaExpr.selfName,
           returnType: ssaExpr.returnType,
           async: ssaExpr.async,
+          generator: ssaExpr.generator,
           type: ssaExpr.type,
         };
       
@@ -3859,8 +3862,10 @@ export class IRLowering {
 
     const closure = node;
     const self = selfReference(node, this.typeChecker);
+    // (t.v names a field, also where a constructor's `public v` declares it)
+    const isMember = (n: ts.Identifier) => ts.isPropertyAccessExpression(n.parent) && n.parent.name === n;
     const visit = (node: ts.Node) => {
-      if (ts.isIdentifier(node)) {
+      if (ts.isIdentifier(node) && !isMember(node)) {
         const name = node.getText(sourceFile);
         // Capture if:
         // 1. Not a parameter
@@ -3986,7 +3991,8 @@ export class IRLowering {
     // C++ cannot work out the type of a closure that calls itself
     const self = selfReference(node, this.typeChecker);
     // (nor what one gives that sometimes returns nothing)
-    const saysType = !!self || isAsync || !node.type && (this.endsUndefined(node) || this.returnsBare(node));
+    const isGenerator = !ts.isArrowFunction(node) && !!node.asteriskToken;
+    const saysType = !!self || isAsync || isGenerator || !node.type && (this.endsUndefined(node) || this.returnsBare(node));
     const returnType = saysType
       ? this.lowerReturnType(node, sourceFile)
       : this.lowerTypeNode(node.type, sourceFile);
@@ -4034,6 +4040,7 @@ export class IRLowering {
     );
     return {
       ...lambda,
+      ...(isGenerator && { generator: true }),
       ...(unwritten.length && {
         params: [...params, ...unwritten], type: types.function([...paramTypes, ...unwritten.map(p => p.type)], returnType),
       }),

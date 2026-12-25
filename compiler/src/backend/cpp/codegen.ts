@@ -82,6 +82,14 @@ function returnsSomewhere(node: unknown): boolean {
   return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && returnsSomewhere(child));
 }
 
+/** Is there a function* in it, inside of other functions? */
+function makesGenerator(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(makesGenerator);
+  if (!node || typeof node !== 'object') return false;
+  if ((node as { generator?: boolean }).generator) return true;
+  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && makesGenerator(child));
+}
+
 /** Do the statements await, other than inside a function of their own? */
 function awaits(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(awaits);
@@ -479,10 +487,16 @@ export class CppCodegen {
       .toUpperCase() + '_HPP_';
   }
 
+  /** Is it a function*, whose body is run as its items are asked for? */
+  private isGenerator(made: { returnType?: IRType; generator?: boolean }): boolean {
+    return made.returnType?.kind === 'generator' && (made.generator ?? !made.returnType.iterable);
+  }
+
   private moduleUsesGenerators(module: IRModule): boolean {
     return module.declarations.some(decl =>
       (decl.kind === 'function' && decl.returnType.kind === 'generator') ||
-      (decl.kind === 'class' && decl.methods.some(m => m.returnType.kind === 'generator')));
+      (decl.kind === 'class' && decl.methods.some(m => m.returnType.kind === 'generator'))) ||
+      [module.declarations, module.initStatements].some(makesGenerator);
   }
 
   private generateHeaderDeclaration(decl: IRDeclaration): void {
@@ -871,7 +885,7 @@ export class CppCodegen {
     this.emit(`${returnType} ${this.sanitizeIdentifier(func.name)}(${params}) {`);
     this.indent++;
     this.emitCellParams(func.params);
-    this.generateFunctionBody(func.body, func.async, func.returnType.kind === 'generator' && !func.returnType.iterable);
+    this.generateFunctionBody(func.body, func.async, this.isGenerator(func));
     this.indent--;
     this.emit('}');
     
@@ -1146,7 +1160,7 @@ export class CppCodegen {
   /** In ownership mode nothing else keeps an object alive while a generator or async method of its own runs */
   private holdsItself(method: IRMethod): boolean {
     return this.mode === 'ownership' && !method.isStatic && !method.typeParams?.length &&
-      (method.returnType.kind === 'generator' ? !method.returnType.async : !!method.async && method.returnType.kind === 'promise');
+      (method.returnType.kind === 'generator' ? this.isGenerator(method) && !method.returnType.async : !!method.async && method.returnType.kind === 'promise');
   }
 
   private generatorBody(method: string): string {
@@ -1185,7 +1199,7 @@ export class CppCodegen {
     this.emit(`${returnType} ${staticMod}${name}(${params}) {`);
     this.indent++;
     this.emitCellParams(method.params);
-    this.generateFunctionBody(method.body, method.async, method.returnType.kind === 'generator' && !method.returnType.iterable);
+    this.generateFunctionBody(method.body, method.async, this.isGenerator(method));
     this.indent--;
     this.emit('}');
 
@@ -1638,7 +1652,8 @@ export class CppCodegen {
         const capture = stmt.byReference ? '&' : this.captureList(captures);
         // One that calls itself is handed itself, under its own name
         // (and a coroutine reads its captures from the closure, which has to outlive the call)
-        const [open, close] = stmt.async ? ['gs::asyncClosure(', ')'] : ['', ''];
+        const isGenerator = this.isGenerator(stmt);
+        const [open, close] = isGenerator ? ['gs::generatorClosure(', ')'] : stmt.async ? ['gs::asyncClosure(', ')'] : ['', ''];
         this.emit(stmt.recursive
           ? `auto ${funcName} = ${open}gs::Recursive([${capture}](const auto& ${funcName}` +
             `${params && ', '}${params}) -> ${returnType} {`
@@ -1653,7 +1668,7 @@ export class CppCodegen {
         // Generate function body statements. The function may outlive a lock
         const outerLocks = this.locks;
         this.locks = [];
-        this.generateFunctionBody(stmt.body, stmt.async);
+        this.generateFunctionBody(stmt.body, stmt.async, isGenerator);
         this.locks = outerLocks;
         
         this.currentFunctionReturnType = outerReturnType;
@@ -3312,7 +3327,8 @@ export class CppCodegen {
     this.atModuleScope = false;
     this.emitCellAliases(copied);
     this.emitCellParams(lambda.params);
-    this.generateFunctionBody(lambda.body, lambda.async);
+    const isGenerator = this.isGenerator(lambda);
+    this.generateFunctionBody(lambda.body, lambda.async, isGenerator);
     const lines = this.output;
     this.output = saved.output;
     this.indent = saved.indent;
@@ -3328,6 +3344,7 @@ export class CppCodegen {
       : `${head} {\n${lines.map(line => '  ' + line).join('\n')}\n}`;
     const closure = lambda.selfName ? `gs::Recursive(${code})` : code;
     // (a coroutine reads its captures from the closure, which has to outlive the call)
+    if (isGenerator) return `gs::generatorClosure(${closure})`;
     return lambda.async ? `gs::asyncClosure(${closure})` : closure;
   }
 
