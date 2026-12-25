@@ -47,6 +47,7 @@ void GC_CALLBACK pushKept() {
 bool start() {
   GC_set_all_interior_pointers(1);
   GC_init();
+  GC_allow_register_threads();
   // what it warns of would be mixed with what the program writes
   GC_set_warn_proc(GC_ignore_warn_proc);
   void* memory = std::malloc(sizeof(Kept));
@@ -90,6 +91,14 @@ void* allocateAtomic(std::size_t bytes) {
 
 LibraryMemory::LibraryMemory() { ++forLibrary; }
 LibraryMemory::~LibraryMemory() { --forLibrary; }
+
+KnownThread::KnownThread() {
+  GC_stack_base stack;
+  added_ = GC_get_stack_base(&stack) == GC_SUCCESS && GC_register_my_thread(&stack) == GC_SUCCESS;
+}
+KnownThread::~KnownThread() {
+  if (added_) GC_unregister_my_thread();
+}
 
 void keep(const void* object, SpanOf span) {
   ready();

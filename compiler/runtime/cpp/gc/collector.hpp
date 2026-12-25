@@ -52,4 +52,20 @@ public:
   LibraryMemory& operator=(const LibraryMemory&) = delete;
 };
 
+/**
+ * Has the collector know of the thread this is on, for as long as there is one. A thread
+ * started through its pthread_create is known already; GNU's C++ library starts a
+ * std::thread from inside itself, where that redirection does not reach
+ */
+class KnownThread {
+public:
+  KnownThread();
+  ~KnownThread();
+  KnownThread(const KnownThread&) = delete;
+  KnownThread& operator=(const KnownThread&) = delete;
+
+private:
+  bool added_ = false;
+};
+
 }  // namespace gs::gc

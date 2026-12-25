@@ -61,6 +61,9 @@ public:
     gc::LibraryMemory memory;
 #endif
     std::thread([work = std::move(work)] {
+#ifdef GS_GC_MODE
+      gc::KnownThread known;
+#endif
       Task then = work();
       auto& shared = background();
       std::lock_guard<std::mutex> lock(shared.mutex);
