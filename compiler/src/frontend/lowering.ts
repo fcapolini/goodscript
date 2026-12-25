@@ -1326,6 +1326,7 @@ export class IRLowering {
             kind: 'assignment',
             target: left.name,
             value: right,
+            ...(this.hasOwnWrites(node.expression.left) && { ownWrites: true }),
           };
         }
         // Fall through for complex assignments (property, index)
@@ -1927,6 +1928,36 @@ export class IRLowering {
   /**
    * Lower a TypeScript expression to AST-level IR expression
    */
+  private ownWrites = new Map<ts.Symbol, boolean>();
+
+  /**
+   * Is it a variable that only the function declaring it writes (or, declared outside of any,
+   * only code outside of any)? Then nothing that code calls can change it
+   */
+  private hasOwnWrites(target: ts.Expression): boolean {
+    if (!ts.isIdentifier(target)) return false;
+    const symbol = this.typeChecker.getSymbolAtLocation(target);
+    const declaration = symbol?.valueDeclaration;
+    if (!symbol || !declaration) return false;
+    const known = this.ownWrites.get(symbol);
+    if (known !== undefined) return known;
+
+    const functionOf = (node: ts.Node): ts.Node =>
+      ts.findAncestor(node.parent, ts.isFunctionLike) ?? node.getSourceFile();
+    const owner = functionOf(declaration);
+    const writtenElsewhere = (node: ts.Node): boolean => {
+      if (ts.isIdentifier(node) && this.typeChecker.getSymbolAtLocation(node) === symbol &&
+          isWritten(node) && functionOf(node) !== owner) return true;
+      // ({ s } = value) writes s too
+      if (ts.isShorthandPropertyAssignment(node) && functionOf(node) !== owner &&
+          this.typeChecker.getShorthandAssignmentValueSymbol(node) === symbol) return true;
+      return ts.forEachChild(node, writtenElsewhere) ?? false;
+    };
+    const own = !writtenElsewhere(owner);
+    this.ownWrites.set(symbol, own);
+    return own;
+  }
+
   private lowerExpression(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpression {
     // For now, delegate to lowerExpr and convert SSA IRExpr to AST IRExpression
     // This is a temporary bridge - we'll eventually have separate implementations
@@ -1961,6 +1992,7 @@ export class IRLowering {
           operator: ssaExpr.op,
           left: this.convertExprToExpression(ssaExpr.left),
           right: this.convertExprToExpression(ssaExpr.right),
+          ...(ssaExpr.ownWrites && { ownWrites: true }),
           type: ssaExpr.type,
         };
       
@@ -2562,7 +2594,9 @@ export class IRLowering {
 
     // Binary expressions
     if (ts.isBinaryExpression(node)) {
-      return this.lowerBinaryExpr(node, sourceFile);
+      const lowered = this.lowerBinaryExpr(node, sourceFile);
+      return lowered.kind === 'binary' && lowered.op === BinaryOp.Assign && this.hasOwnWrites(node.left)
+        ? { ...lowered, ownWrites: true } : lowered;
     }
 
     // ++ and --, before or after their target

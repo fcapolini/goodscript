@@ -44,9 +44,17 @@ void GC_CALLBACK pushKept() {
   }
 }
 
+/** What the heap starts at. From the few megabytes bdwgc starts with, a program that allocates
+ * much collects over and over while its heap is small. Pages not yet used take no memory */
+constexpr std::size_t kInitialHeap = 64 * 1024 * 1024;
+
 bool start() {
   GC_set_all_interior_pointers(1);
   GC_init();
+  // (GC_INITIAL_HEAP_SIZE, which GC_init has read, says otherwise)
+  if (!std::getenv("GC_INITIAL_HEAP_SIZE") && GC_get_heap_size() < kInitialHeap) {
+    GC_expand_hp(kInitialHeap - GC_get_heap_size());
+  }
   GC_allow_register_threads();
   // what it warns of would be mixed with what the program writes
   GC_set_warn_proc(GC_ignore_warn_proc);

@@ -132,6 +132,18 @@ function mayChange(node: unknown): boolean {
   return Object.entries(n).some(([key, child]) => key !== 'type' && mayChange(child));
 }
 
+/** Does it assign to anything, itself or in a part of it? */
+function assigns(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(assigns);
+  if (!node || typeof node !== 'object') return false;
+  const n = node as Record<string, any>;
+  if (n.kind === 'lambda') return false;  // made, not run
+  if (n.kind === 'assignment') return true;
+  if (n.kind === 'unary' && /\+\+|--/.test(String(n.operator))) return true;
+  if (n.kind === 'binary' && n.operator === BinaryOp.Assign) return true;
+  return Object.entries(n).some(([key, child]) => key !== 'type' && assigns(child));
+}
+
 export class CppCodegen {
   private mode: MemoryMode;
   private sourceMap = false;
@@ -1233,6 +1245,12 @@ export class CppCodegen {
         const held = this.variableTypes.get(stmt.target);
         const empties = stmt.value.kind === 'literal' && stmt.value.value === null &&
           !!held && this.isUnionWithNull(held);
+        const appended = held && this.appendInPlace(
+          { kind: 'identifier', name: stmt.target, type: held }, stmt.value, stmt.ownWrites);
+        if (appended) {
+          this.emit(`${appended};`);
+          break;
+        }
         const value = empties ? 'std::nullopt' : this.generateExpression(stmt.value);
         this.emit(`${this.sanitizeIdentifier(stmt.target)} = ${value};`);
         break;
@@ -1240,7 +1258,11 @@ export class CppCodegen {
       
       case 'expressionStatement':
         // Skip void expressions (like console.log) which generate nullptr
-        const exprCode = this.generateExpression(stmt.expression);
+        const assigned = stmt.expression;
+        const exprCode =
+          (assigned.kind === 'binary' && assigned.operator === BinaryOp.Assign
+            ? this.appendInPlace(assigned.left, assigned.right, assigned.ownWrites)
+            : null) ?? this.generateExpression(assigned);
         if (exprCode !== 'nullptr') {
           this.emit(`${exprCode};`);
         }
@@ -1400,9 +1422,6 @@ export class CppCodegen {
         const condCode = stmt.condition ? this.condition(stmt.condition) : '';
         const incrCode = stmt.increment ? this.generateExpression(stmt.increment) : '';
         
-        // Check for StringBuilder optimization opportunity
-        const sbOpportunity = this.mode === 'gc' ? this.detectStringBuilderOpportunity(stmt.body) : null;
-        
         // Check for array reserve optimization opportunity (works in both GC and ownership modes)
         const arrayReserve = this.detectArrayReserveOpportunity(stmt.body, stmt.condition);
         
@@ -1411,37 +1430,11 @@ export class CppCodegen {
           this.emit(`${this.sanitizeIdentifier(arrayReserve.arrayName)}.reserve(${arrayReserve.reserveSize});`);
         }
         
-        if (sbOpportunity) {
-          // Use StringBuilder for efficient string concatenation
-          const { varName, stmtIndex, appendExpr } = sbOpportunity;
-          const sbName = `${varName}_sb`;
-          
-          // Declare StringBuilder before loop
-          this.emit(`gs::StringBuilder ${sbName};`);
-          
-          // Generate loop with append instead of concatenation
-          this.emit(`for (${initCode}; ${condCode}; ${incrCode}) {`);
-          this.indent++;
-          
-          this.generateStatements(stmt.body, {
-            index: stmtIndex,
-            // Replace concatenation with append
-            emit: () => this.emit(`${sbName}.append(${this.generateExpression(appendExpr)});`),
-          });
-          
-          this.indent--;
-          this.emit('}');
-          
-          // Convert StringBuilder to String after loop
-          this.emit(`${this.sanitizeIdentifier(varName)} = ${sbName}.toString();`);
-        } else {
-          // Normal for loop without StringBuilder optimization
-          this.emit(`for (${initCode}; ${condCode}; ${incrCode}) {`);
-          this.indent++;
-          this.generateStatements(stmt.body);
-          this.indent--;
-          this.emit('}');
-        }
+        this.emit(`for (${initCode}; ${condCode}; ${incrCode}) {`);
+        this.indent++;
+        this.generateStatements(stmt.body);
+        this.indent--;
+        this.emit('}');
         break;
       }
       
@@ -1484,42 +1477,12 @@ export class CppCodegen {
           break;
         }
         
-        // Check for StringBuilder optimization opportunity
-        const sbOpportunity = this.mode === 'gc' ? this.detectStringBuilderOpportunity(stmt.body) : null;
-        
-        if (sbOpportunity) {
-          // Use StringBuilder for efficient string concatenation
-          const { varName: concatVarName, stmtIndex, appendExpr } = sbOpportunity;
-          const sbName = `${concatVarName}_sb`;
-          
-          // Declare StringBuilder before loop
-          this.emit(`gs::StringBuilder ${sbName};`);
-          
-          // Generate loop with append instead of concatenation
-          this.emit(`for (auto ${eachName} : gs::iterate(${iterableCode})) {`);
-          this.indent++;
-          if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
-          
-          this.generateStatements(stmt.body, {
-            index: stmtIndex,
-            // Replace concatenation with append
-            emit: () => this.emit(`${sbName}.append(${this.generateExpression(appendExpr)});`),
-          });
-          
-          this.indent--;
-          this.emit('}');
-          
-          // Convert StringBuilder to String after loop
-          this.emit(`${this.sanitizeIdentifier(concatVarName)} = ${sbName}.toString();`);
-        } else {
-          // Normal for-of loop without StringBuilder optimization
-          this.emit(`for (auto ${eachName} : gs::iterate(${iterableCode})) {`);
-          this.indent++;
-          if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
-          this.generateStatements(stmt.body);
-          this.indent--;
-          this.emit('}');
-        }
+        this.emit(`for (auto ${eachName} : gs::iterate(${iterableCode})) {`);
+        this.indent++;
+        if (stmt.cell) this.emitCell(stmt.variable, stmt.variableType, eachName);
+        this.generateStatements(stmt.body);
+        this.indent--;
+        this.emit('}');
         break;
       }
       
@@ -1579,6 +1542,30 @@ export class CppCodegen {
   }
 
   /**
+   * `s = s + more` as a statement, appending to `s` where it is: a copy of all of `s` each time
+   * would make a loop of them quadratic. JavaScript reads `s` before it evaluates `more`, so this
+   * is for when `more` cannot change `s`: it assigns nothing, and either calls nothing either or
+   * `s` is written by no function but its own (`ownWrites`)
+   */
+  private appendInPlace(target: IRExpression, value: IRExpression, ownWrites?: boolean): string | null {
+    const isString = (type: IRType) => type.kind === 'primitive' && type.type === 'string';
+    if (target.kind !== 'identifier' || value.kind !== 'binary' || value.operator !== BinaryOp.Add) return null;
+    const held = this.variableTypes.get(target.name);
+    if (!isString(value.type) || !isString(target.type) || (held && !isString(held))) return null;
+    const [first, ...rest] = this.collectStringConcatPartsAST(value);
+    if (first.kind !== 'identifier' || first.name !== target.name || rest.length === 0) return null;
+    if (rest.some(part => assigns(part) || (!ownWrites && mayChange(part)))) return null;
+    const texts = rest.map(part => {
+      const code = this.generateExpression(part);
+      return isString(part.type) ? code : `gs::String::from(${code})`;
+    });
+    // (several are joined first, as one of them may read `s` too)
+    const more = texts.length === 1 ? texts[0]
+      : `([${this.capture}]() { auto sb = gs::StringBuilder(); ${texts.map(t => `sb.append(${t});`).join(' ')} return sb.toString(); })()`;
+    return `${this.generateExpression(target)} += ${more}`;
+  }
+
+  /**
    * Collect all parts of a string concatenation chain (AST-level IRExpression)
    */
   private collectStringConcatPartsAST(expr: IRExpression): IRExpression[] {
@@ -1627,70 +1614,6 @@ export class CppCodegen {
     const rightParts = this.collectStringConcatParts(expr.right);
     
     return [...leftParts, ...rightParts];
-  }
-
-  /**
-   * Check if a statement is a string concatenation assignment: result = result + str
-   */
-  private isStringConcatAssignment(stmt: IRStatement): { varName: string; appendExpr: IRExpression } | null {
-    // Check for direct assignment statement
-    if (stmt.kind === 'assignment') {
-      if (stmt.value.kind !== 'binary') return null;
-      
-      const binary = stmt.value;
-      if (binary.operator !== BinaryOp.Add) return null;
-      if (binary.type.kind !== 'primitive' || binary.type.type !== 'string') return null;
-      
-      const targetName = stmt.target;
-      
-      // Check: result = result + str
-      if (binary.left.kind === 'identifier' && binary.left.name === targetName) {
-        return { varName: targetName, appendExpr: binary.right };
-      }
-      
-      return null;
-    }
-    
-    // Check for expression statement with assignment expression
-    if (stmt.kind !== 'expressionStatement') return null;
-    if (stmt.expression.kind !== 'assignment') return null;
-    
-    const assignment = stmt.expression;
-    // Assignment expressions use 'left' and 'right', not 'target' and 'value'
-    if (assignment.left.kind !== 'identifier') return null;
-    if (assignment.right.kind !== 'binary') return null;
-    
-    const binary = assignment.right;
-    if (binary.operator !== BinaryOp.Add) return null;
-    if (binary.type.kind !== 'primitive' || binary.type.type !== 'string') return null;
-    
-    const targetName = assignment.left.name;
-    
-    // Check: result = result + str
-    if (binary.left.kind === 'identifier' && binary.left.name === targetName) {
-      return { varName: targetName, appendExpr: binary.right };
-    }
-    
-    // Check: result = str + result (append at beginning)
-    if (binary.right.kind === 'identifier' && binary.right.name === targetName) {
-      // For now, skip this case (prepend is less common)
-      return null;
-    }
-    
-    return null;
-  }
-
-  /**
-   * Detect if a loop body has string concatenation pattern that can use StringBuilder
-   */
-  private detectStringBuilderOpportunity(body: IRStatement[]): { varName: string; stmtIndex: number; appendExpr: IRExpression } | null {
-    for (let i = 0; i < body.length; i++) {
-      const pattern = this.isStringConcatAssignment(body[i]);
-      if (pattern) {
-        return { ...pattern, stmtIndex: i };
-      }
-    }
-    return null;
   }
 
   /**
@@ -1978,12 +1901,10 @@ export class CppCodegen {
   }
 
   /** A list of statements, which can hold a use<T> for the rest of the list */
-  private generateStatements(statements: IRStatement[], replace?: { index: number; emit: () => void }): void {
+  private generateStatements(statements: IRStatement[]): void {
     const locksBefore = this.locks.length;
     statements.forEach((stmt, i) => {
-      if (replace && i === replace.index) {
-        replace.emit();
-      } else if (stmt.kind === 'if') {
+      if (stmt.kind === 'if') {
         this.locks.push(...this.generateIf(stmt, statements.slice(i + 1)));
       } else {
         this.generateStatement(stmt);

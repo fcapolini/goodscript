@@ -43,11 +43,26 @@ class String {
 private:
   detail::StringBuffer impl_;
 
+  template <typename Integer>
+  static String integer(Integer value) {
+    // (20 digits and a sign at most, all of them one UTF-16 unit each)
+    char digits[24];
+    const char* end = std::to_chars(digits, digits + sizeof(digits), value).ptr;
+    char16_t text[24];
+    const size_t length = static_cast<size_t>(end - digits);
+    for (size_t i = 0; i < length; i++) text[i] = static_cast<char16_t>(digits[i]);
+    return String(text, length);
+  }
+
   /** The text of a number as JavaScript writes it: the shortest digits that read back the same */
   static String number(double value) {
     if (std::isnan(value)) return String("NaN");
     if (std::isinf(value)) return String(value < 0 ? "-Infinity" : "Infinity");
     if (value == 0) return String("0");
+    // a whole number that a double holds exactly is written digit for digit
+    if (std::fabs(value) <= 9007199254740992.0 && value == std::trunc(value)) {
+      return integer(static_cast<long long>(value));
+    }
     char scientific[40];
     auto result = std::to_chars(scientific, scientific + sizeof(scientific), value, std::chars_format::scientific);
     *result.ptr = 0;
@@ -73,11 +88,6 @@ private:
       text += std::string("e") + (n - 1 < 0 ? "-" : "+") + std::to_string(std::abs(n - 1));
     }
     return String(text);
-  }
-
-  template <typename Integer>
-  static String integer(Integer value) {
-    return String(std::to_string(value));
   }
 
 public:
