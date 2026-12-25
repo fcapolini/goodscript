@@ -35,6 +35,8 @@ class Union : public std::variant<Ts...> {
   using Number = typename union_detail::FirstNumber<Ts...>::type;
 
 public:
+  using variant = Base;
+
   Union() = default;
 
   /** `if (v)` and `!v`: whether the value it holds is true in JavaScript */

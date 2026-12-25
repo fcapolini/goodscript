@@ -53,4 +53,13 @@ auto throwing(F&& body) {
   };
 }
 
+/** A function that gives nothing, where one that gives an R, which may be nothing, is wanted */
+template<typename R, typename F>
+auto givingNothing(F&& body) {
+  return [body = fewer(std::forward<F>(body))]<typename... Args>(Args&&... args) -> R {
+    body(std::forward<Args>(args)...);
+    return R{};
+  };
+}
+
 }  // namespace gs

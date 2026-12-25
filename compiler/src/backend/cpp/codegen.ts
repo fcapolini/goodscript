@@ -2686,7 +2686,7 @@ export class CppCodegen {
         if (expr.callee.kind === 'identifier' && ['gs::valuesOf', 'gs::entriesOf'].includes(expr.callee.name)) {
           return `${expr.callee.name}<${this.generateCppType(expr.callee.typeArgs![0])}>(${this.generateExpression(expr.arguments[0])})`;
         }
-        if (expr.callee.kind === 'identifier' && ['gs_readIn', 'gs_findIn', 'gs_throwing'].includes(expr.callee.name)) {
+        if (expr.callee.kind === 'identifier' && ['gs_readIn', 'gs_findIn', 'gs_throwing', 'gs_givingNothing'].includes(expr.callee.name)) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::${expr.callee.name.slice(3)}<${element}>(${expr.arguments.map(a => this.generateExpression(a)).join(', ')})`;
         }
@@ -3750,6 +3750,14 @@ export class CppCodegen {
         
         if (this.isNullableReference(type)) {
           return this.generateCppType(nonNullTypes[0]);
+        }
+
+        // T | Promise<T> of a template, whose T may be void
+        const awaited = nonNullTypes.length === 2 && nonNullTypes.find(t => t.kind === 'promise');
+        const alone = nonNullTypes.find(t => t.kind === 'typeParam');
+        if (awaited && awaited.kind === 'promise' && alone?.kind === 'typeParam' &&
+            awaited.resultType.kind === 'typeParam' && awaited.resultType.name === alone.name) {
+          return hasNull ? `std::optional<gs::Awaitable<${alone.name}>>` : `gs::Awaitable<${alone.name}>`;
         }
 
         if (hasNull && nonNullTypes.length === 1) {

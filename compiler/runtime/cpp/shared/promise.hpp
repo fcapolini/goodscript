@@ -40,6 +40,38 @@ template<typename U> struct Unwrapped<Promise<U>> { using type = U; };
 template<typename T> struct IsPromise : std::false_type {};
 template<typename U> struct IsPromise<Promise<U>> : std::true_type {};
 
+/** Is it a union, or an optional, that has a promise in it? */
+template<typename T> struct MayBePromise : std::false_type {};
+template<typename... Ts> struct MayBePromise<Union<Ts...>> : std::bool_constant<(IsPromise<Ts>::value || ...)> {};
+template<typename U> struct MayBePromise<std::optional<U>>
+  : std::bool_constant<IsPromise<U>::value || MayBePromise<U>::value> {};
+
+/** Types without those that are there twice, and without their optional, which is said of the whole */
+template<typename... Ts> struct TypeList {};
+template<typename Seen, typename... Ts> struct Distinct;
+template<typename... Seen> struct Distinct<TypeList<Seen...>> { using type = Union<Seen...>; };
+template<typename One> struct Distinct<TypeList<One>> { using type = One; };
+template<typename... Seen, typename T, typename... Ts>
+struct Distinct<TypeList<Seen...>, T, Ts...>
+  : std::conditional_t<std::is_void_v<T> || (std::is_same_v<Seen, T> || ...), Distinct<TypeList<Seen...>, Ts...>, Distinct<TypeList<Seen..., T>, Ts...>> {};
+template<typename T> struct Bare { using type = T; static constexpr bool optional = false; };
+template<> struct Bare<void> { using type = void; static constexpr bool optional = true; };
+template<typename T> struct Bare<std::optional<T>> { using type = T; static constexpr bool optional = true; };
+
+/** What await gives of it */
+template<typename T> struct AwaitedOf { using type = T; };
+template<typename U> struct AwaitedOf<Promise<U>> { using type = U; };
+template<typename... Ts> struct AwaitedOf<Union<Ts...>> {
+  using whole = typename Distinct<TypeList<>, typename Bare<typename AwaitedOf<Ts>::type>::type...>::type;
+  using type = std::conditional_t<(Bare<typename AwaitedOf<Ts>::type>::optional || ...), std::optional<whole>, whole>;
+};
+template<typename U> struct AwaitedOf<std::optional<U>> {
+  using held = typename AwaitedOf<U>::type;
+  using type = std::conditional_t<std::is_void_v<held> || Bare<held>::optional, held, std::optional<held>>;
+};
+
+template<typename V> Promise<typename AwaitedOf<V>::type> settled(V value);
+
 template<typename T>
 struct PromiseState {
   enum class Status { Pending, Fulfilled, Rejected };
@@ -287,9 +319,16 @@ public:
                 (requires(A a) { a.await_ready(); } || requires(A a) { std::forward<A>(a).operator co_await(); }))
     decltype(auto) await_transform(A&& awaitable) { return std::forward<A>(awaitable); }
 
+    /** await of what may be a promise, or not: T | Promise<T> */
+    template<typename V>
+      requires detail::MayBePromise<std::remove_cvref_t<V>>::value
+    auto await_transform(V&& value) {
+      return detail::settled(std::remove_cvref_t<V>(std::forward<V>(value))).operator co_await();
+    }
+
     /** await of a value that is no promise still waits a turn */
     template<typename V>
-      requires (!detail::IsPromise<std::remove_cvref_t<V>>::value &&
+      requires (!detail::MayBePromise<std::remove_cvref_t<V>>::value && !detail::IsPromise<std::remove_cvref_t<V>>::value &&
                 !requires(V v) { v.await_ready(); } && !requires(V v) { std::forward<V>(v).operator co_await(); })
     auto await_transform(V&& value) {
       Promise<std::remove_cvref_t<V>> promise;
@@ -580,6 +619,42 @@ Promise<T> any(const Array<Promise<T>>& promises) {
   });
   return first;
 }
+
+/** T | Promise<T> of a template, whose T may be void */
+template<typename T> struct AwaitableOf { using type = Union<T, Promise<T>>; };
+template<> struct AwaitableOf<void> { using type = std::optional<Promise<void>>; };
+template<typename T> using Awaitable = typename AwaitableOf<T>::type;
+
+namespace detail {
+
+/** Waits for the one the union holds, if it is a promise */
+template<std::size_t I, typename R, typename U>
+Promise<R> settledFrom(U value) {
+  if constexpr (I + 1 < std::variant_size_v<typename U::variant>) {
+    if (value.index() != I) co_return co_await settledFrom<I + 1, R>(std::move(value));
+  }
+  using Held = std::variant_alternative_t<I, typename U::variant>;
+  if constexpr (std::is_same_v<Held, Promise<void>>) {
+    co_await std::get<I>(value);
+    co_return R{};
+  } else if constexpr (IsPromise<Held>::value) co_return R(co_await std::get<I>(value));
+  else co_return R(std::get<I>(value));
+}
+
+template<typename V>
+Promise<typename AwaitedOf<V>::type> settled(V value) {
+  using R = typename AwaitedOf<V>::type;
+  if constexpr (requires { value.has_value(); }) {
+    if constexpr (std::is_void_v<R>) {
+      if (value.has_value()) co_await *value;
+    } else {
+      if (!value.has_value()) co_return R{};
+      co_return R(co_await *value);
+    }
+  } else co_return co_await settledFrom<0, R>(std::move(value));
+}
+
+} // namespace detail
 
 /** The statements of a module that awaits: an async function that main() calls */
 template<typename F>

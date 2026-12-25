@@ -1425,7 +1425,7 @@ export class IRLowering {
         return stmts.throw(this.convertExprToExpression(expr.new('Error',
           [expr.literal('unreachable', types.string())], types.class('Error', Ownership.Own))));
       }
-      let value = node.expression ? this.lowerExpression(node.expression, sourceFile) : undefined;
+      let value = node.expression ? this.awaitedIfPromise(node.expression, this.lowerExpression(node.expression, sourceFile)) : undefined;
       const maker = value && ts.findAncestor(node, ts.isFunctionLike);
       if (maker && (maker as ts.FunctionDeclaration).asteriskToken && !isNothing(this.typeChecker.getTypeAtLocation(node.expression!)) &&
           !(this.typeChecker.getTypeAtLocation(node.expression!).flags & ts.TypeFlags.Void)) {
@@ -2360,6 +2360,13 @@ export class IRLowering {
       ({ key: name, value: expr.fieldAccess(value, name, type, false) })), wanted);
   }
 
+  /** `return f()` of a T | Promise<T> in an async function, which gives a T: it is waited for */
+  private awaitedIfPromise(node: ts.Expression, value: IRExpression): IRExpression {
+    const type = this.typeChecker.getTypeAtLocation(node);
+    if (!this.currentFunctionIsAsync || !type.isUnion() || !type.types.some(t => t.symbol?.name === 'Promise')) return value;
+    return { kind: 'await', expression: value, type: this.convertTsTypeToIRType(this.typeChecker.getAwaitedType(type) ?? type) };
+  }
+
   /** `found ?? fail('none')`: a call that never returns, where C++ still asks for a value of a type */
   private asNever(node: ts.Expression, value: IRExpr): IRExpr {
     if (!ts.isCallExpression(node) || !(this.typeChecker.getTypeAtLocation(node).flags & ts.TypeFlags.Never)) return value;
@@ -2417,6 +2424,23 @@ export class IRLowering {
     return isAsync ? { kind: 'promise', resultType: type } : type;
   }
 
+  /** The return type of a closure that gives nothing, where one that gives nothing or a promise is wanted */
+  private mayBeAwaited(node: Closure): IRType | undefined {
+    if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) return undefined;
+    const signature = this.typeChecker.getSignatureFromDeclaration(node);
+    if (!signature || !(this.typeChecker.getReturnTypeOfSignature(signature).flags & ts.TypeFlags.Void)) return undefined;
+    const context = this.typeChecker.getContextualType(node);
+    const wanted = context && this.typeChecker.getNonNullableType(context).getCallSignatures()[0];
+    return wanted && this.nothingOrPromise(this.typeChecker.getReturnTypeOfSignature(wanted));
+  }
+
+  /** `void | Promise<void>`, which has a value in C++ */
+  private nothingOrPromise(type: ts.Type): IRType | undefined {
+    if (!type.isUnion() || !type.types.some(t => t.flags & ts.TypeFlags.Void) ||
+        !type.types.some(t => t.symbol?.name === 'Promise')) return undefined;
+    return types.union([types.void(), types.promise(types.void())]);
+  }
+
   /** A function that is kept somewhere, given where one of more parameters is wanted: it is called with those it has */
   private asCallback(node: ts.Expression, value: IRExpr): IRExpr {
     if (value.type.kind !== 'function' || !ts.isIdentifier(node) && !ts.isCallExpression(node) && !ts.isPropertyAccessExpression(node)) return value;
@@ -2433,6 +2457,10 @@ export class IRLowering {
     if (this.typeChecker.getReturnTypeOfSignature(given).flags & ts.TypeFlags.Never && type.kind === 'function' &&
         !(result.flags & (ts.TypeFlags.Void | ts.TypeFlags.Never | ts.TypeFlags.TypeParameter))) {
       return expr.call({ ...expr.variable('gs_throwing', 0, types.function([value.type], type)), typeArgs: [type.returnType] } as IRExpr, [value], type);
+    }
+    const awaitable = this.typeChecker.getReturnTypeOfSignature(given).flags & ts.TypeFlags.Void ? this.nothingOrPromise(result) : undefined;
+    if (awaitable) {
+      return expr.call({ ...expr.variable('gs_givingNothing', 0, types.function([value.type], type)), typeArgs: [awaitable] } as IRExpr, [value], type);
     }
     if (given.parameters.length >= wanted.parameters.length) return value;
     return expr.call(expr.variable('gs::fewer', 0, types.function([value.type], type)), [value], type);
@@ -4147,7 +4175,7 @@ export class IRLowering {
     // x => x, where x is only ever null or undefined, still gives a value
     const given = ts.isArrowFunction(node) && !node.type && ts.isIdentifier(node.body) && node.body.text !== 'undefined' &&
       isNothing(this.typeChecker.getTypeAtLocation(node.body));
-    const thrown = this.onlyThrows(node);
+    const thrown = this.onlyThrows(node) ?? this.mayBeAwaited(node);
     const returnType = given ? neverThere() : thrown ? thrown : saysType
       ? this.lowerReturnType(node, sourceFile)
       : this.lowerTypeNode(node.type, sourceFile);
@@ -4165,6 +4193,7 @@ export class IRLowering {
     });
 
     // Lower the body, the same way as a function's
+    const awaitable = this.mayBeAwaited(node);
     let body: IRFunctionBody;
     if (!node.body) {
       body = this.builder.functionBody([]);
@@ -4172,14 +4201,15 @@ export class IRLowering {
       body = this.lowerFunctionBody(node.body, sourceFile);
     } else {
       // Expression body: x => x * 2. Nothing is returned from a void arrow.
-      const value = this.lowerExpression(node.body, sourceFile);
+      const value = this.awaitedIfPromise(node.body, this.lowerExpression(node.body, sourceFile));
       const isVoid = node.type?.kind === ts.SyntaxKind.VoidKeyword;
       // (an async one that gives nothing still waits for what it returns, which codegen sees to)
       body = this.builder.functionBody([
         ...this.parameterPrologue(node, sourceFile),
-        isVoid ? stmts.expressionStatement(value) : stmts.return(value),
+        isVoid || awaitable ? stmts.expressionStatement(value) : stmts.return(value),
       ]);
     }
+    if (awaitable) body = this.builder.functionBody([...body.statements, stmts.return(undefined)]);
     
     // Restore previous async context
     this.currentFunctionIsAsync = previousAsync;

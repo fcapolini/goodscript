@@ -19,6 +19,20 @@ async function main(): Promise<void> {
   let n = 0; await tried(async () => { n++; if (n === 1) throw new Error('first'); console.log('again', n); }); try { await pass<void>(async () => { throw new Error('through'); }); } catch (e) { console.log((e as Error).message); }
 }
 main();`,
+  'T | Promise<T>, and void | Promise<void>': `
+type Awaitable<T> = T | Promise<T>;
+async function timed<T>(name: string, f: () => T | Promise<T>): Promise<T> { const v = await f(); console.log('timed', name); return v; } async function direct<T>(f: () => T | Promise<T>): Promise<T> { return await f(); } async function plain<T>(f: () => Awaitable<T>): Promise<T> { return f(); }
+async function given<T>(x: Awaitable<T>): Promise<T> { return await x; } async function twice(x: number | Promise<number>): Promise<number> { return (await x) * 2; } async function all<T>(xs: (T | Promise<T>)[]): Promise<T[]> { const out: T[] = []; for (const x of xs) out.push(await x); return out; }
+class Hooks<T> { private hs: ((v: T) => void | Promise<void>)[] = []; add(h: (v: T) => void | Promise<void>): void { this.hs.push(h); } async run(v: T): Promise<void> { for (const h of this.hs) await h(v); } }
+const mixed: (number | Promise<number>)[] = [1, Promise.resolve(2)];
+async function main(): Promise<void> {
+  console.log(await timed('a', () => 4), await timed('b', async () => 'x'), await direct(() => 1), await direct(async () => 2), await plain(() => 'p'), await plain(async () => 'q')); console.log(await given(1), await given(Promise.resolve('g')), await twice(2), await twice(Promise.resolve(3)), await all(mixed));
+  await direct(() => { console.log('in'); }); await direct(async () => { await Promise.resolve(); console.log('in async'); }); await direct(async () => {}); const h = new Hooks<number>(); h.add((v) => { console.log('h', v); }); h.add(async (v) => { await Promise.resolve(); console.log('ah', v); }); await h.run(7);
+  try { await direct<number>(async () => { throw new Error('rejected'); }); } catch (e) { console.log((e as Error).message); }  const maybe = async (b: boolean): Promise<void> => { const r: void | Promise<void> = b ? Promise.resolve() : undefined; await r; console.log('maybe', b); }; await maybe(true); await maybe(false);
+}
+const stop = (): void => { console.log('stopped'); }; const stopLater = async (): Promise<void> => { console.log('stopped later'); }; async function close(f: () => void | Promise<void>): Promise<void> { await f(); console.log('closed'); } main().then(() => close(stop)).then(() => close(stopLater)).then(() => close(() => stop()));`,
+  'of an array of both': `
+async function f(): Promise<void> { const xs: (number | Promise<number>)[] = [1, Promise.resolve(2)]; let t = 0; for (const x of xs) t += await x; console.log(t, xs.length); } f();`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };
