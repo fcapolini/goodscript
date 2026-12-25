@@ -5,9 +5,11 @@
  * Runs benchmarks in triple-mode: Node.js, GC C++, and Ownership C++
  */
 
-import { execSync } from 'child_process';
-import { readdirSync, existsSync } from 'fs';
+import { execSync, execFileSync } from 'child_process';
+import { readdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { join, basename } from 'path';
+import ts from 'typescript';
 
 const PERF_DIR = import.meta.dirname || __dirname;
 const COMPILER_DIR = join(PERF_DIR, '..', 'compiler');
@@ -25,16 +27,28 @@ function findBenchmarks(): string[] {
     .map(f => join(PERF_DIR, f));
 }
 
+// Transpiled up front so that the time measured is Node's alone, without a TypeScript loader
 function runNodeBenchmark(file: string): BenchmarkResult {
-  console.log('  Running in Node.js...');
-  const start = Date.now();
-  const output = execSync(`tsx ${file}`, {
-    encoding: 'utf-8',
-    stdio: ['pipe', 'pipe', 'pipe']
-  });
-  const time = Date.now() - start;
-  
-  return { mode: 'node', time, output };
+  const dir = mkdtempSync(join(tmpdir(), 'gs-bench-'));
+  try {
+    const script = join(dir, 'benchmark.mjs');
+    const { outputText } = ts.transpileModule(readFileSync(file, 'utf-8'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
+    });
+    writeFileSync(script, outputText);
+
+    console.log('  Running in Node.js...');
+    const start = Date.now();
+    const output = execFileSync(process.execPath, [script], {
+      encoding: 'utf-8',
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    const time = Date.now() - start;
+
+    return { mode: 'node', time, output };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function runGCBenchmark(file: string): BenchmarkResult {
@@ -46,6 +60,9 @@ function runGCBenchmark(file: string): BenchmarkResult {
     encoding: 'utf-8',
     stdio: 'inherit'
   });
+  
+  // The first launch of a new binary pays for the system's checks on it
+  execFileSync(outBin, { stdio: 'ignore' });
   
   console.log('  Running GC binary...');
   const start = Date.now();
@@ -67,6 +84,9 @@ function runOwnershipBenchmark(file: string): BenchmarkResult {
     encoding: 'utf-8',
     stdio: 'inherit'
   });
+  
+  // The first launch of a new binary pays for the system's checks on it
+  execFileSync(outBin, { stdio: 'ignore' });
   
   console.log('  Running Ownership binary...');
   const start = Date.now();

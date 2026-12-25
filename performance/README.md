@@ -2,7 +2,7 @@
 
 This directory contains performance tests that run in **triple-mode**:
 
-1. **Node.js/TypeScript** - Native JavaScript execution
+1. **Node.js** - The TypeScript transpiled to JavaScript, then run by `node`
 2. **GC C++** - Compiled C++ with garbage collection
 3. **Ownership C++** - Compiled C++ with ownership semantics
 
@@ -45,6 +45,9 @@ Each benchmark is a `-gs.ts` file that:
 - `array-ops-gs.ts` - Array manipulation and iteration
 - `map-ops-gs.ts` - Map operations (insert, lookup, delete)
 - `string-ops-gs.ts` - String concatenation and manipulation
+- `hoisting-gs.ts`, `hoisting-comparison-gs.ts` - Nested functions, hoisted and capturing
+- `alloc-trees-gs.ts` - Allocation and reclamation of many small objects
+- `string-map-gs.ts` - Short-lived strings as map keys and values
 
 ## Results Format
 
