@@ -9,6 +9,7 @@
  * loop are visited and deleted ones are not.
  */
 
+#include "shared/counted.hpp"
 #include <cstddef>
 #include <memory>
 #include <utility>
@@ -115,7 +116,7 @@ C iterate(C&& other) { return std::forward<C>(other); }
 
 /** A generator method's items, with the object it belongs to kept alive for as long */
 template<typename G>
-G holding(std::shared_ptr<void> keep, G inner) {
+G holding(Counted<void> keep, G inner) {
   for (auto&& item : inner) co_yield item;
 }
 

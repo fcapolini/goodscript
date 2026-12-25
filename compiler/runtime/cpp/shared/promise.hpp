@@ -10,6 +10,8 @@
  * Shared by both memory modes. Include after the mode's String and Array, and error.hpp.
  */
 
+#include "counted.hpp"
+#include <any>
 #include <coroutine>
 #include <exception>
 #include <memory>
@@ -46,7 +48,7 @@ struct PromiseState {
   std::optional<Stored<T>> value;
   std::exception_ptr reason;
   std::vector<std::function<void()>> waiting;
-  std::vector<std::shared_ptr<void>> held; // what has to live until this settles
+  std::vector<std::any> held; // what has to live until this settles
   bool handled = false;
   bool locked = false; // resolved with another promise, which alone settles it now
 
@@ -152,7 +154,7 @@ public:
   const std::shared_ptr<State>& state() const { return state_; }
 
   /** Keep something alive until this settles: a closure's captures, an object a method runs on */
-  Promise& keep(std::shared_ptr<void> what) {
+  Promise& keep(std::any what) {
     if (state_->status == State::Status::Pending) state_->held.push_back(std::move(what));
     return *this;
   }
@@ -346,7 +348,7 @@ AsyncClosure<F> asyncClosure(F body) { return AsyncClosure<F>(std::move(body)); 
 
 /** An async method's promise, with the object it runs on kept alive for as long */
 template<typename T>
-Promise<T> keeping(std::shared_ptr<void> object, Promise<T> promise) {
+Promise<T> keeping(Counted<void> object, Promise<T> promise) {
   promise.keep(std::move(object));
   return promise;
 }

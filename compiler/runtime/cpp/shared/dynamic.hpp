@@ -4,6 +4,7 @@
 // handle (a pointer, an array, a Map...) along with how that one is written, and can be
 // asked whether it is of a class. Included after the rest of the runtime.
 
+#include "counted.hpp"
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -19,7 +20,7 @@ namespace object_detail {
 template<typename T> struct IsOptional : std::false_type {};
 template<typename T> struct IsOptional<std::optional<T>> : std::true_type {};
 template<typename T> struct IsShared : std::false_type {};
-template<typename T> struct IsShared<std::shared_ptr<T>> : std::true_type {};
+template<typename T> struct IsShared<Counted<T>> : std::true_type {};
 
 /** Is it something that `object` stands for? (not a string, a number or another primitive) */
 template<typename T>
@@ -42,7 +43,7 @@ class AnyObject {
     virtual const char* typeName() const = 0;
     /** The pointer to an instance of a class, thrown: a catch takes it as any of its bases */
     virtual void throwPointer() const {}
-    virtual std::shared_ptr<void> owner() const { return nullptr; }
+    virtual Counted<void> owner() const { return nullptr; }
   };
 
   template<typename T>
@@ -129,8 +130,8 @@ class AnyObject {
       if constexpr (std::is_pointer_v<T>) throw value;
       else if constexpr (object_detail::IsShared<T>::value) throw value.get();
     }
-    std::shared_ptr<void> owner() const override {
-      if constexpr (object_detail::IsShared<T>::value) return std::static_pointer_cast<void>(value);
+    Counted<void> owner() const override {
+      if constexpr (object_detail::IsShared<T>::value) return value;
       else return nullptr;
     }
   };

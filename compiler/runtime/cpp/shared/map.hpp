@@ -1,5 +1,6 @@
 #pragma once
 
+#include "counted.hpp"
 #include "../gs_iterate.hpp"
 #include <tuple>
 #include <algorithm>
@@ -31,7 +32,7 @@ private:
     Iterations iterations;
   };
 
-  std::shared_ptr<Storage> storage_;
+  Counted<Storage> storage_;
   
   // Allow Object class to access impl_ for keys/values/entries
   friend class Object;
@@ -175,7 +176,7 @@ public:
   // iterator and const_iterator are defined as classes above
   
   // Constructors
-  Map() : storage_(std::make_shared<Storage>()) {}
+  Map() : storage_(makeCounted<Storage>()) {}
   Map(std::initializer_list<value_type> init) : Map() {
     for (const auto& [k, v] : init) {
       set(k, v);
@@ -522,7 +523,7 @@ private:
     Iterations iterations;
   };
 
-  std::shared_ptr<Storage> storage_;
+  Counted<Storage> storage_;
 
   // Compact the storage_->items vector by removing tombstones
   void compact() const {
@@ -667,7 +668,7 @@ public:
   // iterator and const_iterator are defined as classes above
   
   // Constructors
-  Set() : storage_(std::make_shared<Storage>()) {}
+  Set() : storage_(makeCounted<Storage>()) {}
   Set(std::initializer_list<T> init) : Set() {
     for (const auto& value : init) {
       add(value);

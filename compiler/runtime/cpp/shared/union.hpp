@@ -1,5 +1,6 @@
 #pragma once
 
+#include "counted.hpp"
 #include "truthy.hpp"
 // Unions of several types are std::variant. is<T>(v) tells whether v holds a T,
 // as<T>(v) is that T (checked: a wrong guess throws, as a failed narrowing would be a bug).
@@ -107,7 +108,7 @@ U narrow(const std::optional<V>& value) { return narrow<U>(*value); }
 
 namespace union_detail {
 template<typename T> constexpr bool is_smart_pointer = false;
-template<typename T> constexpr bool is_smart_pointer<std::shared_ptr<T>> = true;
+template<typename T> constexpr bool is_smart_pointer<Counted<T>> = true;
 template<typename T> constexpr bool is_smart_pointer<std::unique_ptr<T>> = true;
 }  // namespace union_detail
 
@@ -117,7 +118,7 @@ template<typename T> constexpr bool is_optional<std::optional<T>> = true;
 template<typename T> constexpr bool is_union = false;
 template<typename... Ts> constexpr bool is_union<Union<Ts...>> = true;
 template<typename T> constexpr bool is_shared = false;
-template<typename T> constexpr bool is_shared<std::shared_ptr<T>> = true;
+template<typename T> constexpr bool is_shared<Counted<T>> = true;
 }  // namespace union_detail
 
 /**
@@ -127,13 +128,14 @@ template<typename T> constexpr bool is_shared<std::shared_ptr<T>> = true;
 template<typename R, typename S>
 R refine(const S& value) {
   using namespace union_detail;
+  using std::dynamic_pointer_cast;  // (or that of gs::shared_ptr, by its argument)
   if constexpr (std::is_same_v<R, S>) return value;
   else if constexpr (is_optional<R> && is_optional<S>) return value ? R(refine<typename R::value_type>(*value)) : R();
   else if constexpr (is_optional<R> && (std::is_pointer_v<S> || is_shared<S>)) return value ? R(refine<typename R::value_type>(value)) : R();
   else if constexpr (is_optional<R>) return R(refine<typename R::value_type>(value));
   else if constexpr (is_optional<S>) return value ? refine<R>(*value) : R();
   else if constexpr (std::is_pointer_v<R> && std::is_pointer_v<S>) return dynamic_cast<R>(value);
-  else if constexpr (is_shared<R> && is_shared<S>) return std::dynamic_pointer_cast<typename R::element_type>(value);
+  else if constexpr (is_shared<R> && is_shared<S>) return dynamic_pointer_cast<typename R::element_type>(value);
   else if constexpr (is_union<S> && is_union<R>) return narrow<R>(value);
   else if constexpr (is_union<S>) return as<R>(value);
   else return R(value);

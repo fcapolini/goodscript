@@ -60,11 +60,15 @@ public:
     // what a thread is started with is held where the collector does not look
     gc::LibraryMemory memory;
 #endif
-    std::thread([work = std::move(work)] {
+    std::thread([work = std::move(work)]() mutable {
 #ifdef GS_GC_MODE
       gc::KnownThread known;
 #endif
       Task then = work();
+      // (what the work holds, such as the promise it settles, must not be let go of here once
+      // the loop has the result: this could be the last to do so, and what a program makes is
+      // only counted on the loop's thread)
+      work = nullptr;
       auto& shared = background();
       std::lock_guard<std::mutex> lock(shared.mutex);
       shared.done.push_back(std::move(then));

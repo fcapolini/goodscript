@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include "gs_string.hpp"
+#include "shared_ptr.hpp"
 
 // The memory behind a gs::Array in the ownership runtime: ordinary C++ memory, and
 // a handle that is counted, so the last holder of an Array gives its elements back
@@ -17,7 +18,7 @@ struct ArrayMemory {
 
   template <typename V>
   class Handle {
-    std::shared_ptr<V> shared_ = std::make_shared<V>();
+    gs::shared_ptr<V> shared_ = gs::make_shared<V>();
 
   public:
     Handle() = default;

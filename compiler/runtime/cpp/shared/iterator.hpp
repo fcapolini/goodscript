@@ -1,5 +1,6 @@
 #pragma once
 
+#include "counted.hpp"
 #include <memory>
 #include <optional>
 
@@ -90,12 +91,12 @@ public:
 template<typename T>
 class IteratorRange {
 private:
-  std::shared_ptr<Iterator<T>> iter_;
+  Counted<Iterator<T>> iter_;
   
 public:
   class iterator {
   private:
-    std::shared_ptr<Iterator<T>> iter_;
+    Counted<Iterator<T>> iter_;
     IteratorResult<T> current_;
     bool is_end_;
     
@@ -115,7 +116,7 @@ public:
     using pointer = const T*;
     using reference = const T&;
     
-    iterator(std::shared_ptr<Iterator<T>> iter, bool is_end)
+    iterator(Counted<Iterator<T>> iter, bool is_end)
       : iter_(iter), is_end_(is_end) {
       if (!is_end_) {
         advance();
@@ -145,7 +146,7 @@ public:
     }
   };
   
-  explicit IteratorRange(std::shared_ptr<Iterator<T>> iter)
+  explicit IteratorRange(Counted<Iterator<T>> iter)
     : iter_(std::move(iter)) {}
   
   iterator begin() { return iterator(iter_, false); }
@@ -156,7 +157,7 @@ public:
  * Helper function to create an IteratorRange from an Iterator
  */
 template<typename T>
-IteratorRange<T> make_range(std::shared_ptr<Iterator<T>> iter) {
+IteratorRange<T> make_range(Counted<Iterator<T>> iter) {
   return IteratorRange<T>(std::move(iter));
 }
 

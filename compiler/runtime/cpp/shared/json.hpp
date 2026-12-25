@@ -1,5 +1,6 @@
 #pragma once
 
+#include "counted.hpp"
 #include <sstream>
 #include <iomanip>
 #include <string>
@@ -161,7 +162,7 @@ public:
   static String stringify(T* value) { return value ? stringify(*value) : String("null"); }
 
   template<typename T>
-  static String stringify(const std::shared_ptr<T>& value) { return value ? stringify(*value) : String("null"); }
+  static String stringify(const Counted<T>& value) { return value ? stringify(*value) : String("null"); }
 
   template<typename T>
   static String stringify(const std::optional<T>& value) { return value ? stringify(*value) : String("null"); }

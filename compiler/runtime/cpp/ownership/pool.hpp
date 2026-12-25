@@ -3,7 +3,7 @@
 /**
  * Memory for the program's objects in ownership mode.
  *
- * gs::make_shared allocates an object and its reference count as one small block. Taking
+ * gs::make_shared allocates an object and its reference counts as one small block. Taking
  * those from free lists of their own, a list for each size, costs a fraction of what
  * malloc does, which is most of the time of a program that makes many objects.
  *
@@ -52,7 +52,7 @@ public:
   }
 };
 
-/** An allocator for std::allocate_shared */
+/** The pool as an allocator of T */
 template <typename T>
 struct PoolAllocator {
   using value_type = T;

@@ -29,14 +29,14 @@
  *   - gs::setInterval/clearInterval: Interval timer support
  *   - gs::FileSystem: Cross-platform filesystem operations (sync)
  *   - gs::FileSystemAsync: Async filesystem operations (requires cppcoro)
- *   - gs::shared_ptr<T>: Reference-counted pointer
+ *   - gs::shared_ptr<T>: Reference-counted pointer, not atomic (shared_ptr.hpp)
  *   - gs::weak_ptr<T>: Weak pointer
  */
 
 #include <functional>
 
 // Ownership mode runtime types (must be included BEFORE common files)
-#include "pool.hpp"
+#include "shared_ptr.hpp"
 #include "gs_string.hpp"
 #include "gs_string_builder.hpp"
 #include "gs_array.hpp"
@@ -91,13 +91,6 @@
 namespace gs {
 
 /**
- * A reference to an object. std::shared_ptr, whose count is atomic though a program has
- * one thread of its own
- */
-template<typename T>
-using shared_ptr = std::shared_ptr<T>;
-
-/**
  * The runtime form of use<T>: a borrowed reference that knows whether its
  * target still exists. It is used like a pointer.
  *
@@ -113,17 +106,17 @@ public:
   weak_ptr(std::nullptr_t) {}
 
   template<typename U, typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
-  weak_ptr(const std::shared_ptr<U>& target) : target_(target) {}
+  weak_ptr(const shared_ptr<U>& target) : target_(target) {}
 
   template<typename U, typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
   weak_ptr(const weak_ptr<U>& other) : target_(other.lock()) {}
 
-  std::shared_ptr<T> lock() const { return target_.lock(); }
+  shared_ptr<T> lock() const { return target_.lock(); }
   bool expired() const { return target_.expired(); }
-  operator std::shared_ptr<T>() const { return lock(); }
+  operator shared_ptr<T>() const { return lock(); }
   explicit operator bool() const { return !expired(); }
 
-  std::shared_ptr<T> operator->() const {
+  shared_ptr<T> operator->() const {
     auto target = lock();
     if (!target) {
       throw std::runtime_error("use<T> accessed after its target was destroyed");
@@ -134,10 +127,10 @@ public:
   friend bool operator==(const weak_ptr& ref, std::nullptr_t) { return ref.expired(); }
   friend bool operator==(const weak_ptr& a, const weak_ptr& b) { return a.lock() == b.lock(); }
   template<typename U>
-  friend bool operator==(const weak_ptr& a, const std::shared_ptr<U>& b) { return a.lock() == b; }
+  friend bool operator==(const weak_ptr& a, const shared_ptr<U>& b) { return a.lock() == b; }
 
 private:
-  std::weak_ptr<T> target_;
+  detail::WeakRef<T> target_;
 };
 
 /**
@@ -145,8 +138,8 @@ private:
  * type is an error rather than a reference to the wrong kind of object
  */
 template<typename T, typename S>
-shared_ptr<T> assert_type(const std::shared_ptr<S>& value, const char* name) {
-  auto result = std::dynamic_pointer_cast<T>(value);
+shared_ptr<T> assert_type(const shared_ptr<S>& value, const char* name) {
+  auto result = dynamic_pointer_cast<T>(value);
   if (value && !result) {
     throw std::runtime_error(std::string("type assertion failed: the value is not a ") + name);
   }
@@ -160,21 +153,13 @@ shared_ptr<T> assert_type(const weak_ptr<S>& value, const char* name) {
 
 // `value instanceof T` for a class hierarchy
 template<typename T, typename S>
-bool is_type(const std::shared_ptr<S>& value) {
-  return std::dynamic_pointer_cast<T>(value) != nullptr;
+bool is_type(const shared_ptr<S>& value) {
+  return dynamic_pointer_cast<T>(value) != nullptr;
 }
 
 template<typename T, typename S>
 bool is_type(const weak_ptr<S>& value) {
   return is_type<T>(value.lock());
-}
-
-/**
- * Helper to create shared_ptr
- */
-template<typename T, typename... Args>
-shared_ptr<T> make_shared(Args&&... args) {
-  return std::allocate_shared<T>(detail::PoolAllocator<T>(), std::forward<Args>(args)...);
 }
 
 /**

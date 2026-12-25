@@ -536,7 +536,7 @@ export class CppCodegen {
     // (an Error of the program's own is a gs::Error with more to it)
     if (cls.extends && VALUE_CLASSES.has(cls.extends)) bases.unshift(`public gs::${cls.extends}`);
     if (this.sharedThisRoots.has(cls.name)) {
-      bases.push(`public std::enable_shared_from_this<${this.ownName(cls)}>`);
+      bases.push(`public gs::enable_shared_from_this<${this.ownName(cls)}>`);
     }
     const inheritance = bases.length > 0 ? ` : ${bases.join(', ')}` : '';
     const related = this.hierarchy.isRelated(cls);
@@ -822,7 +822,7 @@ export class CppCodegen {
         `Cannot compile '${cls.name}' in ownership mode: 'this' is stored or passed on in its constructor, before the object can be shared.`
       );
     }
-    return `std::static_pointer_cast<${this.ownName(cls)}>(this->shared_from_this())`;
+    return `gs::static_pointer_cast<${this.ownName(cls)}>(this->shared_from_this())`;
   }
 
   /** Does a class, outside member access, use 'this' as a value? */
