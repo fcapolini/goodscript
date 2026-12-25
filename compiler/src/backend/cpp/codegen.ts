@@ -2680,9 +2680,12 @@ export class CppCodegen {
         if (expr.callee.kind === 'identifier' && ['gs::valuesOf', 'gs::entriesOf'].includes(expr.callee.name)) {
           return `${expr.callee.name}<${this.generateCppType(expr.callee.typeArgs![0])}>(${this.generateExpression(expr.arguments[0])})`;
         }
-        if (expr.callee.kind === 'identifier' && (expr.callee.name === 'gs_readIn' || expr.callee.name === 'gs_findIn')) {
+        if (expr.callee.kind === 'identifier' && ['gs_readIn', 'gs_findIn', 'gs_throwing'].includes(expr.callee.name)) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::${expr.callee.name.slice(3)}<${element}>(${expr.arguments.map(a => this.generateExpression(a)).join(', ')})`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_never') {
+          return `(${this.generateExpression(expr.arguments[0])}, gs::never<${this.generateCppType(expr.callee.typeArgs![0])}>())`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_field' && expr.arguments.length === 2) {
           const written = String((expr.arguments[1] as IRLiteral).value);

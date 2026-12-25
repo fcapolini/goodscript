@@ -1327,7 +1327,7 @@ export class IRLowering {
           // (a parameter property's default is evaluated once, for the field, which is read here)
           const isField = before === undefined && ts.isParameterPropertyDeclaration(p, owner);
           const field = isField
-            ? expr.fieldAccess(expr.variable('this', 0, this.classType(owner.parent as ts.ClassLikeDeclaration)), p.name.text, type) : undefined;
+            ? { ...expr.fieldAccess(expr.variable('this', 0, this.classType(owner.parent as ts.ClassLikeDeclaration)), p.name.text, type), field: true } as IRExpr : undefined;
           const late = !!field && this.defaultsAfterFields(owner);
           const value = field && !late ? field : this.defaultedValue(p, type, sourceFile);
           this.declaredVariables.set(p.name.text, type);
@@ -2330,7 +2330,7 @@ export class IRLowering {
    * TODO: Phase out once we convert AST-level statements to SSA blocks
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
-    const value = this.readStep(node, sourceFile) ?? this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
+    const value = this.readStep(node, sourceFile) ?? this.narrowed(node, this.asNever(node, this.lowerValue(node, sourceFile, expectedType)));
     const guarded = this.asIterable(node,
       this.asArrayLike(node, this.asCallback(node, this.asShape(node, this.asGuarded(node, value))), sourceFile), sourceFile);
     // (an element past the end, returned where nothing may be, is nothing)
@@ -2360,6 +2360,63 @@ export class IRLowering {
       ({ key: name, value: expr.fieldAccess(value, name, type, false) })), wanted);
   }
 
+  /** `found ?? fail('none')`: a call that never returns, where C++ still asks for a value of a type */
+  private asNever(node: ts.Expression, value: IRExpr): IRExpr {
+    if (!ts.isCallExpression(node) || !(this.typeChecker.getTypeAtLocation(node).flags & ts.TypeFlags.Never)) return value;
+    let place: ts.Expression = node;
+    while (ts.isParenthesizedExpression(place.parent)) place = place.parent;
+    const parent = place.parent;
+    const maker = ts.isReturnStatement(parent) ? ts.findAncestor(parent, ts.isFunctionLike)
+      : ts.isArrowFunction(parent) && parent.body === place ? parent : undefined;
+    const wanted = maker ? this.givenBy(maker)
+      : ts.isConditionalExpression(parent) && parent.condition !== place || ts.isBinaryExpression(parent) && parent.right === place &&
+          [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(parent.operatorToken.kind)
+        ? this.typeChecker.getTypeAtLocation(parent) : undefined;
+    if (!wanted || wanted.flags & (ts.TypeFlags.Never | ts.TypeFlags.Void | ts.TypeFlags.Undefined)) return value;
+    const type = this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(wanted));
+    return expr.call({ ...expr.variable('gs_never', 0, types.function([value.type], type)), typeArgs: [type] } as IRExpr, [value], type);
+  }
+
+  /** What a function gives (once waited for): where it only ever throws, what it is to give where it is used */
+  private givenBy(maker: ts.SignatureDeclaration): ts.Type | undefined {
+    const awaited = (type: ts.Type | undefined) => type &&
+      ((maker as ts.FunctionDeclaration).modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ? this.typeChecker.getAwaitedType(type) ?? type : type);
+    const signature = this.typeChecker.getSignatureFromDeclaration(maker);
+    const given = awaited(signature && this.typeChecker.getReturnTypeOfSignature(signature));
+    if (!given || !(given.flags & ts.TypeFlags.Never) || maker.type || !ts.isArrowFunction(maker) && !ts.isFunctionExpression(maker)) return given;
+    const context = this.typeChecker.getContextualType(maker);
+    const wanted = context && this.typeChecker.getNonNullableType(context).getCallSignatures()[0];
+    const type = awaited(wanted && this.typeChecker.getReturnTypeOfSignature(wanted));
+    // (`then` and `catch` take a value or a promise of one, and wait for it: PromiseLike<never> is nothing)
+    const waitedFor = type && (type.isUnion() ? type.types : [type]).some(t => t.symbol?.name === 'PromiseLike');
+    if (!waitedFor) return type ?? given;
+    let settled = this.typeChecker.getAwaitedType(type) ?? given;
+    // (what a `catch` after it gives instead: the promise it is called on has to be of the same type)
+    for (let call: ts.Node = maker.parent; settled.flags & ts.TypeFlags.Never && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.parent) &&
+        ['catch', 'finally'].includes(call.parent.name.text) && ts.isCallExpression(call.parent.parent);) {
+      call = call.parent.parent;
+      settled = this.typeChecker.getAwaitedType(this.typeChecker.getTypeAtLocation(call)) ?? given;
+    }
+    return settled;
+  }
+
+  /** The return type of a closure that only throws: what it is given for, as C++ has it return nothing */
+  private onlyThrows(node: Closure): IRType | undefined {
+    if (node.type || !ts.isArrowFunction(node) && !ts.isFunctionExpression(node) || node.asteriskToken) return undefined;
+    const signature = this.typeChecker.getSignatureFromDeclaration(node);
+    const own = signature && this.typeChecker.getReturnTypeOfSignature(signature);
+    const isAsync = node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword);
+    if (!own || !((isAsync ? this.typeChecker.getAwaitedType(own) ?? own : own).flags & ts.TypeFlags.Never)) return undefined;
+    const given = this.givenBy(node);
+    const nothing = ts.TypeFlags.Never | ts.TypeFlags.Void | ts.TypeFlags.Undefined | ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter;
+    // (xs.map(() => { throw ... }) makes an array all the same, which cannot be of nothing)
+    if (ts.isCallExpression(node.parent) && ts.isPropertyAccessExpression(node.parent.expression) &&
+        node.parent.expression.name.text === 'map') return types.number();
+    if (!given || given.flags & nothing) return undefined;
+    const type = this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(given));
+    return isAsync ? { kind: 'promise', resultType: type } : type;
+  }
+
   /** A function that is kept somewhere, given where one of more parameters is wanted: it is called with those it has */
   private asCallback(node: ts.Expression, value: IRExpr): IRExpr {
     if (value.type.kind !== 'function' || !ts.isIdentifier(node) && !ts.isCallExpression(node) && !ts.isPropertyAccessExpression(node)) return value;
@@ -2371,6 +2428,12 @@ export class IRLowering {
     if (!wanted?.declaration || wanted.declaration.getSourceFile().isDeclarationFile || !given ||
         given.declaration?.parameters.some(p => ts.isParameter(p) && !!p.dotDotDotToken)) return value;
     const type = this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(context!));
+    // (one that only ever throws says that it gives nothing)
+    const result = this.typeChecker.getReturnTypeOfSignature(wanted);
+    if (this.typeChecker.getReturnTypeOfSignature(given).flags & ts.TypeFlags.Never && type.kind === 'function' &&
+        !(result.flags & (ts.TypeFlags.Void | ts.TypeFlags.Never | ts.TypeFlags.TypeParameter))) {
+      return expr.call({ ...expr.variable('gs_throwing', 0, types.function([value.type], type)), typeArgs: [type.returnType] } as IRExpr, [value], type);
+    }
     if (given.parameters.length >= wanted.parameters.length) return value;
     return expr.call(expr.variable('gs::fewer', 0, types.function([value.type], type)), [value], type);
   }
@@ -4084,7 +4147,8 @@ export class IRLowering {
     // x => x, where x is only ever null or undefined, still gives a value
     const given = ts.isArrowFunction(node) && !node.type && ts.isIdentifier(node.body) && node.body.text !== 'undefined' &&
       isNothing(this.typeChecker.getTypeAtLocation(node.body));
-    const returnType = given ? neverThere() : saysType
+    const thrown = this.onlyThrows(node);
+    const returnType = given ? neverThere() : thrown ? thrown : saysType
       ? this.lowerReturnType(node, sourceFile)
       : this.lowerTypeNode(node.type, sourceFile);
 
@@ -4126,7 +4190,7 @@ export class IRLowering {
     const functionType = types.function(paramTypes, returnType);
 
     const lambda = expr.lambda(
-      params, body, captures, functionType, node.type || saysType ? returnType : undefined, isAsync,
+      params, body, captures, functionType, node.type || saysType || thrown ? returnType : undefined, isAsync,
       byReference
     );
     return {

@@ -6,6 +6,7 @@
  * JavaScript calls it with every argument, and it takes as many as it has. So does this.
  */
 
+#include <cstdlib>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -38,5 +39,18 @@ private:
 
 template<typename F>
 Fewer<std::decay_t<F>> fewer(F&& body) { return Fewer<std::decay_t<F>>(std::forward<F>(body)); }
+
+/** The value of what never gives one: a call that always throws */
+template<typename T>
+[[noreturn]] T never() { std::abort(); }
+
+/** A function that always throws, where one that gives a T is wanted */
+template<typename T, typename F>
+auto throwing(F&& body) {
+  return [body = fewer(std::forward<F>(body))]<typename... Args>(Args&&... args) -> T {
+    body(std::forward<Args>(args)...);
+    never<T>();
+  };
+}
 
 }  // namespace gs
