@@ -63,11 +63,12 @@ main();
 `, mode)).toEqual(['4', '5', '6', '15']);
     });
 
+    // (an instance has every field of its class, also one never given a value)
     it('should test properties of classes with in', () => {
       expect(cpp.run(`
 class P { x: number = 1; y?: number; }
 const p = new P(); console.log('x' in p); console.log('y' in p); console.log('z' in p); p.y = 3; console.log('y' in p);
-`, mode)).toEqual(['true', 'false', 'false', 'true']);
+`, mode)).toEqual(['true', 'true', 'false', 'true']);
     });
 
     it('should test properties of object literals with in', () => {

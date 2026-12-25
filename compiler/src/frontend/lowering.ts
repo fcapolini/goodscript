@@ -2443,7 +2443,7 @@ export class IRLowering {
       this.isHeldAsObject(node) && this.convertTsTypeToIRType(here).kind !== 'class';
   }
 
-  private askObject(node: ts.Expression, method: 'has' | 'keys' | 'values' | 'entries', args: IRExpr[], result: IRType,
+  private askObject(node: ts.Expression, method: 'has' | 'hasOwn' | 'keys' | 'values' | 'entries', args: IRExpr[], result: IRType,
                     sourceFile: ts.SourceFile): IRExpr {
     const object = { ...this.lowerValue(node, sourceFile), type: { kind: 'object' } } as IRExpr;
     const callee = expr.fieldAccess(object, method, types.function(args.map(a => a.type), result), false);
@@ -3887,41 +3887,78 @@ export class IRLowering {
     return held.kind === 'map' ? this.asRecordKey(node, index, held, sourceFile) : index;
   }
 
-  /** `"x" in o`: whether the type of o has the property, which is only in doubt if it is optional */
-  private lowerIn(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
-    if (this.isUnknownObject(node.right)) {
-      return this.askObject(node.right, 'has', [this.lowerExpr(node.left, sourceFile)], types.boolean(), sourceFile);
+  /** Object.hasOwn(o, k), o.hasOwnProperty(k) and Object.prototype.hasOwnProperty.call(o, k): the o and the k */
+  private ownPropertyAsked(node: ts.CallExpression): [object: ts.Expression, key: ts.Expression] | undefined {
+    const called = node.expression;
+    if (!ts.isPropertyAccessExpression(called) || node.questionDotToken || called.questionDotToken) return undefined;
+    const [first, second] = node.arguments;
+    const written = called.getText().replace(/\s+/g, '');
+    if (node.arguments.length === 2 && (written === 'Object.prototype.hasOwnProperty.call' ||
+        written === 'Object.hasOwn' && this.isLibraryCall(node))) return [first, second];
+    return called.name.text === 'hasOwnProperty' && node.arguments.length === 1 && this.isLibraryCall(node)
+      ? [called.expression, first] : undefined;
+  }
+
+  /** `k in o`, or with `own` Object.hasOwn(o, k), which leaves out what an object has from its class */
+  private lowerHas(node: ts.Expression, asked: ts.Expression, holder: ts.Expression, own: boolean, sourceFile: ts.SourceFile): IRExpr {
+    while (ts.isParenthesizedExpression(holder)) holder = holder.expression;
+    const boolean = types.boolean();
+    if (this.isUnknownObject(holder)) {
+      return this.askObject(holder, own ? 'hasOwn' : 'has', [this.lowerExpr(asked, sourceFile)], boolean, sourceFile);
     }
+    const owner = this.typeChecker.getTypeAtLocation(holder);
     // (a record has the entries it was given, under whatever key)
-    const asked = this.typeChecker.getTypeAtLocation(node.right);
-    if (!asked.isUnion() && recordValue(asked) && this.convertTsTypeToIRType(asked).kind === 'map') {
-      const record = this.lowerExpr(node.right, sourceFile);
+    if (!owner.isUnion() && recordValue(owner) && this.convertTsTypeToIRType(owner).kind === 'map') {
+      const record = this.lowerExpr(holder, sourceFile);
       const held = record.type as Extract<IRType, { kind: 'map' }>;
-      const key = this.asRecordKey(node.left, this.lowerExpr(node.left, sourceFile), held, sourceFile);
-      return expr.call(expr.fieldAccess(record, 'has', types.function([held.key], types.boolean()), false), [key], types.boolean());
+      const key = this.asRecordKey(asked, this.lowerExpr(asked, sourceFile), held, sourceFile);
+      return expr.call(expr.fieldAccess(record, 'has', types.function([held.key], boolean), false), [key], boolean);
     }
-    if (!ts.isStringLiteralLike(node.left)) {
-      this.unsupported(node, sourceFile, 'in needs the property name written as a string');
+    if (!ts.isStringLiteralLike(asked)) {
+      this.unsupported(node, sourceFile, `${own ? 'hasOwn' : 'in'} needs the property name written as a string`);
     }
-    const owner = this.typeChecker.getTypeAtLocation(node.right);
-    const key = node.left.text;
+    const key = asked.text;
     if (owner.isUnion()) {
-      const value = this.asUnion(node.right, sourceFile);
-      if (!value) this.unsupported(node, sourceFile, 'in on this union is not supported yet');
+      const value = this.asUnion(holder, sourceFile);
+      if (!value || own) this.unsupported(node, sourceFile, `${own ? 'hasOwn' : 'in'} on this union is not supported yet`);
       const holders = owner.types.filter(member => !!this.typeChecker.getPropertyOfType(member, key))
         .map(member => this.alternativeOf(value.type as Extract<IRType, { kind: 'union' }>, this.convertTsTypeToIRType(member)))
         .filter((a): a is IRType => !!a);
-      if (holders.length === 0) return expr.literal(false, types.boolean());
-      return holders.map(a => this.variantCall('gs_is', value, a, types.boolean()))
-        .reduce((all, one) => expr.binary(BinaryOp.Or, all, one, types.boolean()));
+      if (holders.length === 0) return expr.literal(false, boolean);
+      return holders.map(a => this.variantCall('gs_is', value, a, boolean))
+        .reduce((all, one) => expr.binary(BinaryOp.Or, all, one, boolean));
     }
+    /** What is known without looking, once the object has been made if that takes doing */
+    const known = (answer: boolean): IRExpr => isRepeatable(holder) ? expr.literal(answer, boolean)
+      : this.immediately([stmts.expressionStatement(this.convertExprToExpression(this.lowerExpr(holder, sourceFile))),
+          stmts.return(exprs.literal(answer, boolean))], boolean);
     const property = this.typeChecker.getPropertyOfType(owner, key);
-    const yes = expr.literal(true, types.boolean());
-    if (!property) return expr.literal(false, types.boolean());
-    const propertyType = this.typeChecker.getTypeOfSymbolAtLocation(property, node.right);
-    if (!(property.flags & ts.SymbolFlags.Optional) && !this.mayBeAbsent(propertyType)) return yes;
-    const read = expr.fieldAccess(this.lowerExpr(node.right, sourceFile), key, this.convertTsTypeToIRType(propertyType), false);
-    return expr.binary(BinaryOp.Ne, read, expr.literal(null, types.void()), types.boolean());
+    const instance = owner.symbol?.declarations?.some(d => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile);
+    if (!property) {
+      // (it may be of a class that extends this one, which the object knows)
+      if (!instance) return known(false);
+      const object = this.lowerExpr(holder, sourceFile);
+      const held = expr.call(expr.variable('gs::AnyObject', 0, types.function([object.type], { kind: 'object' })), [object], { kind: 'object' });
+      return expr.call(expr.fieldAccess(held, own ? 'hasOwn' : 'has', types.function([types.string()], boolean), false),
+        [expr.literal(key, types.string())], boolean);
+    }
+    const declared = property.declarations ?? [];
+    if (own) {
+      // (a method is of the class, and so are a getter and what the library's objects have, but for a length)
+      if (declared.some(d => d.getSourceFile().isDeclarationFile)) {
+        return known(key === 'length' && (this.typeChecker.isArrayType(owner) || this.typeChecker.isTupleType(owner)));
+      }
+      if (declared.some(d => ts.isClassElement(d) && !ts.isPropertyDeclaration(d))) return known(false);
+      if (declared.some(ts.isMethodSignature)) {
+        this.unsupported(node, sourceFile, 'whether a method is its own is only known of an object whose class is known');
+      }
+    }
+    // An instance has every field of its class, given a value or not; an object may have been made without an optional one
+    const ofClass = declared.some(d => ts.isClassElement(d) || ts.isParameter(d));
+    if (ofClass || !(property.flags & ts.SymbolFlags.Optional)) return known(true);
+    const propertyType = this.typeChecker.getTypeOfSymbolAtLocation(property, holder);
+    const read = expr.fieldAccess(this.lowerExpr(holder, sourceFile), key, this.convertTsTypeToIRType(propertyType), false);
+    return expr.binary(BinaryOp.Ne, read, expr.literal(null, types.void()), boolean);
   }
 
   /**
@@ -4076,7 +4113,7 @@ export class IRLowering {
     if (accessor) return accessor;
     const test = this.variantTest(node, sourceFile) ?? this.elementAbsenceTest(node, sourceFile);
     if (test) return test;
-    if (node.operatorToken.kind === ts.SyntaxKind.InKeyword) return this.lowerIn(node, sourceFile);
+    if (node.operatorToken.kind === ts.SyntaxKind.InKeyword) return this.lowerHas(node, node.left, node.right, false, sourceFile);
     const compound = this.getCompoundAssignmentOp(node.operatorToken.kind);
     if (compound) {
       // x += y is x = x + y, which needs a target that is safe to read twice
@@ -4623,6 +4660,8 @@ export class IRLowering {
         this.symbolOf(node.expression.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
       return this.lowerStringRaw(node, sourceFile);
     }
+    const ownAsked = this.ownPropertyAsked(node);
+    if (ownAsked) return this.lowerHas(node, ownAsked[1], ownAsked[0], true, sourceFile);
     // Object.keys(o), Object.values(o) and Object.entries(o)
     if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
         node.expression.expression.text === 'Object' && node.arguments.length === 1 &&

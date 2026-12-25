@@ -2,7 +2,8 @@
  * Everyday code that did not build: `find` on objects, fields named like something of C++'s
  * library, a generic object made in a field, the length of an array being set, a `T | undefined`
  * where T is a class, and a variable given a function later, records keyed by numbers. And some
- * that built and gave the wrong answer: a Map as JSON, which is `{}`, `in` of a record, and the order of its keys
+ * that built and gave the wrong answer: a Map as JSON, which is `{}`, `in`, and the order of
+ * a record's keys
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
@@ -159,6 +160,18 @@ function outer(n: number): number { let calls = 0; function inner(k: number): nu
 const f = Object.fromEntries([['2', 'b'], ['x', 'c'], ['1', 'a']]); console.log(f, Object.keys(f)); const m = new Map<number, string>([[3, 'c'], [1, 'a']]); console.log(m, [...m.keys()]); const nest: Record<number, Record<string, number>> = { 2: { b: 1, 1: 2 }, 1: {} }; console.log(nest, JSON.stringify(nest)); class C { r: Record<number, number> = { 5: 1, 4: 2 }; } console.log(new C(), JSON.stringify(new C())); const st = new Set<number>([3, 1]); console.log(st);
 let total = 0; const cnt: Record<number, number> = {}; for (let i = 50; i > 0; i--) cnt[i] = i; for (const v of Object.values(cnt).slice(0, 3)) total = total * 100 + v; console.log(total, Object.keys(cnt).length, Object.keys(cnt)[0]);
 { const r: Record<string, number> = {}; for (const k of ['b', '3', 'a', '1', '2']) r[k] = 1; r['1'] = 5; console.log(r, Object.entries(r).map(([k, v]) => k + v).join(' ')); let s = ''; for (const [k, v] of Object.entries(r)) s += k + v; for (const k of Object.keys(r)) s += k; for (const v of Object.values(r)) s += v; console.log(s); const big: Record<number, string> = { 10: 'a', 9: 'b' }; big[1] = 'c'; console.log(JSON.stringify([big]), JSON.stringify({ big }), String(Object.values(big))); class P { n = 1; } const ps: Record<number, P> = { 2: new P(), 1: new P() }; ps[1].n = 7; console.log(ps, Object.values(ps).map(p => p.n)); const e: Record<string, number> = {}; console.log(e, Object.keys(e), JSON.stringify(e)); enum L { Lo, Hi } const names: Record<L, string> = { [L.Hi]: 'hi', [L.Lo]: 'lo' }; console.log(names, Object.values(names)); const fin: Record<'b' | 'a', number> = { b: 1, a: 2 }; console.log(fin); }`,
+
+  'hasOwn, asked of a record': `
+const r: Record<string, number> = { a: 1, 5: 2 }; const n: Record<number, string> = { 1: 'x' }; const k = 'a'; let i = 1;
+console.log(Object.hasOwn(r, 'a'), Object.hasOwn(r, 'b'), Object.hasOwn(r, k), Object.hasOwn(r, k + 'z'), Object.hasOwn(r, 5), Object.hasOwn(r, '5'), Object.hasOwn(n, 1), Object.hasOwn(n, '1'), Object.hasOwn(n, i), Object.hasOwn(n, i + 1), Object.hasOwn(r, 'toString'));
+console.log(r.hasOwnProperty('a'), r.hasOwnProperty('zz'), Object.prototype.hasOwnProperty.call(r, 'a'), Object.prototype.hasOwnProperty.call(n, 3)); r['b'] = 0; console.log(Object.hasOwn(r, 'b'), Object.hasOwn({ ...r, q: 1 }, 'q'));
+class C { m: Record<string, number> = {}; add(k: string): void { if (!Object.hasOwn(this.m, k)) this.m[k] = 0; this.m[k]++; } } const c = new C(); for (const w of ['x', 'y', 'x']) c.add(w); console.log(c.m); function count(o: { [w: string]: number }, ks: string[]): number { return ks.filter(k => Object.hasOwn(o, k)).length; } console.log(count(c.m, ['x', 'q', 'y'])); let calls = 0; function mk(): Record<string, number> { calls++; return { z: 1 }; } console.log(Object.hasOwn(mk(), 'z'), calls);`,
+
+  'hasOwn and in, asked of an object': `
+class A { n: number | null = null; o?: number; constructor(public p: string) {} m(): void {} get g(): number { return 1; } } class B extends A { y = 2; z(): number { return 1; } } const c = new A('p'); const b: A = new B('q');
+console.log(Object.hasOwn(c, 'n'), Object.hasOwn(c, 'm'), Object.hasOwn(c, 'o'), Object.hasOwn(c, 'g'), Object.hasOwn(c, 'zz'), Object.hasOwn(b, 'y'), Object.hasOwn(b, 'z'), 'z' in b, 'y' in b, Object.hasOwn(c, 'p'), c.hasOwnProperty('n'), Object.hasOwn(c, 'toString'), 'toString' in c, 'q' in b);
+interface I { a: number | null; b?: string; u: string | undefined } const i: I = { a: null, u: undefined }; console.log(Object.hasOwn(i, 'a'), Object.hasOwn(i, 'b'), Object.hasOwn(i, 'u'), Object.hasOwn(i, 'nope')); i.b = 'now'; console.log(Object.hasOwn(i, 'b'), 'b' in i); const ob: object = i; console.log(Object.hasOwn(ob, 'a'), Object.hasOwn(ob, 'z')); const oc: object = c; console.log(Object.hasOwn(oc, 'n'), Object.hasOwn(oc, 'm'), 'm' in oc);
+console.log(Object.hasOwn([1], 'length'), Object.hasOwn([1], 'push'), 'push' in [1], Object.hasOwn(new Map<string, number>(), 'size')); let made = 0; function mk(): I { made++; return { a: 1, u: 'x' }; } console.log('a' in mk(), Object.hasOwn(mk(), 'a'), 'b' in mk(), made); class Own { hasOwnProperty(k: string): boolean { return k === 'mine'; } } console.log(new Own().hasOwnProperty('mine'), new Own().hasOwnProperty('x')); if ('y' in b) console.log('narrowed');`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };

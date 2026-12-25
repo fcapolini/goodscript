@@ -5,6 +5,7 @@
 // asked whether it is of a class. Included after the rest of the runtime.
 
 #include "counted.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -223,6 +224,16 @@ public:
     // what every object has
     return name == String("toString") || name == String("valueOf") ||
       name == String("hasOwnProperty") || name == String("constructor");
+  }
+
+  /** `Object.hasOwn(o, name)`: a field, but not a method of its class (an array's length is its own) */
+  bool hasOwn(const String& name) const {
+    if (!held_) return false;
+    const Members members = held_->members();
+    for (const String& each : members.fields) {
+      if (each == name) return true;
+    }
+    return name == String("length") && std::find(members.methods.begin(), members.methods.end(), name) != members.methods.end();
   }
 
   String gs_text() const { return held_ ? held_->text() : String("null"); }
