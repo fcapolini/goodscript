@@ -160,6 +160,9 @@ public:
 namespace detail {
 [[noreturn]] void throwCircularJson();
 inline void throwCircularJson() { throw TypeError(String("Converting circular structure to JSON")); }
+[[noreturn]] inline void throwChanged(const char* now) {
+  throw TypeError(String((std::string("a variable or field was changed by a function that was called: it is now ") + now).c_str()));
+}
 inline void throwEmptyReduce() { throw TypeError(String("Reduce of empty array with no initial value")); }
 }  // namespace detail
 

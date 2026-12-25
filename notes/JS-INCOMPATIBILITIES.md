@@ -34,6 +34,10 @@ This is by design.
 - After `if (x !== null)`, TypeScript takes `x` to be there even past a call that sets it to `null`
   again. `x?.n` then reads as `0` (or `""`), where Node gives `undefined`. (`x?.n ?? other` does
   give `other`.)
+- In the same way it takes a variable or field to hold what it was last seen to be given, or found to
+  be, past a call that changes it. `typeof`, `console.log`, templates and `String(x)` go by what it
+  holds. Where one type is needed, as in `s.length` or `const t: string = s`, a value of another type
+  (or none) is a `TypeError`, where Node goes on with what it finds.
 - In `a.b.n = f()`, `f` is called before `a.b` is read. If `f` gives `a.b` another object, that one
   is written to, where JavaScript writes to the one that was there before.
 

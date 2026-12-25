@@ -38,6 +38,9 @@ type MemoryMode = 'ownership' | 'gc';
 /** Classes of the runtime that are held by value, not through a pointer */
 const VALUE_CLASSES = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'Date']);
 
+/** What a class of the program's that extends Error has from the runtime */
+const ERROR_MEMBERS = ['message', 'name', 'setName', 'what', 'toString', 'stack', 'cause'];
+
 const CPP_KEYWORDS = new Set([
   'alignas', 'alignof', 'and', 'and_eq', 'asm', 'auto', 'bitand', 'bitor',
   'bool', 'break', 'case', 'catch', 'char', 'char8_t', 'char16_t', 'char32_t',
@@ -171,6 +174,8 @@ export class CppCodegen {
   private templateDefinitions: Array<() => void> = []; // generic definitions, for the end of the header
   private currentBaseClass: string | undefined;  // What 'super' refers to
   private currentClass: IRClassDecl | undefined;
+  /** The names that mean a member of the class whose code is being generated */
+  private memberNames = new Set<string>();
   private inConstructor = false;
   private sharedThisRoots = new Set<string>();  // Classes deriving enable_shared_from_this
   private moduleFunctions = new Set<string>();  // Including those the optimizer hoisted
@@ -187,6 +192,24 @@ export class CppCodegen {
       return `${name}_`;
     }
     return name;
+  }
+
+  /**
+   * A variable or function by its name. In a class C++ looks among the members first: one the
+   * module declares is written in full where the class has a member of that name
+   */
+  private spelled(name: string, ofModule?: boolean): string {
+    const spelled = this.sanitizeIdentifier(name);
+    return ofModule && this.memberNames.has(spelled) ? `${this.currentNamespace.join('::')}::${spelled}` : spelled;
+  }
+
+  /** What C++ finds in a class, or in one it extends, before anything of the module's */
+  private namesInside(cls: IRClassDecl): Set<string> {
+    return new Set([
+      ...this.hierarchy.allMethods(cls).map(m => this.methodName(m)),
+      ...this.hierarchy.allFields(cls).map(f => `${this.sanitizeIdentifier(f.name)}_`),
+      ...this.derivesFromError(cls.name) ? ERROR_MEMBERS : [],
+    ]);
   }
 
   /** A method name: only C++'s own keywords clash with it, not the standard library's names */
@@ -981,6 +1004,7 @@ export class CppCodegen {
   private generateSourceClass(cls: IRClassDecl, _inHeader = false): void {
     this.currentBaseClass = cls.extends ? this.baseSpelling(cls, cls.extends) : undefined;
     this.currentClass = cls;
+    this.memberNames = this.namesInside(cls);
     this.inConstructor = false;
 
     // Constructors built as SSA blocks (hand-written IR) outside a hierarchy
@@ -1046,6 +1070,7 @@ export class CppCodegen {
         this.emit('');
       }
     }
+    this.memberNames = new Set();
   }
 
   /** In ownership mode nothing else keeps an object alive while a generator or async method of its own runs */
@@ -1060,6 +1085,8 @@ export class CppCodegen {
 
   private generateMethodDefinition(cls: IRClassDecl, method: IRMethod): void {
     const savedClass = this.currentClass;
+    const savedNames = this.memberNames;
+    this.memberNames = this.namesInside(cls);
     const savedBase = this.currentBaseClass;
     this.currentClass = cls;
     this.currentBaseClass = cls.extends ? this.baseSpelling(cls, cls.extends) : undefined;
@@ -1094,6 +1121,7 @@ export class CppCodegen {
 
     this.currentFunctionReturnType = previousReturnType;
     this.currentClass = savedClass;
+    this.memberNames = savedNames;
     this.currentBaseClass = savedBase;
   }
 
@@ -1270,13 +1298,13 @@ export class CppCodegen {
         const empties = stmt.value.kind === 'literal' && stmt.value.value === null &&
           !!held && this.isUnionWithNull(held);
         const appended = held && this.appendInPlace(
-          { kind: 'identifier', name: stmt.target, type: held }, stmt.value, stmt.ownWrites);
+          { kind: 'identifier', name: stmt.target, ofModule: stmt.ofModule, type: held }, stmt.value, stmt.ownWrites);
         if (appended) {
           this.emit(`${appended};`);
           break;
         }
         const value = empties ? 'std::nullopt' : this.generateExpression(stmt.value);
-        this.emit(`${this.sanitizeIdentifier(stmt.target)} = ${value};`);
+        this.emit(`${this.spelled(stmt.target, stmt.ofModule)} = ${value};`);
         break;
       }
       
@@ -1689,7 +1717,7 @@ export class CppCodegen {
         return `auto ${this.sanitizeIdentifier(stmt.name)} = ${stmt.initializer ? this.generateExpression(stmt.initializer) : 'nullptr'}`;
       
       case 'assignment':
-        return `${this.sanitizeIdentifier(stmt.target)} = ${this.generateExpression(stmt.value)}`;
+        return `${this.spelled(stmt.target, stmt.ofModule)} = ${this.generateExpression(stmt.value)}`;
       
       case 'expressionStatement':
         return this.generateExpression(stmt.expression);
@@ -2060,7 +2088,7 @@ export class CppCodegen {
           if (['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'].includes(expr.name) && !this.variableTypes.has(expr.name)) {
             return `gs::${expr.name}`;
           }
-          return this.sanitizeIdentifier(expr.name) + (typeArgs ? `<${typeArgs}>` : '');
+          return this.spelled(expr.name, expr.ofModule) + (typeArgs ? `<${typeArgs}>` : '');
         }
         // 'this' used as a value (member access handles its own case): in
         // ownership mode it has to be a counted reference
@@ -2458,6 +2486,12 @@ export class CppCodegen {
           }
         }
         
+        // What TypeScript has found to be there, unless a function took it away since
+        if (expr.callee.kind === 'memberAccess' && expr.callee.member === 'value' && !expr.callee.field &&
+            expr.arguments.length === 0 && this.isStdOptional(expr.callee.object.type)) {
+          return `gs::present(${this.generateExpression(expr.callee.object)})`;
+        }
+
         const callee = this.generateHeldCallee(expr.callee, expr.arguments);
         const args = expr.arguments.map((arg: IRExpression) => this.generateExpression(arg)).join(', ');
         

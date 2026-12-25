@@ -804,6 +804,15 @@ export class IRLowering {
     return declarations?.find(isModuleVariable);
   }
 
+  /** Is it a variable or a function that a module declares, this one or another? */
+  private isOfModule(node: ts.Identifier): boolean {
+    if (this.moduleVariableOf(node)) return true;
+    let symbol = this.symbolOf(node);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.typeChecker.getAliasedSymbol(symbol);
+    return !!symbol?.declarations?.some(d => !d.getSourceFile().isDeclarationFile &&
+      (isModuleVariable(d) || ts.isFunctionDeclaration(d) && ts.isSourceFile(d.parent)));
+  }
+
   /** The variable an identifier refers to. In `{ x }` it also names a property */
   private symbolOf(node: ts.Identifier): ts.Symbol | undefined {
     return ts.isShorthandPropertyAssignment(node.parent)
@@ -1334,6 +1343,7 @@ export class IRLowering {
           return {
             kind: 'assignment',
             target: left.name,
+            ...(left.ofModule && { ofModule: true }),
             value: right,
             ...(this.hasOwnWrites(node.expression.left) && { ownWrites: true }),
           };
@@ -1862,7 +1872,7 @@ export class IRLowering {
     const assign = (to: ts.Expression, from: IRExpression) => {
       const left = this.lowerExpression(to, sourceFile);
       out.push(left.kind === 'identifier'
-        ? { kind: 'assignment', target: left.name, value: from }
+        ? { kind: 'assignment', target: left.name, ...(left.ofModule && { ofModule: true }), value: from }
         : stmts.expressionStatement(exprs.binary(BinaryOp.Assign, left, from, from.type)));
     };
     const typeOfTarget = (to: ts.Expression) => this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(to));
@@ -1991,6 +2001,7 @@ export class IRLowering {
         return {
           kind: 'identifier',
           name: ssaExpr.name,
+          ...(ssaExpr.ofModule ? { ofModule: true } : {}),
           ...(ssaExpr.typeArgs ? { typeArgs: ssaExpr.typeArgs } : {}),
           type: ssaExpr.type,
         };
@@ -2181,11 +2192,66 @@ export class IRLowering {
     return this.variantCall('gs_refine', value, value.type, value.type);
   }
 
+  /**
+   * A variable or field as the union it holds, without what TypeScript has found out about it:
+   * that is of when it was last seen to be given a value, and a function may have changed it since
+   */
+  private asHeld(value: IRExpr): IRExpr {
+    if (value.kind !== 'callExpr') return value;
+    const { callee, args } = value;
+    if (callee.kind === 'member' && callee.member === 'value' && args.length === 0 && this.isOptionalValue(callee.object.type) &&
+        ['variable', 'member'].includes(callee.object.kind)) return callee.object;
+    return callee.kind === 'variable' && args.length === 1 &&
+      ['gs_as', 'gs_narrow'].includes(callee.name) && this.isVariantUnion(args[0].type) ? args[0] : value;
+  }
+
+  /** Is it held in a std::optional: one type or several, or nothing? */
+  private isOptionalValue(type: IRType): boolean {
+    return isOptionalType(type) || type.kind === 'union' && this.isVariantUnion(type) && type.types.some(isAbsentType);
+  }
+
+  /** Is an absent value here null, by its type, and never undefined? */
+  private isAbsentAsNull(type: ts.Type): boolean {
+    const has = (flag: ts.TypeFlags) => (type.isUnion() ? type.types : [type]).some(t => t.flags & flag);
+    return has(ts.TypeFlags.Null) && !has(ts.TypeFlags.Undefined);
+  }
+
+  /** The type a variable or field is declared with, and of anything else the one it has */
+  private declaredTypeOf(node: ts.Expression): ts.Type {
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    const symbol = ts.isPropertyAccessExpression(node) && !node.questionDotToken ? this.typeChecker.getSymbolAtLocation(node.name)
+      : ts.isIdentifier(node) ? this.symbolOf(node) : undefined;
+    return symbol ? this.typeChecker.getTypeOfSymbol(symbol) : this.typeChecker.getTypeAtLocation(node);
+  }
+
+  /** Can the runtime write a value of the type as text, whichever of several it is? */
+  private hasText(type: IRType): boolean {
+    if (type.kind === 'union') return type.types.every(t => isAbsentType(t) || this.hasText(t));
+    return ['primitive', 'bigint', 'array', 'map', 'set', 'tuple', 'interface'].includes(type.kind) ||
+      type.kind === 'class' && type.name !== 'Date';
+  }
+
+  /** Is what is shown a text whatever it holds? `s + 1` is a sum, if `s` is no longer a string */
+  private isJoinedAsText(node: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+    const { parent } = node;
+    if (!ts.isBinaryExpression(parent)) return true;
+    let other = parent.left === node ? parent.right : parent.left;
+    while (ts.isParenthesizedExpression(other)) other = other.expression;
+    const declared = ts.isIdentifier(other) || ts.isPropertyAccessExpression(other)
+      ? this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(other) ? other.name : other) : undefined;
+    const type = declared ? this.typeChecker.getTypeOfSymbol(declared) : this.typeChecker.getTypeAtLocation(other);
+    return !!(type.flags & ts.TypeFlags.StringLike);
+  }
+
   /** What is turned into text says when there was nothing, such as an element past the end */
   private asShown(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
     const shown = shownAs(node, this.typeChecker);
     if (!shown) return value;
-    const found = this.saysNull(node, this.printed(this.orMissing(node, value, sourceFile, true)), sourceFile);
+    const known = this.isJoinedAsText(node) ? this.asHeld(value) : value;
+    const held = shown === 'printed' || this.hasText(known.type) ? known : value;
+    const type = held === value ? this.typeChecker.getTypeAtLocation(node) : this.declaredTypeOf(node);
+    const found = this.saysNull(node, this.printed(this.orMissing(node, held, sourceFile, true)), type, sourceFile);
     if (shown !== 'string') return found;
     // (made a string here, so that + knows it is joining strings, and how a tuple with a rest is to be read)
     const absent = found.type.kind === 'union' && found.type.types.some(isAbsentType);
@@ -2196,7 +2262,7 @@ export class IRLowering {
    * The text of a string, number or boolean that may be null and not undefined: an empty one
    * is written as "null"
    */
-  private saysNull(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
+  private saysNull(node: ts.Expression, value: IRExpr, type: ts.Type, sourceFile: ts.SourceFile): IRExpr {
     while (ts.isParenthesizedExpression(node)) node = node.expression;
     // (an element may not be there at all, which its type does not say)
     if (value.kind === 'literal' || ts.isElementAccessExpression(node)) return value;
@@ -2204,7 +2270,8 @@ export class IRLowering {
     const text = types.string();
     const call = (name: string, args: IRExpr[]) =>
       expr.call(expr.variable(name, 0, types.function(args.map(a => a.type), text)), args, text);
-    const isSimple = (type: IRType) => type.kind === 'primitive' && type.type !== PrimitiveType.Void;
+    const isSimple = (type: IRType): boolean => type.kind === 'primitive' && type.type !== PrimitiveType.Void ||
+      type.kind === 'union' && type.types.every(t => isAbsentType(t) || isSimple(t));
 
     // (get gives undefined besides what the map holds)
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
@@ -2218,9 +2285,8 @@ export class IRLowering {
       }
     }
 
-    const type = this.typeChecker.getTypeAtLocation(node);
-    if (!has(type, ts.TypeFlags.Null) || has(type, ts.TypeFlags.Undefined)) return value;
-    if (!isOptionalType(value.type) || !isSimple(presentType(value.type))) return value;
+    if (!this.isAbsentAsNull(type)) return value;
+    if (!this.isOptionalValue(value.type) || !isSimple(value.type)) return value;
     return call('gs::orNull', [value]);
   }
 
@@ -2680,11 +2746,18 @@ export class IRLowering {
 
     // Typeof expression
     if (ts.isTypeOfExpression(node)) {
-      const operand = this.lowerExpr(node.expression, sourceFile);
+      const known = this.lowerExpr(node.expression, sourceFile);
+      const operand = this.asHeld(known);
+      const type = operand === known ? this.typeChecker.getTypeAtLocation(node.expression) : this.declaredTypeOf(node.expression);
       // (what was read from an object may be anything, which it says itself)
       const said = this.typeChecker.getTypeAtLocation(node.expression).flags;
       if (said & (ts.TypeFlags.Any | ts.TypeFlags.NonPrimitive)) {
         const callee = expr.variable('gs::typeOfValue', 0, types.function([operand.type], types.string()));
+        return expr.call(callee, [operand], types.string());
+      }
+      // (null is an object, which a value that is not there cannot tell from undefined)
+      if (this.isOptionalValue(operand.type) && this.isAbsentAsNull(type)) {
+        const callee = expr.variable('gs::typeOfOrNull', 0, types.function([operand.type], types.string()));
         return expr.call(callee, [operand], types.string());
       }
       return expr.unary(UnaryOp.Typeof, operand, types.string());
@@ -2737,7 +2810,7 @@ export class IRLowering {
       // That table is keyed by name alone, so ownership comes from the symbol
       const declared = this.declaredVariables.get(name);
       const type = declared ? this.declaredOwnership.apply(declared, node) : this.inferType(node);
-      return expr.variable(name, 0, this.asDeclared(node, type));
+      return { ...expr.variable(name, 0, this.asDeclared(node, type)), ...(this.isOfModule(node) && { ofModule: true }) } as IRExpr;
     }
 
     // Call expression

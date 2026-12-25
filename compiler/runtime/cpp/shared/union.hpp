@@ -3,7 +3,8 @@
 #include "counted.hpp"
 #include "truthy.hpp"
 // Unions of several types are std::variant. is<T>(v) tells whether v holds a T,
-// as<T>(v) is that T (checked: a wrong guess throws, as a failed narrowing would be a bug).
+// as<T>(v) is that T (checked: TypeScript takes a variable to hold what it was
+// last seen to be given, and a function may have changed it since).
 #include <optional>
 #include <memory>
 #include <variant>
@@ -77,17 +78,53 @@ bool is(const std::variant<Ts...>& value) { return std::holds_alternative<T>(val
 template<typename T, typename V>
 bool is(const std::optional<V>& value) { return value.has_value() && is<T>(*value); }
 
-template<typename T, typename... Ts>
-T& as(std::variant<Ts...>& value) { return std::get<T>(value); }
+namespace detail { [[noreturn]] void throwChanged(const char* now); }
+
+/** The value of an optional that is there, by what TypeScript has found out */
+template<typename O>
+decltype(auto) present(O&& value) {
+  if (!value) [[unlikely]] detail::throwChanged("nothing");
+  return *std::forward<O>(value);
+}
+
+namespace union_detail {
+template<typename T>
+constexpr const char* kind_of() {
+  if constexpr (std::is_same_v<T, String>) return "a string";
+  else if constexpr (std::is_same_v<T, bool>) return "a boolean";
+  else if constexpr (std::is_arithmetic_v<T>) return "a number";
+  else return "an object of another type";
+}
+template<typename... Ts>
+[[noreturn, gnu::noinline, gnu::cold]] void changed(const std::variant<Ts...>& value) {
+  std::visit([](const auto& held) { gs::detail::throwChanged(kind_of<std::decay_t<decltype(held)>>()); }, value);
+  __builtin_unreachable();
+}
+}  // namespace union_detail
 
 template<typename T, typename... Ts>
-const T& as(const std::variant<Ts...>& value) { return std::get<T>(value); }
+T& as(std::variant<Ts...>& value) {
+  if (auto* held = std::get_if<T>(&value)) [[likely]] return *held;
+  union_detail::changed(value);
+}
+
+template<typename T, typename... Ts>
+const T& as(const std::variant<Ts...>& value) {
+  if (auto* held = std::get_if<T>(&value)) [[likely]] return *held;
+  union_detail::changed(value);
+}
 
 template<typename T, typename V>
-T& as(std::optional<V>& value) { return as<T>(*value); }
+T& as(std::optional<V>& value) {
+  if (!value) [[unlikely]] detail::throwChanged("nothing");
+  return as<T>(*value);
+}
 
 template<typename T, typename V>
-const T& as(const std::optional<V>& value) { return as<T>(*value); }
+const T& as(const std::optional<V>& value) {
+  if (!value) [[unlikely]] detail::throwChanged("nothing");
+  return as<T>(*value);
+}
 
 namespace union_detail {
 template<typename U, typename H> constexpr bool holds_type = false;
@@ -99,12 +136,15 @@ template<typename U, typename... Ts>
 U narrow(const Union<Ts...>& value) {
   return std::visit([](const auto& held) -> U {
     if constexpr (union_detail::holds_type<U, std::decay_t<decltype(held)>>) return U(held);
-    else throw std::logic_error("a union holds a type that was ruled out");
+    else gs::detail::throwChanged(union_detail::kind_of<std::decay_t<decltype(held)>>());
   }, static_cast<const std::variant<Ts...>&>(value));
 }
 
 template<typename U, typename V>
-U narrow(const std::optional<V>& value) { return narrow<U>(*value); }
+U narrow(const std::optional<V>& value) {
+  if (!value) [[unlikely]] detail::throwChanged("nothing");
+  return narrow<U>(*value);
+}
 
 namespace union_detail {
 template<typename T> constexpr bool is_smart_pointer = false;

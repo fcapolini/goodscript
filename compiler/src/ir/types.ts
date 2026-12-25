@@ -325,6 +325,7 @@ export interface IRLiteral {
 export interface IRVariable {
   kind: 'variable';
   name: string;
+  ofModule?: boolean; // Declared at the top of a module: a variable or a function
   version: number; // SSA version
   type: IRType;
   typeArgs?: IRType[]; // for a generic function being called
@@ -499,7 +500,7 @@ export enum UnaryOp {
  */
 export type IRExpression =
   | { kind: 'literal'; value: number | string | boolean | null; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'identifier'; name: string; typeArgs?: IRType[]; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'identifier'; name: string; ofModule?: boolean; typeArgs?: IRType[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'binary'; operator: BinaryOp; left: IRExpression; right: IRExpression; ownWrites?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'unary'; operator: UnaryOp; operand: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'call'; callee: IRExpression; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
@@ -519,7 +520,7 @@ export type IRExpression =
  */
 export type IRStatement =
   | { kind: 'variableDeclaration'; name: string; variableType: IRType; mutable?: boolean; cell?: boolean; initializer?: IRExpression; location?: { line: number; column: number } }
-  | { kind: 'assignment'; target: string; value: IRExpression; ownWrites?: boolean; location?: { line: number; column: number } }
+  | { kind: 'assignment'; target: string; ofModule?: boolean; value: IRExpression; ownWrites?: boolean; location?: { line: number; column: number } }
   | { kind: 'expressionStatement'; expression: IRExpression; location?: { line: number; column: number } }
   | { kind: 'return'; value?: IRExpression; location?: { line: number; column: number } }
   | { kind: 'if'; condition: IRExpression; thenBranch: IRStatement[]; elseBranch?: IRStatement[]; location?: { line: number; column: number } }
