@@ -56,6 +56,10 @@ public:
    */
   static void inBackground(std::function<Task()> work) {
     ++background().running;
+#ifdef GS_GC_MODE
+    // what a thread is started with is held where the collector does not look
+    gc::LibraryMemory memory;
+#endif
     std::thread([work = std::move(work)] {
       Task then = work();
       auto& shared = background();

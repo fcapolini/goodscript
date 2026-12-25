@@ -41,7 +41,8 @@ class JSON {
   struct Writing {
     const T* object;
     static std::unordered_set<const T*>& around() {
-      static thread_local std::unordered_set<const T*> held;
+      // (not thread_local: the collector does not look through those)
+      static std::unordered_set<const T*> held;
       return held;
     }
     explicit Writing(const T* written) : object(written) {

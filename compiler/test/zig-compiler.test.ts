@@ -211,7 +211,7 @@ int main() { return 0; }
 
     const compiler = new ZigCompiler('build-test-cache', 'vendor');
 
-    // First compilation (will compile MPS - takes time)
+    // First compilation (will compile the collector - takes time)
     const result1 = await compiler.compile({
       sources,
       output: 'build-test-cache/app1',
@@ -223,7 +223,7 @@ int main() { return 0; }
       console.log('First compilation failed:', result1.diagnostics);
     }
     expect(result1.success).toBe(true);
-    const compileMessage1 = result1.diagnostics.find(d => d.includes('Compiling mps'));
+    const compileMessage1 = result1.diagnostics.find(d => d.includes('Compiling bdwgc'));
     
     // Second compilation (should use cache)
     const result2 = await compiler.compile({
@@ -234,7 +234,7 @@ int main() { return 0; }
     });
 
     expect(result2.success).toBe(true);
-    const cacheMessage2 = result2.diagnostics.find(d => d.includes('cached mps'));
+    const cacheMessage2 = result2.diagnostics.find(d => d.includes('cached bdwgc'));
     
     // First compile should compile, second should use cache
     if (compileMessage1) {

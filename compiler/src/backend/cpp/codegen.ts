@@ -593,6 +593,7 @@ export class CppCodegen {
     this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.plain ? 'Object' : shownName(cls.name))}); }`);
     if (this.derivesFromError(cls.name)) {
       this.emit('[[noreturn]] void gs_raise() const override { throw *this; }');
+      this.emit('std::size_t gs_size() const override { return sizeof(*this); }');
     }
 
     this.indent--;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "allocator.hpp"
+#include "collector.hpp"
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -34,7 +34,7 @@ class StringBuffer {
   void grow(size_t units) {
     if (units <= kInline || (onHeap() && units < capacity_)) return;
     size_t capacity = std::max(units + 1, onHeap() ? capacity_ * 2 : units + 1);
-    char16_t* block = gc::Allocator::alloc_array<char16_t>(capacity);
+    char16_t* block = static_cast<char16_t*>(gc::allocateAtomic(capacity * sizeof(char16_t)));
     std::memcpy(block, data(), (size_ + 1) * sizeof(char16_t));
     heap_ = block;
     capacity_ = capacity;
@@ -49,7 +49,7 @@ public:
       inline_[size_] = 0;
     } else {
       capacity_ = size_ + 1;
-      heap_ = gc::Allocator::alloc_array<char16_t>(capacity_);
+      heap_ = static_cast<char16_t*>(gc::allocateAtomic(capacity_ * sizeof(char16_t)));
       std::memcpy(heap_, view.data(), size_ * sizeof(char16_t));
       heap_[size_] = 0;
     }

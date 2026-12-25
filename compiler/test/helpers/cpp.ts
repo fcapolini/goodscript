@@ -30,7 +30,7 @@ export function hasCompiler(): boolean {
 export class CppHarness {
   private dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-cpp-'));
   private count = 0;
-  private collector: string | undefined;
+  private collector: string[] | undefined;
   private pcre: string | undefined;
 
   dispose(): void {
@@ -76,10 +76,9 @@ export class CppHarness {
     const binary = path.join(out, 'main');
     execFileSync('c++', [
       '-std=c++20', '-w', ...flags, ...this.features(out), '-I', root, '-I', out,
-      '-I', path.join(root, 'vendor/mps/src'),
       '-I', path.join(root, 'vendor/cppcoro/include'),
       '-I', path.join(root, 'vendor/cpp-httplib'),
-      path.join(out, 'main.cpp'), ...this.cppcoroSources(out), ...(mode === 'gc' ? [this.buildCollector()] : []), ...this.pcre2(out), '-o', binary,
+      path.join(out, 'main.cpp'), ...this.cppcoroSources(out), ...(mode === 'gc' ? this.buildCollector() : []), ...this.pcre2(out), '-o', binary,
     ], { stdio: 'pipe' });
     return binary;
   }
@@ -131,11 +130,19 @@ export class CppHarness {
   }
 
   // The GC runtime links against the vendored collector
-  private buildCollector(): string {
-    if (!this.collector) {
-      this.collector = path.join(this.dir, 'mps.o');
-      execFileSync('cc', ['-w', '-c', path.join(root, 'vendor/mps/src/mps.c'), '-o', this.collector]);
-    }
+  private buildCollector(): string[] {
+    this.collector ??= buildCollector(this.dir);
     return this.collector;
   }
+}
+
+/** The objects a program in GC mode is linked with, built into `dir` */
+export function buildCollector(dir: string): string[] {
+  const flags = ['-w', '-O2', '-DGC_THREADS', '-DGC_NOT_DLL', '-DGC_BUILTIN_ATOMIC', '-DALL_INTERIOR_POINTERS',
+    '-DNO_EXECUTE_PERMISSION', '-DUSE_MMAP'];
+  const gc = path.join(dir, 'bdwgc.o');
+  const own = path.join(dir, 'collector.o');
+  execFileSync('cc', [...flags, '-I', path.join(root, 'vendor/bdwgc/include'), '-c', path.join(root, 'vendor/bdwgc/extra/gc.c'), '-o', gc]);
+  execFileSync('c++', [...flags, '-std=c++20', '-c', path.join(root, 'runtime/cpp/gc/collector.cpp'), '-o', own]);
+  return [own, gc];
 }

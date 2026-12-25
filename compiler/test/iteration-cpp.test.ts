@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CppHarness, hasCompiler, type Mode } from './helpers/cpp.js';
+import { CppHarness, hasCompiler, type Mode, buildCollector } from './helpers/cpp.js';
 
 const holder = `
 class H {
@@ -128,10 +128,10 @@ int main() {
 `);
     const binary = path.join(dir, 'main');
     execFileSync('c++', [
-      '-std=c++20', '-w', '-g', '-fsanitize=address',
-      '-I', root, '-I', path.join(root, 'vendor/mps/src'),
-      // runtime/cpp/gc/mps.h finds the vendored header relative to this one
-      '-I', path.join(root, 'vendor/cpp-httplib'), file, '-o', binary,
+      '-std=c++20', '-w', '-g', ...(header.includes('/gc/') ? [] : ['-fsanitize=address']),
+      '-I', root,
+      '-I', path.join(root, 'vendor/cpp-httplib'), file,
+      ...(header.includes('/gc/') ? buildCollector(dir) : []), '-o', binary,
     ], { stdio: 'pipe' });
     expect(execFileSync(binary).toString().trim()).toBe('16 8');
     fs.rmSync(dir, { recursive: true, force: true });

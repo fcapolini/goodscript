@@ -6,6 +6,20 @@
 
 namespace gs {
 
+class Error;
+#ifdef GS_GC_MODE
+namespace detail {
+/** Has the collector look through a thrown Error, for as long as there is one */
+struct KeptError {
+  const Error* error;
+  explicit KeptError(const Error* error);
+  ~KeptError();
+  KeptError(const KeptError&) = delete;
+  KeptError& operator=(const KeptError&) = delete;
+};
+}  // namespace detail
+#endif
+
 /**
  * GC-allocated Error class
  * JavaScript/TypeScript-compatible error types for exception handling
@@ -15,6 +29,9 @@ protected:
   String _message;
   std::optional<String> _name;
   mutable std::string _what_cache;
+#ifdef GS_GC_MODE
+  detail::KeptError kept_{this};
+#endif
 
 public:
   // Public message field for JavaScript compatibility
@@ -45,6 +62,9 @@ public:
   
   // Thrown again as what it is, however it is being held: each class of the program's overrides this
   [[noreturn]] virtual void gs_raise() const { throw *this; }
+
+  // How large it is as what it is: a class with fields of its own overrides this
+  virtual std::size_t gs_size() const { return sizeof(Error); }
 
   // Virtual destructor for proper cleanup
   virtual ~Error() noexcept = default;
@@ -99,6 +119,19 @@ protected:
     _what_cache = toString().toUtf8();
   }
 };
+
+#ifdef GS_GC_MODE
+namespace detail {
+inline KeptError::KeptError(const Error* error) : error(error) {
+  gc::keep(error, [](const void* kept) {
+    const Error* error = static_cast<const Error*>(kept);
+    const char* from = static_cast<const char*>(dynamic_cast<const void*>(error));
+    return gc::Span{from, from + error->gs_size()};
+  });
+}
+inline KeptError::~KeptError() { gc::forget(error); }
+}  // namespace detail
+#endif
 
 /**
  * TypeError - type-related errors

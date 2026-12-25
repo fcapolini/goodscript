@@ -2,21 +2,15 @@
  * GoodScript GC Runtime Header
  * 
  * Unified header for GC mode compilation.
- * Includes MPS allocator and GC-based runtime types.
+ * Includes the garbage collector and GC-based runtime types.
  */
 
 #pragma once
 
 #define GS_GC_MODE  // Define GS_GC_MODE for conditional compilation
 
-// MPS (Memory Pool System) garbage collector
-#include "allocator.hpp"
-#include "allocator-bump.hpp"  // Fast bump allocator for short-lived objects
-
-// Memory profiling (optional, enabled with -DGS_MEMORY_PROFILE)
-#ifdef GS_MEMORY_PROFILE
-#include "memory-profile.hpp"
-#endif
+// The garbage collector. First: threads started later are made known to it
+#include "collector.hpp"
 
 // GC runtime types (must be included BEFORE common files)
 #include "string.hpp"

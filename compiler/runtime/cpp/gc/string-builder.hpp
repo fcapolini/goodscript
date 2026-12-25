@@ -1,7 +1,7 @@
 #pragma once
 
 #include "string.hpp"
-#include "allocator.hpp"
+#include "collector.hpp"
 #include <cstring>
 #include <algorithm>
 
@@ -41,7 +41,7 @@ private:
         }
         
         // Allocate new buffer
-        char16_t* new_buffer = gc::Allocator::alloc_array<char16_t>(new_capacity);
+        char16_t* new_buffer = static_cast<char16_t*>(gc::allocateAtomic(new_capacity * sizeof(char16_t)));
         
         // Copy existing content
         if (buffer_ && length_ > 0) {

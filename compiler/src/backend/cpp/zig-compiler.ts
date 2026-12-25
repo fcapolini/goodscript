@@ -65,6 +65,17 @@ export interface CompileResult {
   buildTime?: number;
 }
 
+/** How the collector and the runtime's part of it are built */
+const collectorFlags = (target: string | undefined): string[] => [
+  // musl has no getcontext to read the registers with
+  ...(target && /-musl/.test(target) ? ['-DNO_GETCONTEXT'] : []),
+  '-DGC_THREADS', '-DGC_NOT_DLL', '-DGC_BUILTIN_ATOMIC',
+  // references into the middle of an object keep it, as an iterator of a vector is
+  '-DALL_INTERIOR_POINTERS',
+  // what it allocates is data, and macOS on ARM refuses memory that is also code
+  '-DNO_EXECUTE_PERMISSION', '-DUSE_MMAP',
+];
+
 /** What tells zig which machine to build for: nothing, for the one it runs on */
 const targetFlags = (target: string | undefined): string[] => target ? ['-target', target] : [];
 
@@ -86,8 +97,8 @@ export function refusedTarget(
   // The async runtime needs threads
   if (triple?.startsWith('wasm')) return `WebAssembly (${triple}) is not supported`;
   if (mode !== 'gc') return undefined;
-  // The garbage collector (MPS) knows Windows only as Microsoft's compiler builds it,
-  // and for macOS needs headers that only Apple's SDK has
+  // GC mode has not been tried on Windows, and building the collector for macOS
+  // needs headers that only Apple's SDK has
   if (triple ? /-windows\b/.test(triple) : host === 'win32') {
     return 'GC mode is not available for Windows: build with --gsMemory ownership';
   }
@@ -146,7 +157,8 @@ export class ZigCompiler {
 
       // Compile vendored dependencies (cached)
       if (options.mode === 'gc') {
-        await this.compileVendoredDep('mps', vendorDir, options, diagnostics);
+        await this.compileVendoredDep('bdwgc', vendorDir, options, diagnostics);
+        await this.compileCollector(vendorDir);
       }
       
       // Always compile cppcoro when using async/await
@@ -228,10 +240,10 @@ export class ZigCompiler {
     let flags: string[] = ['-O2', '-c'];
 
     switch (name) {
-      case 'mps':
-        sourceFile = path.join(vendorDir, 'mps/src/mps.c');
-        // MPS uses __DATE__ and __TIME__ macros, which Zig treats as non-reproducible
-        flags.push('-Wno-date-time');
+      case 'bdwgc':
+        // All of the collector in one file
+        sourceFile = path.join(vendorDir, 'bdwgc/extra/gc.c');
+        flags.push(`-I${path.join(vendorDir, 'bdwgc/include')}`, '-Wno-everything', ...collectorFlags(this.target));
         // Told a macOS target, zig leaves out the Mach headers its own do not include
         if (this.target && /-macos\b/.test(this.target)) {
           flags.push('-isystem', path.join(await this.macSDK(), 'usr/include'));
@@ -297,6 +309,23 @@ export class ZigCompiler {
     return outputPath;
   }
 
+  /** The part of the runtime that goes with the collector, built once like it */
+  private async compileCollector(vendorDir: string): Promise<void> {
+    // (the runtime is where the vendored code is: next to it)
+    const source = path.join(vendorDir, '..', 'runtime/cpp/gc/collector.cpp');
+    const object = path.join(this.vendorCache(), 'collector.o');
+    const header = path.join(path.dirname(source), 'collector.hpp');
+    if (await this.isCached('collector', object) && await this.isCached('collector-header', object)) return;
+    await this.runZigCXX([
+      ...targetFlags(this.target), '-std=c++20', '-O2', '-w', ...collectorFlags(this.target),
+      // (and for macOS what the collector's own header wants)
+      ...(this.target && /-macos\b/.test(this.target) ? ['-isystem', path.join(await this.macSDK(), 'usr/include')] : []),
+      '-c', source, '-o', object,
+    ]);
+    await this.saveCacheInfo('collector', source);
+    await this.saveCacheInfo('collector-header', header);
+  }
+
   private async compileGeneratedCode(
     options: CompileOptions,
     hasHTTPS: boolean,
@@ -340,9 +369,6 @@ export class ZigCompiler {
 
       // Add include paths
       flags.push('-I', this.buildDir); // For generated headers
-      if (options.mode === 'gc') {
-        flags.push('-I', path.join(this.vendorDir, 'mps/src'));
-      }
       flags.push('-I', path.join(this.vendorDir, 'cpp-httplib')); // For httplib.h
       
       for (const includePath of options.includePaths ?? []) {
@@ -382,7 +408,7 @@ export class ZigCompiler {
 
     // Add vendored dependencies
     if (options.mode === 'gc') {
-      objectFiles.push(path.join(this.vendorCache(), 'mps.o'));
+      objectFiles.push(path.join(this.vendorCache(), 'collector.o'), path.join(this.vendorCache(), 'bdwgc.o'));
     }
     
     // Always link cppcoro when using async/await

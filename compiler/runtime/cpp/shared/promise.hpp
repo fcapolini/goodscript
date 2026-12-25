@@ -60,6 +60,17 @@ struct PromiseState {
   static void reject(const std::shared_ptr<PromiseState>& state, std::exception_ptr why) {
     if (state->status != Status::Pending) return;
     state->status = Status::Rejected;
+#ifdef GS_GC_MODE
+    // The C++ library keeps the message of its own errors where the collector finds no
+    // reference to it, so one that is to be held on to becomes an Error
+    try {
+      std::rethrow_exception(why);
+    } catch (const Error&) {
+    } catch (const std::exception& error) {
+      why = std::make_exception_ptr(Error::wrapping(String(error.what())));
+    } catch (...) {
+    }
+#endif
     state->reason = why;
     if (!state->handled) EventLoop::rejected([state] { return state->handled; }, why);
     state->settled();

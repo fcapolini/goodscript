@@ -178,6 +178,10 @@ inline std::string against(const Url& from, const std::string& location) {
 }
 
 inline Received perform(Sent sent) {
+#ifdef GS_GC_MODE
+  // the library keeps things in thread_local variables. What comes back is C++'s own
+  gc::LibraryMemory memory;
+#endif
   std::string upper = sent.method;
   for (auto& c : upper) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
   if (upper == "GET" || upper == "HEAD" || upper == "POST" || upper == "PUT" || upper == "DELETE" || upper == "OPTIONS") {

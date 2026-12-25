@@ -345,7 +345,7 @@ brew install zig
 # Or use: winget install -e --id zig.zig
 ```
 
-> **Note:** All other dependencies (cppcoro, the MPS garbage collector, PCRE2, cpp-httplib) are bundled with GoodScript and compile automatically. You only need to install Zig, and OpenSSL if programs are to make `https` requests.
+> **Note:** All other dependencies (cppcoro, the Boehm garbage collector, PCRE2, cpp-httplib) are bundled with GoodScript and compile automatically. You only need to install Zig, and OpenSSL if programs are to make `https` requests.
 
 **CLI Examples:**
 
@@ -480,7 +480,7 @@ GoodScript allows developers to **write memory-safe systems code using familiar 
 
 Clean TypeScript, compiled to native code.
 
-### 🎉 Status: Core Pipeline Complete (2090 Compiler Tests Passing)
+### 🎉 Status: Core Pipeline Complete (2097 Compiler Tests Passing)
 
 This is a **clean rewrite** of GoodScript with a proper IR-based compiler architecture.
 
@@ -497,7 +497,7 @@ This is a **clean rewrite** of GoodScript with a proper IR-based compiler archit
 - ✅ Source maps (#line directives for debugging)
 
 **Test Suite:**
-- 2090 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
+- 2097 compiler tests passing, 19 skipped (validator, lowering, ownership, borrow locks, closures, collections, optimizer, codegen, async, filesystem, HTTP/TLS, etc.)
 - 184 standard library tests (@goodscript/core, @goodscript/json, @goodscript/io, @goodscript/http)
 
 **Available on npm:**
@@ -591,7 +591,7 @@ pnpm dev
 - [x] Zig compiler integration
 - [x] Native binary generation
 - [x] Cross-compilation support
-- [x] Vendored dependencies (MPS GC, PCRE2)
+- [x] Vendored dependencies (Boehm GC, PCRE2)
 - [x] Build caching
 - [x] tsconfig.json integration
 

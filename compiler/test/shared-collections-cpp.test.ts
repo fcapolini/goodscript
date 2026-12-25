@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CppHarness, hasCompiler, type Mode } from './helpers/cpp.js';
+import { CppHarness, hasCompiler, type Mode, buildCollector } from './helpers/cpp.js';
 
 /** Declarations, the body of a function, and what it prints */
 const programs: Array<[string, string, string, string[]]> = [
@@ -610,16 +610,12 @@ ${lifetimes}
 }
 `);
     const binary = path.join(dir, 'main');
-    const collector = path.join(dir, 'mps.o');
-    if (mode === 'gc') {
-      execFileSync('cc', ['-w', '-c', path.join(root, 'vendor/mps/src/mps.c'), '-o', collector]);
-    }
     execFileSync('c++', [
-      '-std=c++20', '-w', '-g', '-fsanitize=address',
-      '-I', root, '-I', path.join(root, 'vendor/mps/src'),
-      // runtime/cpp/gc/mps.h finds the vendored header relative to this one
+      // (AddressSanitizer and the collector both want to be operator new)
+      '-std=c++20', '-w', '-g', ...(mode === 'gc' ? [] : ['-fsanitize=address']),
+      '-I', root,
       '-I', path.join(root, 'vendor/cpp-httplib'), file,
-      ...(mode === 'gc' ? [collector] : []), '-o', binary,
+      ...(mode === 'gc' ? buildCollector(dir) : []), '-o', binary,
     ], { stdio: 'pipe' });
     const expected = mode === 'gc'
       ? ['1', '1', '3 7 1']
