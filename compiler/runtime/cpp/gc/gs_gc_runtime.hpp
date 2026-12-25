@@ -18,6 +18,7 @@
 #include "array.hpp"
 #include "../shared/map.hpp"
 #include "../gs_recursive.hpp"
+#include "../gs_fewer.hpp"
 #include "../shared/number.hpp"
 #include "../shared/date.hpp"
 #include "../shared/error.hpp"

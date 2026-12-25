@@ -32,7 +32,8 @@ export type IRType =
   | { kind: 'map'; key: IRType; value: IRType; ownership: Ownership; record?: boolean }
   | { kind: 'set'; element: IRType; ownership: Ownership }
   | { kind: 'promise'; resultType: IRType }
-  | { kind: 'function'; params: IRType[]; returnType: IRType }
+  // (required: how many a call has to give, where the rest may be left out)
+  | { kind: 'function'; params: IRType[]; returnType: IRType; required?: number }
   | { kind: 'union'; types: IRType[] }
   | { kind: 'intersection'; types: IRType[] }
   | { kind: 'typeAlias'; name: string; aliasedType: IRType }

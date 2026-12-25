@@ -43,6 +43,7 @@
 #include "../shared/map.hpp"
 #include "../shared/iterable.hpp"
 #include "../gs_recursive.hpp"
+#include "../gs_fewer.hpp"
 #include "../shared/iterator.hpp"
 #include "../shared/property.hpp"
 #include "../shared/json.hpp"

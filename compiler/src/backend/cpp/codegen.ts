@@ -3859,13 +3859,23 @@ export class CppCodegen {
     return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
   }
 
-  /** The arguments left out of a call of a function that is declared ahead, which has no defaults to say so */
+  /** The arguments left out of a call of a function that is held as a value, which has no defaults to say so */
   private leftOut(call: Extract<IRExpression, { kind: 'call' }>): string[] {
     const { callee } = call;
+    // (with its type, for a closure that takes whatever it is given)
+    const nothing = (type: IRType) => {
+      const held = this.generateCppType(type);
+      return held.endsWith('*') ? 'nullptr' : `${held}{}`;
+    };
+    // (of a function or method the program declares, the declaration says what those are)
+    const isHeld = callee.kind === 'identifier' ? !this.moduleFunctions.has(callee.name) : callee.kind !== 'memberAccess' || !!callee.field;
+    if (isHeld && callee.type.kind === 'function' && callee.type.required !== undefined && callee.type.required <= call.arguments.length) {
+      return callee.type.params.slice(call.arguments.length).map(nothing);
+    }
     const held = callee.kind === 'identifier' && !callee.ofModule ? this.variableTypes.get(callee.name) : undefined;
     if (held?.kind !== 'function' || callee.type.kind !== 'function' || held.params.length !== callee.type.params.length) return [];
     const missing = held.params.slice(call.arguments.length);
-    return missing.every(p => this.isUnionWithNull(p)) ? missing.map(() => '{}') : [];
+    return missing.every(p => this.isUnionWithNull(p)) ? missing.map(nothing) : [];
   }
 
   /** A variable that closures share, and the name the code uses for it */

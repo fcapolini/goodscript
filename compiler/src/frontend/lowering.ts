@@ -2331,7 +2331,7 @@ export class IRLowering {
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
     const value = this.readStep(node, sourceFile) ?? this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
     const guarded = this.asIterable(node,
-      this.asArrayLike(node, this.asShape(node, this.asGuarded(node, value)), sourceFile), sourceFile);
+      this.asArrayLike(node, this.asCallback(node, this.asShape(node, this.asGuarded(node, value))), sourceFile), sourceFile);
     // (an element past the end, returned where nothing may be, is nothing)
     return this.asShown(node, this.returnedMissing(node) ? this.orMissing(node, guarded, sourceFile) : guarded, sourceFile);
   }
@@ -2357,6 +2357,21 @@ export class IRLowering {
         !wanted.fields.every(field => given.some(g => g.name === field.name && g.type.kind === field.type.kind))) return value;
     return expr.object(wanted.fields.map(({ name, type }) =>
       ({ key: name, value: expr.fieldAccess(value, name, type, false) })), wanted);
+  }
+
+  /** A function that is kept somewhere, given where one of more parameters is wanted: it is called with those it has */
+  private asCallback(node: ts.Expression, value: IRExpr): IRExpr {
+    if (value.type.kind !== 'function' || !ts.isIdentifier(node) && !ts.isCallExpression(node) && !ts.isPropertyAccessExpression(node)) return value;
+    if (ts.isPropertyAccessExpression(node) && !((this.symbolOf(node.name as ts.Identifier)?.flags ?? 0) & ts.SymbolFlags.Property)) return value;
+    const context = this.typeChecker.getContextualType(node);
+    const wanted = context && this.typeChecker.getNonNullableType(context).getCallSignatures()[0];
+    const [given] = this.typeChecker.getTypeAtLocation(node).getCallSignatures();
+    // (what the runtime calls, it calls with as many as the function takes)
+    if (!wanted?.declaration || wanted.declaration.getSourceFile().isDeclarationFile || !given ||
+        given.declaration?.parameters.some(p => ts.isParameter(p) && !!p.dotDotDotToken)) return value;
+    const type = this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(context!));
+    if (given.parameters.length >= wanted.parameters.length) return value;
+    return expr.call(expr.variable('gs::fewer', 0, types.function([value.type], type)), [value], type);
   }
 
   /**
@@ -5943,7 +5958,7 @@ export class IRLowering {
     if (ts.isFunctionTypeNode(typeNode)) {
       const params = typeNode.parameters.map(p => this.lowerTypeNode(p.type, sourceFile));
       const returnType = this.lowerTypeNode(typeNode.type, sourceFile);
-      return types.function(params, returnType);
+      return this.functionType(params, returnType, typeNode.parameters);
     }
 
     // { (x: number): number } and { x: number }: the type TypeScript makes of it
@@ -6300,6 +6315,15 @@ export class IRLowering {
     }
   }
 
+  /** A function's type, with room for nothing in the parameters that a call may leave out */
+  private functionType(params: IRType[], returnType: IRType, declared: ReadonlyArray<ts.Declaration | undefined>): IRType {
+    const isOptional = (p: ts.Declaration | undefined) => !!p && ts.isParameter(p) && (!!p.questionToken || !!p.initializer) &&
+      !p.getSourceFile().isDeclarationFile;
+    const required = params.reduce((count, _, i) => isOptional(declared[i]) ? count : i + 1, 0);
+    if (!this.strictNulls || required === params.length) return types.function(params, returnType);
+    return { kind: 'function', params: params.map((p, i) => i < required ? p : optionalOf(p)), returnType, required };
+  }
+
   private convertStructuralType(tsType: ts.Type, visited: Set<ts.Type>): IRType {
     // Check for function types (call signatures)
     const callSignatures = tsType.getCallSignatures();
@@ -6311,7 +6335,7 @@ export class IRLowering {
       });
       const tsReturnType = signature.getReturnType();
       const returnType = this.convertTsTypeToIRType(tsReturnType, visited);
-      return types.function(params, returnType);
+      return this.functionType(params, returnType, signature.getParameters().map(p => p.valueDeclaration));
     }
     
     // Check for Promise types (BEFORE general Object check!)
