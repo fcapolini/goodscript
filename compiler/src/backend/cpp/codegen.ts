@@ -599,6 +599,9 @@ export class CppCodegen {
     const ctorParams = this.constructorParams(cls);
     if (ctorParams) {
       this.emit(`${className}(${this.generateDeclaredParams(ctorParams)});`);
+      if (constructorOf(cls)?.settled) {
+        this.emit(`${className}(${['gs::WithDefaults', ...ctorParams.map(p => this.generateCppParam(p))].join(', ')});`);
+      }
       this.emit('');
     }
     if (this.hierarchy.isExtended(cls)) {
@@ -1013,8 +1016,20 @@ export class CppCodegen {
       }
     }
 
+    const listed = params.map(p => this.generateCppParam(p));
+    if (ctor?.settled) {
+      // Defaults come before the base class and the fields, once: this one works them out, and the other goes on
+      const given = ctor.settled.map(p => `(void)(${this.sanitizeIdentifier(p.name)} = ${this.generateExpression(p.value)}), `);
+      if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
+      this.emit(`${this.classScope(cls)}::${className}(${listed.join(', ')})`);
+      // (in braces, which are worked out from left to right)
+      this.emit(`  : ${className}{(${given.join('')}gs::WithDefaults{}), ${params.map(p =>
+        p.cell ? `gs_arg_${this.sanitizeIdentifier(p.name)}` : this.sanitizeIdentifier(p.name)).join(', ')}} {}`);
+      this.emit('');
+      listed.unshift('gs::WithDefaults');
+    }
     if (cls.typeParams?.length) this.emit(this.templatePrefix(cls).trim());
-    this.emit(`${this.classScope(cls)}::${className}(${params.map(p => this.generateCppParam(p)).join(', ')})`);
+    this.emit(`${this.classScope(cls)}::${className}(${listed.join(', ')})`);
     this.indent++;
     inits.forEach((init, i) => this.emit(`${i === 0 ? ': ' : ', '}${init}`));
     this.indent--;
@@ -3512,7 +3527,7 @@ export class CppCodegen {
     // A shared parameter is copied into its cell under its own name
     // (a lambda's parameter nothing is known of, such as `_` in Array.from({ length }, (_, i) => i))
     const type = this.generateCppType(param.type);
-    if (this.quiet?.isBorrowed(param)) return `const ${type}& ${name}`;
+    if (!param.settled && this.quiet?.isBorrowed(param)) return `const ${type}& ${name}`;
     return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
   }
 

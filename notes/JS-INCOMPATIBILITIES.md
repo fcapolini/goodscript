@@ -58,6 +58,8 @@ This is by design.
 - A `Record` over literal or enum keys is a record like any other: it cannot be given where an object
   type with those properties is expected.
 - An object literal made to implement an interface lists its functions under other names when printed.
+- `super(...)` has to be the first statement of a constructor: a program that runs something before it
+  does not compile.
 
 ## Modules
 

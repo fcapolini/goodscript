@@ -200,6 +200,8 @@ export interface IRMethodSignature {
 export interface IRConstructor {
   params: IRParam[];
   superArgs?: IRExpression[];  // Arguments of a leading super(...) call
+  /** Parameters given their default before the base class and the fields are made, in this order */
+  settled?: Array<{ name: string; value: IRExpression }>;
   body: IRFunctionBody;  // AST-level statements (before SSA conversion)
 }
 
@@ -208,6 +210,7 @@ export interface IRParam {
   type: IRType;
   cell?: boolean; // Shared with a closure that may escape
   optional?: boolean; // The caller may leave it out (`p?: T`, or `p = value`)
+  settled?: boolean; // It is written to, so that it cannot be a reference to what the caller has
 }
 
 /** A variable a closure takes from around it */

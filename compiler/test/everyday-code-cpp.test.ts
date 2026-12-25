@@ -413,6 +413,38 @@ type S = { a: use<Leaf>; n?: number }; const s: S = { a: t.leaves[0] }; console.
 type V = Tree | Leaf; const f = (v: V): number => Object.values(v).length; console.log(f(t), f(t.leaves[0]));
 class One { x: use<Leaf> | null = null; } const o = new One(); o.x = t.leaves[0]; for (const l of Object.values(o)) if (l) console.log(l.n);`,
 
+  'super after a parameter with a default value': `
+class Base { a = 1; } class Der extends Base { constructor(public p: string, private q = 5) { super(); } get g(): number { return this.q; } } console.log(new Der('x').g);`,
+
+  'super after a parameter with a default value (2)': `
+interface Log { say(s: string): void } class Con implements Log { n = 0; say(s: string): void { this.n++; console.log(s, this.n); } } class Svc { constructor(protected log: Log) {} } class Api extends Svc { constructor(log: Log = new Con(), public url: string | null = null) { super(log); log.say('made'); } go(): void { this.log.say('go'); } } const a = new Api(); a.go(); new Api(new Con(), 'u').go(); console.log(a.url === null);
+class P { v = 1; } class Q extends P { constructor(w = 2) { super(); this.v = w; } } class R extends Q { constructor() { super(); } } class R2 extends Q { constructor() { super(5); } } console.log(new Q().v, new R().v, new R2().v); const mk = (o?: number): Q => new Q(o); console.log(mk().v, mk(8).v);`,
+
+  'super given a parameter that has a default or is taken apart': `
+class B { a: number; constructor(a: number) { this.a = a; } } class D extends B { constructor(q = 5) { super(q * 2); console.log(q); } } console.log(new D().a, new D(1).a);`,
+
+  'super given a parameter that has a default or is taken apart (2)': `
+class B { a: number; constructor(a: number) { this.a = a; } } class D extends B { s: number; constructor({ x, y }: { x: number; y: number }) { super(x); this.s = y; } } const d = new D({ x: 1, y: 2 }); console.log(d.a, d.s);`,
+
+  'defaults of a constructor that call something, in order and once': `
+let n = 0; const next = (s: string): number => { n++; console.log(s, n); return n; };
+class B { b = next('b'); constructor(public x: number, public y = next('y')) { console.log('B', x, y); } }
+class D extends B { f = next('f'); constructor(public p = next('p'), private q: number = p + next('q'), r?: string) { super(q, next('arg')); console.log('D', p, q, r ?? 'none', this.f); } sum(): number { return this.q + this.p; } }
+console.log(new D().sum(), new D(10, undefined, 'r').sum()); class DD extends D { z = 1; } console.log(new DD(3).sum());
+class L { items: string[]; constructor(items: string[] = []) { this.items = items; } } class M extends L { same: boolean; constructor(list: string[] = ['a']) { super(list); list.push('b'); this.same = this.items === list; } } const m = new M(); console.log(m.items, m.same);`,
+
+  'super given closures, errors and values of generic classes': `
+class S { constructor(public name: string, public size: number) {} } class T extends S { extra: string; constructor({ name, size }: { name: string; size: number }, k = 2) { super(name + k, size); this.extra = name; } } const t = new T({ name: 'n', size: 4 }); console.log(t.name, t.size, t.extra);
+class F { constructor(public f: () => number) {} } class G extends F { constructor(k = 4) { super(() => k * 2); } } console.log(new G().f(), new G(1).f());
+class NotFound extends Error { constructor(what = 'thing', public code = 404) { super(\`\${what} not found\`); this.name = 'NotFound'; } } try { throw new NotFound(); } catch (e) { if (e instanceof NotFound) console.log(e.message, e.code, e.name); }
+class Box<V> { constructor(public v: V) {} } class NBox extends Box<number> { constructor(v = 7) { super(v); } } console.log(new NBox().v); class Two<V> extends Box<V> { constructor(v: V, public tags: string[] = []) { super(v); } } console.log(new Two('q').tags.length, new Two(1, ['t']).tags);`,
+
+  'the defaults of a constructor and the values of the fields': `
+let n = 0; const next = (): number => ++n; class B { b = next(); } class D extends B { f = next(); q: number; constructor(q = next()) { super(); this.q = q; } } const d = new D(); console.log(d.q, d.b, d.f); class E { f = next(); constructor(public q = next()) {} } const e = new E(); console.log(e.q, e.f);`,
+
+  'the defaults of a constructor and the values of the fields (2)': `
+class A { constructor(public a = 1, public b = a + 1, readonly c = b * 2) { console.log(a, b, c); } } console.log(new A().c, new A(5).b, new A(1, 1).c); let n = 0; const id = (): number => ++n; class U { constructor(public id1 = id(), public id2 = id1 * 10 + id()) {} } const u = new U(); console.log(u.id1, u.id2, n); class W { list: number[] = []; readonly at = id(); constructor(public w = id(), w2 = w + id()) { this.list.push(w, w2); } } const w = new W(); console.log(w.at, w.w, w.list, Object.keys(w)); class K { constructor(private readonly opts: { x: number } = { x: 1 }) {} get x(): number { return this.opts.x; } } console.log(new K().x, new K({ x: 3 }).x);`,
+
   'types of several kinds, written in any order': `
 class H { v: Record<string, number | string>; constructor(v: Record<string, number | string>) { this.v = v; } } console.log(new H({ s: 'x' }).v); const a: (boolean | string | number)[] = ['q', 1, true]; function f(xs: (number | boolean | string)[]): number { xs.push(2); return xs.length; } console.log(f(a), a); class P { n = 1; } class Q { z = 'z'; } const m = new Map<string, Q | P>(); m.set('p', new P()); function g(x: Map<string, P | Q>): string { const v = x.get('p'); return v instanceof P ? 'P' : 'Q'; } console.log(g(m)); const u: (null | string[] | number)[] = [1, ['s'], null]; function h(x: (number | null | string[])[]): string { return JSON.stringify(x); } console.log(h(u)); let w: string | number | undefined; console.log(w); w = 5; console.log(w);`,
 };

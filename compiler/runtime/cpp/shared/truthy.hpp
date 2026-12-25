@@ -66,6 +66,9 @@ template<typename T>
 constexpr bool holdsNothing = std::is_pointer_v<T> || requires(const T& value) { value.has_value(); } ||
   (!std::is_arithmetic_v<T> && !std::is_constructible_v<T, const char*> && requires(const T& value) { value == nullptr; });
 
+/** Tells the constructor that is given its parameters with their defaults from the one that is called */
+struct WithDefaults {};
+
 /** `T | undefined`, for whatever T is: a T that can be nothing needs no optional around it */
 template<typename T>
 using Maybe = std::conditional_t<holdsNothing<T>, T, std::optional<T>>;

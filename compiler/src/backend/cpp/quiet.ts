@@ -146,7 +146,7 @@ export class Quiet {
     for (const m of classes.flatMap(c => c.methods)) add(`m ${m.name}`, m.body, { locals: own(m) }, suspends(m));
     for (const cls of classes) {
       const made = constructorOf(cls);
-      add(`new ${cls.name}`, [cls.fields.map(f => f.initializer), cls.errorName, made?.superArgs, made?.body.statements],
+      add(`new ${cls.name}`, [cls.fields.map(f => f.initializer), cls.errorName, made?.superArgs, made?.settled?.map(p => p.value), made?.body.statements],
         { locals: made ? own(made) : new Set(), making: true });
       if (cls.extends && this.classes.has(cls.extends)) runs.get(`new ${cls.name}`)?.add(`new ${cls.extends}`);
     }

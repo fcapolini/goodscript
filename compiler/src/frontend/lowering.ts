@@ -9,7 +9,7 @@ import { bundleModules, type Segment } from './bundle.js';
 import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, recordValue, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
-import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
+import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
 import {
@@ -114,6 +114,16 @@ const OF_TYPEOF: Record<string, (t: IRType) => boolean> = {
   object: t => ['class', 'interface', 'struct', 'array', 'map', 'set', 'tuple', 'regexp'].includes(t.kind),
   function: t => t.kind === 'function',
 };
+
+/** Does an expression come to the same whenever it is worked out, and do nothing else? A call may not, nor a new object */
+function isPlain(node: ts.Node): boolean {
+  const isWrite = ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+  return !(isWrite || ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node) ||
+    ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node) || ts.isFunctionLike(node) || ts.isPostfixUnaryExpression(node) ||
+    ts.isPrefixUnaryExpression(node) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) &&
+    !ts.forEachChild(node, child => !isPlain(child));
+}
 
 function isUnknown(type: ts.Type): boolean {
   return !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
@@ -1050,7 +1060,7 @@ export class IRLowering {
     const fields: IRField[] = [];
     const parameterFields: IRField[] = [];
     const methods: Array<{ name: string; params: { name: string; type: IRType }[]; returnType: IRType; body: IRFunctionBody; isStatic: boolean; accessor?: string }> = [];
-    let constructor: { params: { name: string; type: IRType }[]; body: IRFunctionBody; superArgs?: IRExpression[] } | undefined = undefined;
+    let constructor: IRConstructor | undefined = undefined;
 
     for (const member of node.members) {
       if (ts.isPropertyDeclaration(member)) {
@@ -1076,18 +1086,18 @@ export class IRLowering {
         fields.push({ name: fieldName, type: fieldType, isReadonly, isOptional, initializer });
       } else if (ts.isConstructorDeclaration(member)) {
         const params = this.lowerParams(member, sourceFile);
-        const body = member.body ? this.lowerFunctionBody(member.body, sourceFile) : this.builder.functionBody([]);
-
         // A leading super(...) becomes the base class initializer
-        let superArgs: IRExpression[] | undefined;
         const first = member.body?.statements[0];
-        if (first && ts.isExpressionStatement(first) && ts.isCallExpression(first.expression) &&
-            first.expression.expression.kind === ts.SyntaxKind.SuperKeyword) {
-          superArgs = this.lowerCallArguments(first.expression, sourceFile)
-            .map(arg => this.convertExprToExpression(arg));
-          body.statements.shift();
-        }
-        constructor = { params, body, superArgs };
+        const made = first && ts.isExpressionStatement(first) && ts.isCallExpression(first.expression) &&
+          first.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? first.expression : undefined;
+        const body = member.body ? this.lowerFunctionBody(member.body, sourceFile, made && first) : this.builder.functionBody([]);
+        const outer = new Map(this.declaredVariables);
+        const superArgs = made && this.withParameters(member, member.parameters.length, made.arguments, sourceFile,
+          () => this.lowerCallArguments(made, sourceFile));
+        const settled = this.settledParameters(member, sourceFile);
+        this.declaredVariables = outer;
+        for (const { name } of settled) params.find(p => p.name === name)!.settled = true;
+        constructor = { params, body, superArgs, ...(settled.length > 0 && { settled }) };
 
         // constructor(public x: T) declares a field and assigns it
         member.parameters.forEach((p, i) => {
@@ -1097,14 +1107,20 @@ export class IRLowering {
           if (p.initializer && ts.isIdentifier(p.name)) {
             name = p.name.text;
             type = this.declaredParamType(p, sourceFile);
-            initializer = this.convertExprToExpression(this.defaultedValue(p, type, sourceFile));
+            // (one that comes after the fields is given its value by the body)
+            if (!this.defaultsAfterFields(member)) {
+              const declared = new Map(this.declaredVariables);
+              [initializer] = this.withParameters(member, i, [p.initializer], sourceFile,
+                () => [this.defaultedValue(p, type, sourceFile)]);
+              this.declaredVariables = declared;
+            }
           }
           parameterFields.push({
             name,
             type,
             isReadonly: p.modifiers?.some(m => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false,
             isOptional: !!p.questionToken,
-            initializer: initializer ?? { kind: 'identifier', name, type },
+            initializer: initializer ?? (p.initializer ? undefined : { kind: 'identifier', name, type }),
           });
         });
       } else if (ts.isMethodDeclaration(member)) {
@@ -1230,18 +1246,72 @@ export class IRLowering {
     return types.class(node.name!.text, Ownership.Own);
   }
 
-  private parameterPrologue(owner: ts.SignatureDeclaration, sourceFile: ts.SourceFile): IRStatement[] {
+  /**
+   * What is worked out before the body of a constructor runs, such as the arguments of super(...):
+   * a parameter that has a default, or is a pattern, is not a variable there yet
+   */
+  private withParameters(owner: ts.ConstructorDeclaration, count: number, nodes: readonly ts.Node[], sourceFile: ts.SourceFile,
+                         lower: () => IRExpr[]): IRExpression[] {
+    const taken = (declaration: ts.Node | undefined): boolean => !!declaration && declaration !== owner &&
+      (ts.isParameter(declaration) && declaration.parent === owner ? !!declaration.initializer || !ts.isIdentifier(declaration.name)
+        : ts.isBindingElement(declaration) || ts.isObjectBindingPattern(declaration) || ts.isArrayBindingPattern(declaration)
+          ? taken(declaration.parent) : false);
+    const mentions = (node: ts.Node): boolean =>
+      ts.isIdentifier(node) && taken(this.symbolOf(node)?.valueDeclaration) || !!ts.forEachChild(node, mentions);
+    const prologue = nodes.map(mentions).some(m => m) ? this.parameterPrologue(owner, sourceFile, count) : [];
+    return lower().map((value, i) => {
+      if (prologue.length === 0 || nodes[i] && !mentions(nodes[i])) return this.convertExprToExpression(value);
+      // (what an arrow function gives is not in its own type)
+      const type = value.type.kind === 'function' && nodes[i] ? this.inferType(nodes[i]) : value.type;
+      return this.convertExprToExpression(this.immediately([...prologue, stmts.return(this.convertExprToExpression(value))], type));
+    });
+  }
+
+  /**
+   * The parameters of a constructor whose default may be told apart when it is worked out twice, or
+   * later than it should be: a call, or a new object. The others are written wherever they are read
+   */
+  private settledParameters(owner: ts.ConstructorDeclaration, sourceFile: ts.SourceFile): Array<{ name: string; value: IRExpression }> {
+    const defaulted = owner.parameters.filter(p => p.initializer && ts.isIdentifier(p.name));
+    if (defaulted.every(p => isPlain(p.initializer!)) || this.defaultsAfterFields(owner)) return [];
+    return defaulted.map(p => ({
+      name: defaultedName((p.name as ts.Identifier).text),
+      value: this.withParameters(owner, owner.parameters.indexOf(p), [p.initializer!], sourceFile,
+        () => [this.defaultedValue(p, this.declaredParamType(p, sourceFile), sourceFile)])[0],
+    }));
+  }
+
+  /**
+   * A class that extends nothing makes its fields before it works out the defaults of its constructor,
+   * which matters when both do something. (One that extends another has its defaults first)
+   */
+  private defaultsAfterFields(owner: ts.SignatureDeclaration): boolean {
+    return ts.isConstructorDeclaration(owner) &&
+      !owner.parent.heritageClauses?.some(c => c.token === ts.SyntaxKind.ExtendsKeyword) &&
+      owner.parameters.some(p => p.initializer && !isPlain(p.initializer)) &&
+      owner.parent.members.some(m => ts.isPropertyDeclaration(m) && !!m.initializer && !isPlain(m.initializer) &&
+        !m.modifiers?.some(x => x.kind === ts.SyntaxKind.StaticKeyword));
+  }
+
+  /** With `before`, that of the parameters before it, where the object has no fields yet */
+  private parameterPrologue(owner: ts.SignatureDeclaration, sourceFile: ts.SourceFile, before?: number): IRStatement[] {
     const statements: IRStatement[] = [];
     {
-      owner.parameters.forEach((p, i) => {
+      owner.parameters.slice(0, before).forEach((p, i) => {
         if (p.initializer && ts.isIdentifier(p.name)) {
           const type = this.declaredParamType(p, sourceFile);
           // (a parameter property's default is evaluated once, for the field, which is read here)
-          const value = ts.isParameterPropertyDeclaration(p, owner)
-            ? expr.fieldAccess(expr.variable('this', 0, this.classType(owner.parent as ts.ClassLikeDeclaration)), p.name.text, type)
-            : this.defaultedValue(p, type, sourceFile);
+          const isField = before === undefined && ts.isParameterPropertyDeclaration(p, owner);
+          const field = isField
+            ? expr.fieldAccess(expr.variable('this', 0, this.classType(owner.parent as ts.ClassLikeDeclaration)), p.name.text, type) : undefined;
+          const late = !!field && this.defaultsAfterFields(owner);
+          const value = field && !late ? field : this.defaultedValue(p, type, sourceFile);
           this.declaredVariables.set(p.name.text, type);
           statements.push(stmts.variableDeclaration(p.name.text, type, this.convertExprToExpression(value), true));
+          if (late) {
+            statements.push(stmts.expressionStatement(this.convertExprToExpression(
+              expr.binary(BinaryOp.Assign, field, expr.variable(p.name.text, 0, type), type))));
+          }
           return;
         }
         if (ts.isIdentifier(p.name)) return;
@@ -1255,7 +1325,7 @@ export class IRLowering {
   /**
    * Lower a function body to AST-level IR statements
    */
-  private lowerFunctionBody(node: ts.Block, sourceFile: ts.SourceFile): IRFunctionBody {
+  private lowerFunctionBody(node: ts.Block, sourceFile: ts.SourceFile, without?: ts.Statement): IRFunctionBody {
     const statements: IRStatement[] = [];
     
     const owner = node.parent;
@@ -1269,7 +1339,7 @@ export class IRLowering {
     }
     if (owner && ts.isFunctionLike(owner)) statements.push(...this.parameterPrologue(owner, sourceFile));
 
-    statements.push(...this.lowerStatements(node.statements));
+    statements.push(...this.lowerStatements(without ? node.statements.filter(s => s !== without) : node.statements));
     this.declaredVariables = outer;
 
     return this.builder.functionBody(statements);
@@ -4975,6 +5045,9 @@ export class IRLowering {
         ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'String' &&
         this.symbolOf(node.expression.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
       return this.lowerStringRaw(node, sourceFile);
+    }
+    if (node.expression.kind === ts.SyntaxKind.SuperKeyword) {
+      this.unsupported(node, sourceFile, 'super(...) has to be the first statement of a constructor');
     }
     const ownAsked = this.ownPropertyAsked(node);
     if (ownAsked) return this.lowerHas(node, ownAsked[1], ownAsked[0], true, sourceFile);

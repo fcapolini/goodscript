@@ -22,6 +22,7 @@ describe('Expressions the compiler cannot translate', () => {
     ['hasOwn of one of several types, by a name only known when it runs', 'function f(v: { a: number } | number[], k: string): boolean { return Object.hasOwn(v, k); }', 'needs the property name written as a string'],
     ['a list written to one of several records that hold it differently', 'function f(r: Record<string, string[]> | Record<string, (string | number)[]>, k: string): void { r[k] = ["a"]; }', 'of the same type in each'],
     ['an element of one of several types, one of them a tuple', 'function f(v: [number, string] | string[]): void { console.log(v[0]); }', 'needs each to be an array, a record or a string'],
+    ['super after another statement', 'class B { constructor(public a: number) {} } class D extends B { constructor(x: number) { const y = x + 1; super(y); } } console.log(new D(1).a);', 'super(...) has to be the first statement of a constructor'],
     ['Intl', 'const f = new Intl.NumberFormat("en-US");', 'there is no Intl'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);
