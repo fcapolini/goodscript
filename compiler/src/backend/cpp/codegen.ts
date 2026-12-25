@@ -3519,7 +3519,8 @@ export class CppCodegen {
     const held = this.generateCppType(type);
     // (f?.(x) of a function that gives nothing: the else is the absent call)
     if (held === 'void' && whenFalse === 'nullptr') return `(${condition} ? (void)(${whenTrue}) : (void)0)`;
-    if (this.isOptionalText(held) || held.startsWith('gs::Union<')) {
+    // (two closures are of two types, whatever they take and give)
+    if (this.isOptionalText(held) || held.startsWith('gs::Union<') || held.startsWith('std::function<')) {
       // (not every std::optional can be made from nullptr: the absent one is made from nothing)
       const made = (value: string) => value === 'nullptr' && this.isOptionalText(held) ? `${held}()` : `${held}(${value})`;
       return `(${condition} ? ${made(whenTrue)} : ${made(whenFalse)})`;

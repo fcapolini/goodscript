@@ -4079,7 +4079,7 @@ export class IRLowering {
     // (nor what one gives that sometimes returns nothing)
     const isGenerator = !ts.isArrowFunction(node) && !!node.asteriskToken;
     const saysType = !!self || isAsync || isGenerator || !node.type && (this.endsUndefined(node) || this.returnsBare(node) || hasFinally(node.body) || isInCircle(node, this.typeChecker) ||
-      isUsedAhead(node, this.typeChecker));
+      isUsedAhead(node, this.typeChecker) || this.givesFunctions(node));
     // x => x, where x is only ever null or undefined, still gives a value
     const given = ts.isArrowFunction(node) && !node.type && ts.isIdentifier(node.body) && node.body.text !== 'undefined' &&
       isNothing(this.typeChecker.getTypeAtLocation(node.body));
@@ -5480,6 +5480,9 @@ export class IRLowering {
           if (!mapper) return this.newArray(length, types.array(types.number()), sourceFile);
           const places = this.newArray(length, types.array(types.number()), sourceFile);
           const lowered = this.lowerExpr(mapper, sourceFile);
+          // (the element there is not yet is one of those places: `auto` for it makes a template of the
+          // closure, and clang then loses a closure that it gives)
+          if (lowered.kind === 'lambda' && lowered.params[0]) lowered.params[0].type = types.number();
           return expr.call(expr.fieldAccess(places, 'map', types.function([lowered.type], arrayType), false), [lowered], arrayType);
         }
         const source = this.walked(node.arguments[0], this.lowerExpr(node.arguments[0], sourceFile));
@@ -6313,6 +6316,29 @@ export class IRLowering {
     } finally {
       visited.delete(tsType);
     }
+  }
+
+  /**
+   * Does a closure give others, which C++ has a type of its own for each of: to something that keeps
+   * them, as `xs.map(x => () => x)` does, or one of several? (`a => b => a + b` can stay as it is)
+   */
+  private givesFunctions(node: Closure): boolean {
+    if (!node.body || ts.isFunctionDeclaration(node)) return false;
+    const signature = this.typeChecker.getSignatureFromDeclaration(node);
+    const given = signature && this.typeChecker.getReturnTypeOfSignature(signature);
+    if (!given || given.getCallSignatures().length === 0) return false;
+    let place: ts.Node = node;
+    while (ts.isParenthesizedExpression(place.parent)) place = place.parent;
+    if (ts.isCallExpression(place.parent) && place.parent.expression !== place) return true;
+    const returned: ts.Expression[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isReturnStatement(n) && n.expression) returned.push(n.expression);
+      if (!ts.isFunctionLike(n) && !ts.isClassLike(n)) ts.forEachChild(n, visit);
+    };
+    if (ts.isBlock(node.body)) visit(node.body);
+    else returned.push(node.body);
+    const isOne = (e: ts.Expression): boolean => ts.isParenthesizedExpression(e) ? isOne(e.expression) : !ts.isConditionalExpression(e);
+    return returned.length > 1 || !returned.every(isOne);
   }
 
   /** A function's type, with room for nothing in the parameters that a call may leave out */
