@@ -57,6 +57,8 @@ This is by design.
   async function holds while it waits for a promise that nothing can settle any more.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as,
   not those a subclass adds. (Held as an `object`, it lists them all.)
+- `k in record` finds only its entries: `'toString' in record` is `false`, where JavaScript also finds
+  what every object has.
 - A `Record` over literal or enum keys is a record like any other: it cannot be given where an object
   type with those properties is expected.
 - An object literal made to implement an interface lists its functions under other names when printed.

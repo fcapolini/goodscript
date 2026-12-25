@@ -17,6 +17,10 @@ describe('Expressions the compiler cannot translate', () => {
     ['yield* inside an expression', 'function* g(): Generator<number> { const r = yield* h(); } function* h(): Generator<number> { yield 1; }', 'yield* h()'],
     ['a union that holds itself through arrays only', 'type Json = number | string | Json[];', 'write it as a class'],
     ['an interface that extends another and holds itself', 'interface A { a: number } interface N extends A { next?: N }', 'write it as a class'],
+    ['hasOwn of the name of an error', 'const e = new Error("x"); console.log(Object.hasOwn(e, "name"));', 'whether an error has a name of its own is not known'],
+    ['hasOwn of a method of an interface', 'interface I { m(): void } function f(i: I): boolean { return Object.hasOwn(i, "m"); }', 'whether a method is its own'],
+    ['hasOwn of one of several types, by a name only known when it runs', 'function f(v: { a: number } | number[], k: string): boolean { return Object.hasOwn(v, k); }', 'needs the property name written as a string'],
+    ['reading a key of one of several records', 'function f(r: Record<string, number> | Record<string, string>, k: string): string { return String(r[k]); }', 'find out which it is first'],
     ['Intl', 'const f = new Intl.NumberFormat("en-US");', 'there is no Intl'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

@@ -172,6 +172,101 @@ class A { n: number | null = null; o?: number; constructor(public p: string) {} 
 console.log(Object.hasOwn(c, 'n'), Object.hasOwn(c, 'm'), Object.hasOwn(c, 'o'), Object.hasOwn(c, 'g'), Object.hasOwn(c, 'zz'), Object.hasOwn(b, 'y'), Object.hasOwn(b, 'z'), 'z' in b, 'y' in b, Object.hasOwn(c, 'p'), c.hasOwnProperty('n'), Object.hasOwn(c, 'toString'), 'toString' in c, 'q' in b);
 interface I { a: number | null; b?: string; u: string | undefined } const i: I = { a: null, u: undefined }; console.log(Object.hasOwn(i, 'a'), Object.hasOwn(i, 'b'), Object.hasOwn(i, 'u'), Object.hasOwn(i, 'nope')); i.b = 'now'; console.log(Object.hasOwn(i, 'b'), 'b' in i); const ob: object = i; console.log(Object.hasOwn(ob, 'a'), Object.hasOwn(ob, 'z')); const oc: object = c; console.log(Object.hasOwn(oc, 'n'), Object.hasOwn(oc, 'm'), 'm' in oc);
 console.log(Object.hasOwn([1], 'length'), Object.hasOwn([1], 'push'), 'push' in [1], Object.hasOwn(new Map<string, number>(), 'size')); let made = 0; function mk(): I { made++; return { a: 1, u: 'x' }; } console.log('a' in mk(), Object.hasOwn(mk(), 'a'), 'b' in mk(), made); class Own { hasOwnProperty(k: string): boolean { return k === 'mine'; } } console.log(new Own().hasOwnProperty('mine'), new Own().hasOwnProperty('x')); if ('y' in b) console.log('narrowed');`,
+
+  'in and hasOwn, asked of one of several object types': `
+interface X { kind: 'x'; a: number; o?: string } interface Y { kind: 'y'; b: string }
+const xs: (X | Y)[] = [{ kind: 'x', a: 1 }, { kind: 'x', a: 1, o: 'o' }, { kind: 'y', b: 'b' }];
+for (const v of xs) { console.log(Object.hasOwn(v, 'a'), v.hasOwnProperty('b'), Object.hasOwn(v, 'o'), Object.prototype.hasOwnProperty.call(v, 'kind'), Object.hasOwn(v, 'none')); if ('o' in v) console.log(v.a, v.o); else console.log(v.kind); }`,
+
+  'in, asked of an optional field of one of several object types': `
+interface X { kind: 'x'; a: number; o?: string } interface Y { kind: 'y'; b: string } class P { n = 1; m(): void {} } class Q { z = 'z'; } class QQ extends Q { w = 2; }
+const xs: (X | Y)[] = [{ kind: 'x', a: 1 }, { kind: 'x', a: 1, o: 'o' }, { kind: 'y', b: 'b' }]; for (const v of xs) console.log('a' in v, 'b' in v, 'o' in v, 'kind' in v);`,
+
+  'in and hasOwn, asked of one of several classes, or of one that extends it': `
+class P { n = 1; m(): void {} get g(): number { return 1; } } class Q { z = 'z'; o?: number; } class QQ extends Q { w = 2; k(): void {} }
+const ps: (P | Q)[] = [new P(), new Q(), new QQ()];
+for (const v of ps) console.log(Object.hasOwn(v, 'n'), Object.hasOwn(v, 'z'), Object.hasOwn(v, 'w'), Object.hasOwn(v, 'm'), Object.hasOwn(v, 'g'), Object.hasOwn(v, 'o'), Object.hasOwn(v, 'k'), 'k' in v, 'g' in v, 'toString' in v);`,
+
+  'in and hasOwn, asked of an object, an array or a record': `
+interface X { a: number }
+const vs: (X | number[] | Record<string, number>)[] = [{ a: 1 }, [1, 2], { q: 1 }];
+for (const v of vs) console.log(Object.hasOwn(v, 'a'), Object.hasOwn(v, 'length'), Object.hasOwn(v, 'q'), Object.hasOwn(v, '1'), '0' in v);`,
+
+  'in and hasOwn, asked of one of two records': `
+type R = Record<string, number> | Record<string, string>; const f = (r: R, k: string): string => \`\${k in r} \${Object.hasOwn(r, k)}\`; const n: Record<string, number> = { a: 1 }; const s: Record<string, string> = { b: 'b' }; console.log(f(n, 'a'), f(n, 'b'), f(s, 'a'), f(s, 'b'));`,
+
+  'in and hasOwn, asked of one of several types that is made or awaited there': `
+class A { a = 1; } class B { b = 2; c?: string; } let made = 0; const make = (i: number): A | B => { made++; return i ? new A() : new B(); };
+console.log(Object.hasOwn(make(0), 'a'), Object.hasOwn(make(1), 'a'), 'b' in make(0), 'zz' in make(1), made);
+async function later(i: number): Promise<A | B> { return make(i); } async function run(): Promise<void> { console.log(Object.hasOwn(await later(1), 'a'), 'b' in (await later(1)), made); } run();`,
+
+  'in and hasOwn, asked of one of two generic classes': `
+class Box<T> { constructor(public item: T) {} } class SBox extends Box<string> { extra = 1; } const bs: (Box<number> | Box<string>)[] = [new Box(1), new Box('x'), new SBox('y')]; for (const b of bs) console.log(Object.hasOwn(b, 'item'), Object.hasOwn(b, 'extra'), 'item' in b);`,
+
+  'hasOwn, asked of a class or one of the library': `
+class A { a = 1; } class B { b = 2; } function f(v: A | Map<string, number> | Set<number> | Date | RegExp | Error | null): string { if (v === null) return 'null'; return [Object.hasOwn(v, 'a'), Object.hasOwn(v, 'size'), 'size' in v, Object.hasOwn(v, 'message'), Object.hasOwn(v, 'lastIndex'), 'getTime' in v].join(); }
+console.log(f(new A()), f(new Map()), f(new Set()), f(new Date(0)), f(/a/), f(new Error('m')), f(null)); class H { v: A | B = new A(); w: A | B | undefined; } const h = new H(); h.w = new B(); console.log(Object.hasOwn(h.v, 'a'), Object.hasOwn(h.v, 'b'), Object.hasOwn(h.w, 'b'), h.w !== undefined && 'a' in h.w);`,
+
+  'in, asked of one of two interfaces that classes implement': `
+interface I { a: number } class C implements I { a = 1; w = 2; m(): void {} } interface J { b: number } class D implements J { b = 1; w = 2; } function f(v: I | J): string { return ['a' in v, 'b' in v, 'w' in v, Object.hasOwn(v, 'w'), Object.hasOwn(v, 'm'), 'm' in v].join(); } console.log(f(new C()), f(new D()), f({ a: 1 }));`,
+
+  'in, which tells which of two interfaces an object is': `
+interface S { area(): number; name: string } interface T { tag: string; run(): string } class Sq implements S { name = 'sq'; constructor(private s: number) {} area(): number { return this.s * this.s; } } class Tt implements T { tag = 't'; run(): string { return 'r'; } }
+function f(v: S | T): string { return 'area' in v ? \`\${v.name} \${v.area()}\` : v.run(); } console.log(f(new Sq(2)), f(new Tt()), f({ name: 'lit', area: () => 7 }), f({ tag: 'x', run() { return 'lit run'; } }));`,
+
+  'in, asked of a class, for what only some that extend it have': `
+class Base { a = 1; } class Mid extends Base { m = 1; } class Low extends Mid { constructor(public low: number) { super(); } get g(): number { return 1; } } class Other { a2 = 1; low = 0; }
+const vs: (Base | Other)[] = [new Base(), new Mid(), new Low(3), new Other()]; for (const v of vs) console.log('low' in v, Object.hasOwn(v, 'low'), 'm' in v, 'g' in v, Object.hasOwn(v, 'g'), 'nobody' in v);`,
+
+  'in and hasOwn, asked of an interface, for what it says an object may have': `
+interface A { x: number; o?: string } class C implements A { x = 1; static s(): number { return 1; } } class D implements A { x = 2; o?: string; } function f(a: A): string { return ['o' in a, Object.hasOwn(a, 'o'), 's' in a].join(); } const d = new D(); console.log(f(new C()), f(d), f({ x: 1 }), f({ x: 1, o: 'o' })); d.o = 'set'; console.log(f(d), d, JSON.stringify(d)); const z: object = new C(); console.log('s' in z, C.s());`,
+
+  'hasOwn, asked of a type parameter': `
+function f<T extends object>(o: T): boolean { return Object.hasOwn(o, 'a'); } console.log(f({ a: 1 }), f({ b: 1 }));`,
+
+  'in and hasOwn, asked of a place in an array': `
+const xs = [1, 2]; console.log('0' in xs, '5' in xs, Object.hasOwn(xs, '1'), Object.hasOwn(xs, '2'));`,
+
+  'hasOwn, asked of an error and a RegExp': `
+const e = new Error('x'); console.log(Object.hasOwn(e, 'message'), Object.hasOwn(e, 'stack'), 'name' in e); const r = /a/g; console.log(Object.hasOwn(r, 'lastIndex'), Object.hasOwn(r, 'source'));`,
+
+  'in and hasOwn, asked of what is awaited': `
+async function f(): Promise<number[]> { return [1]; } async function g(): Promise<void> { console.log(Object.hasOwn(await f(), 'length'), 'length' in (await f())); } g();`,
+
+  'object literals that are one of several types, with fields left out': `
+type Msg = { type: 'text'; body: string; reply?: number } | { type: 'join'; who: string } | { type: 'pos'; at: { x: number; y?: number } };
+const q: Msg[] = []; q.push({ type: 'text', body: 'hi' }); q.push({ type: 'text', body: 'yo', reply: 0 }); q.push({ type: 'join', who: 'me' }, { type: 'pos', at: { x: 1 } }); const send = (m: Msg): string => 'reply' in m ? \`re \${m.reply}\` : m.type; const one: Msg = { type: 'pos', at: { x: 1, y: 2 } };
+console.log(q.map(send).join(), send(one), JSON.stringify(q)); class Hold { m: Msg = { type: 'join', who: 'a' }; last?: Msg; } const h = new Hold(); h.last = { type: 'text', body: 'b' }; console.log(Object.hasOwn(h.m, 'who'), Object.hasOwn(h.last, 'reply')); const { who } = { who: 1 }; console.log(who); function opt(m?: Msg): string { return m && 'body' in m ? m.body : '-'; } console.log(opt(), opt(h.last), opt(h.m));`,
+
+  'object literals that are a record among several types': `
+type V = { a: number } | Record<string, number> | Record<string, string[]>; function mk(i: number): V { if (i === 0) return { a: 1 }; if (i === 1) return { q: 1, r: 2 }; return { l: ['x'] }; }
+let v: V = mk(0); console.log(JSON.stringify(v)); v = { z: 9 }; console.log(JSON.stringify(v), 'z' in v); for (const i of [0, 1, 2]) console.log(JSON.stringify(mk(i)), 'q' in mk(i), Object.hasOwn(mk(i), 'l'));`,
+
+  'in and hasOwn, asked of what a call gives, and a key that a call gives': `
+interface Opt { x?: number; y?: number } type OptOr = Opt | Record<string, string>; const e: OptOr = {}; console.log('x' in e, JSON.stringify(e)); let log = ''; const key = (): string => { log += 'k'; return 'b'; }; const get = (): Record<string, number> | Record<string, string> => { log += 'g'; return { b: 'x' }; }; console.log(key() in get(), log.length, Object.hasOwn(get(), key()), log.length);`,
+
+  'one of several maps, sets or tuples': `
+const m: Map<string, number> | Map<number, string> = new Map([[1, 'a']]); console.log(m.size); class K { v: Set<string> | Set<number>; constructor(n: boolean) { if (n) this.v = new Set([1]); else this.v = new Set(['a']); } } console.log(new K(true).v.size, 'size' in new K(false).v);
+const tuple: [number, string] | { a: number } = [1, 'x']; console.log(JSON.stringify(tuple)); function t(v: [number, string] | { a: number }): string { return [Object.hasOwn(v, '0'), Object.hasOwn(v, '2'), 'a' in v, Object.hasOwn(v, 'length')].join(); } console.log(t([1, 'x']), t({ a: 1 }));`,
+
+  'the size or length of one of several types': `
+function f(m: Map<string, number> | Set<string>): string { return \`\${m.size}\`; } console.log(f(new Map([['a', 1]])), f(new Set(['b']))); function h(m: string | number[]): number { return m.length; } console.log(h('abc'), h([1]));`,
+
+  'an object known by its interface, written out': `
+interface A { x: number; o?: string } interface B extends A { y: number } interface G<T> { item: T } class C implements B { x = 1; y = 2; z = 3; } class D implements A, G<string> { x = 5; item = 'i'; }
+function show(a: A): void { console.log(a, JSON.stringify(a), 'y' in a, 'item' in a, 'z' in a); } function g(b: G<string>): void { console.log(b); console.log(JSON.stringify([b])); } show(new C()); show(new D()); g(new D()); const list: A[] = [new C(), new D()]; console.log(list); console.log(JSON.stringify({ list }));`,
+
+  'optional fields of an interface, of a class that does or does not declare them': `
+interface A { x: number; o?: string } class C implements A { x = 1; } class D implements A { x = 2; o?: string; } const c = new C(); console.log(c, new D(), JSON.stringify(c), JSON.stringify(new D())); const o: object = c; console.log(Object.keys(o).join(), 'o' in c, 'o' in new D());`,
+
+  'an object known by its interface, as text': `
+interface A { x: number } class C implements A { x = 1; toString(): string { return 'I am C'; } } class D implements A { x = 2; } function f(a: A): string { return \`\${a}\`; } console.log(f(new C()), f(new D()));`,
+
+  'an object known by its base class, as text': `
+class B { x = 1; } class C extends B { toString(): string { return 'I am C'; } } function f(a: B): string { return \`\${a}\`; } console.log(f(new C()), f(new B())); const bs: B[] = [new C(), new B()]; console.log(bs.join());`,
+
+  'errors and classes with a toString, as text': `
+class MyErr extends Error { code = 1; } class Sub extends MyErr { constructor(m: string) { super(m); this.name = 'Sub'; } } function f(e: MyErr): string { return \`\${e}\`; } console.log(f(new MyErr('m')), f(new Sub('s')), \`\${new Sub('t')}\`, String(new MyErr('u'))); class T { toString(): string { return 'T'; } } class U extends T { } class W extends U { toString(): string { return 'W' + super.toString(); } } const ts: T[] = [new T(), new U(), new W()]; console.log(ts.join(), \`\${ts[2]}\`); const n: T | null = ts.length > 5 ? ts[0] : null; console.log(\`\${n}\`); const o: object = ts[2]; console.log(\`\${o}\`);`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };

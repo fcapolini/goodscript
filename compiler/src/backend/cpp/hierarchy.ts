@@ -12,6 +12,9 @@ import type { IRClassDecl, IRInterfaceDecl, IRModule, IRParam, IRMethodSignature
 
 type TypeDecl = IRClassDecl | IRInterfaceDecl;
 
+/** A field, which an object may not have if its interface says so (optional), or if its class does (isOptional) */
+type AnyField = { name: string; type: IRType; optional?: boolean; isOptional?: boolean };
+
 export class Hierarchy {
   private types = new Map<string, TypeDecl>();
   private extended = new Set<string>();
@@ -70,13 +73,14 @@ export class Hierarchy {
   }
 
   /** Every field of a class, the inherited ones first, each once */
-  allFields(decl: TypeDecl): Array<{ name: string; type: IRType }> {
-    const seen = new Map<string, { name: string; type: IRType }>();
+  allFields(decl: TypeDecl): AnyField[] {
+    const seen = new Map<string, AnyField>();
     for (const name of this.bases(decl)) {
       for (const field of this.allFields(this.types.get(name)!)) if (!seen.has(field.name)) seen.set(field.name, field);
     }
     for (const field of decl.kind === 'class' ? decl.fields : decl.properties) {
-      if (!seen.has(field.name)) seen.set(field.name, field);
+      // (a class that declares what its interface says it may have has it: only its place is that one's)
+      if (decl.kind === 'class' || !seen.has(field.name)) seen.set(field.name, field);
     }
     return [...seen.values()];
   }
@@ -85,6 +89,13 @@ export class Hierarchy {
   allMethods(decl: TypeDecl): string[] {
     const inherited = this.bases(decl).flatMap(name => this.allMethods(this.types.get(name)!));
     return [...new Set([...inherited, ...decl.methods.map(m => m.name)])];
+  }
+
+  /** What an instance has from its class: its methods, and the properties that it gets or sets */
+  sharedMembers(decl: TypeDecl): string[] {
+    const inherited = this.bases(decl).flatMap(name => this.sharedMembers(this.types.get(name)!));
+    const own = decl.kind === 'class' ? decl.methods.filter(m => !m.isStatic).map(m => m.accessor ?? m.name) : decl.methods.map(m => m.name);
+    return [...new Set([...inherited, ...own])];
   }
 
   /** The topmost class that a class extends, or itself */

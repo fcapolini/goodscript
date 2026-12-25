@@ -237,8 +237,13 @@ function asImplementation(checker: ts.TypeChecker, node: ts.ObjectLiteralExpress
                           nominal: Set<ts.Declaration>) {
   const contextual = checker.getContextualType(node);
   if (!contextual) return undefined;
-  const wanted = checker.getNonNullableType(contextual);
-  if (!wanted.symbol?.declarations?.some(d => nominal.has(d))) return undefined;
+  const isNominal = (type: ts.Type) => !!type.symbol?.declarations?.some(d => nominal.has(d));
+  const place = checker.getNonNullableType(contextual);
+  // (of several types, the interface whose members these are)
+  const made = checker.getTypeAtLocation(node);
+  const wanted = !place.isUnion() ? place : place.types.find(t => isNominal(t) && checker.isTypeAssignableTo(made, t) &&
+    made.getProperties().every(p => !!checker.getPropertyOfType(t, p.name)));
+  if (!wanted || !isNominal(wanted)) return undefined;
   // (a class of the module cannot name the type parameters of what is around the literal)
   if (checker.getTypeArguments(wanted as ts.TypeReference).some(t => t.flags & ts.TypeFlags.TypeParameter)) return undefined;
   const written = (type: ts.Type) => checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
@@ -252,7 +257,11 @@ function asImplementation(checker: ts.TypeChecker, node: ts.ObjectLiteralExpress
   const values: string[] = [];
   for (const member of checker.getPropertiesOfType(wanted)) {
     const property = given.get(member.name);
-    if (!property) return undefined;
+    if (!property) {
+      // (what the interface says it may have, it has not)
+      if (member.flags & ts.SymbolFlags.Optional && !(member.flags & ts.SymbolFlags.Method)) continue;
+      return undefined;
+    }
     given.delete(member.name);
     const held = checker.getTypeOfSymbolAtLocation(member, node);
     let value: string;

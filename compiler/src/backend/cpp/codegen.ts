@@ -148,6 +148,9 @@ function assigns(node: unknown): boolean {
   return Object.entries(n).some(([key, child]) => key !== 'type' && assigns(child));
 }
 
+/** What a template string writes of an instance, asked of whatever class it is of */
+const TEXT_MEMBER = 'virtual gs::String gs_text() const { return gs::String::ofObject(this); }';
+
 export class CppCodegen {
   private mode: MemoryMode;
   private sourceMap = false;
@@ -642,8 +645,9 @@ export class CppCodegen {
     for (const line of this.inspectMember(cls.plain ? '' : cls.name, this.hierarchy.allFields(cls), false, related)) this.emit(line);
     const listed = this.hierarchy.allFields(cls)
       // (a plain object has not the key it was never given)
-      .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.fieldName(f.name)}, ${!!(cls.plain && (f as { isOptional?: boolean }).isOptional)});`);
-    for (const line of this.membersMember(listed, this.hierarchy.allMethods(cls), related)) this.emit(line);
+      .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.fieldName(f.name)}, ${!!(f.optional || cls.plain && f.isOptional)});`);
+    for (const line of this.membersMember(listed, this.hierarchy.sharedMembers(cls), related)) this.emit(line);
+    if (related) this.emit(TEXT_MEMBER);
     this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.plain ? 'Object' : shownName(cls.name))}); }`);
     if (this.derivesFromError(cls.name)) {
       this.emit('[[noreturn]] void gs_raise() const override { throw *this; }');
@@ -678,6 +682,15 @@ export class CppCodegen {
     if (!iface.isNominal && !iface.typeParams?.length) {
       for (const line of this.jsonMember(iface.properties.filter(p => !inherited.has(p.name)), true, false)) this.emit(line);
       for (const line of this.membersMember(this.heldMembers(iface.properties), [], false)) this.emit(line);
+    }
+    // (what is known only as the interface is asked through it: the class that implements it answers)
+    if (iface.isNominal) {
+      const fields = iface.properties;
+      for (const line of this.jsonMember(fields, false, true)) this.emit(line);
+      for (const line of this.inspectMember('', fields, false, true)) this.emit(line);
+      const listed = fields.map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.fieldName(f.name)}, ${!!f.optional});`);
+      for (const line of this.membersMember(listed, iface.methods.map(m => m.name), true)) this.emit(line);
+      this.emit(TEXT_MEMBER);
     }
 
     // Methods (pure virtual)
@@ -2321,6 +2334,8 @@ export class CppCodegen {
           const [field, member] = [this.fieldName(written), this.fieldName(written, true)];
           return `gs::visit(${this.generateExpression(expr.arguments[0])}, [${this.capture}](auto& gs_a) { ` +
             `if constexpr (requires { gs::deref(gs_a).${field}; }) return gs::deref(gs_a).${field}; ` +
+            // (the size of a Map or a Set is a function)
+            `else if constexpr (requires { gs::deref(gs_a).${member}(); }) return gs::deref(gs_a).${member}(); ` +
             `else return gs::deref(gs_a).${member}; })`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_promiseAllOf') {
@@ -3595,9 +3610,12 @@ export class CppCodegen {
    */
   private preScanSignature(of: { params: Array<{ type: IRType }>; returnType: IRType; typeParams?: unknown[] }): void {
     if (of.typeParams?.length) return;
-    for (const type of [...of.params.map(p => p.type), of.returnType]) {
-      if (!JSON.stringify(type).includes('"typeParam"')) this.generateCppType(type);
-    }
+    for (const type of [...of.params.map(p => p.type), of.returnType]) this.preScanType(type);
+  }
+
+  private preScanType(type: IRType): void {
+    // (nor what has members named by symbols, as the library's own objects may: it is never written out)
+    if (!/"typeParam"|"__@/.test(JSON.stringify(type))) this.generateCppType(type);
   }
 
   private preScanExpr(expr: IRExpr): void {
@@ -3671,6 +3689,8 @@ export class CppCodegen {
         }
         break;
       case 'variableDeclaration':
+        // (a variable of several types is declared with them, and may be given one that is not among them as it is)
+        if (stmt.variableType.kind === 'union') this.preScanType(stmt.variableType);
         if (stmt.initializer) {
           this.preScanExpression(stmt.initializer);
         }
@@ -3792,6 +3812,8 @@ export class CppCodegen {
         }
         break;
       case 'arrayLiteral':
+        // (its elements may each be of a type that is not the one it is an array of)
+        this.preScanType(expr.type);
         for (const elem of expr.elements || []) {
           this.preScanExpression(elem);
         }
@@ -3873,7 +3895,7 @@ export class CppCodegen {
       `  return in.object(${JSON.stringify(shownName(name))}, depth, [&](gs::Inspector::Entries& out) {`];
     for (const field of fields) {
       // (a class has all its fields, and one never given a value is undefined; a plain object has not)
-      const nothing = !(field.optional || field.isOptional) ? 'Null' : name ? 'Undefined' : 'Omit';
+      const nothing = !(field.optional || field.isOptional) ? 'Null' : name && field.isOptional ? 'Undefined' : 'Omit';
       lines.push(`    in.field(out, ${JSON.stringify(field.name)}, ${ofStruct ? '' : 'this->'}${this.fieldName(field.name, ofStruct)}, depth, gs::Inspector::Nothing::${nothing});`);
     }
     lines.push('  });', '}');

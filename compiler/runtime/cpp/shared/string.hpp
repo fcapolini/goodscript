@@ -128,10 +128,18 @@ public:
   static String from(bool value) { return String(value ? "true" : "false"); }
   /** An object of the program's, which says itself what it reads as */
   template<typename P>
-    requires requires(const P& p) { p->gs_class_name(); }
+    requires (requires(const P& p) { p->gs_class_name(); } || requires(const P& p) { p->gs_text(); })
   static String from(const P& object) {
     if (!object) return String("null");
-    if constexpr (requires { object->toString(); }) return object->toString();
+    // (one that may be of a class that extends this one, or implements it, answers itself)
+    if constexpr (requires { object->gs_text(); }) return object->gs_text();
+    else if constexpr (requires { object->toString(); }) return object->toString();
+    else return String("[object Object]");
+  }
+  /** What an instance reads as, by the class it is known to be of: its toString(), if it has one */
+  template<typename C>
+  static String ofObject(const C* object) {
+    if constexpr (requires(C& o) { o.toString(); }) return const_cast<C*>(object)->toString();
     else return String("[object Object]");
   }
   static String from(const std::optional<double>& opt) { return opt ? from(*opt) : String("undefined"); }

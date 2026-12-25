@@ -153,7 +153,7 @@ export interface IRClassDecl {
 export interface IRInterfaceDecl {
   kind: 'interface';
   name: string;
-  properties: Array<{ name: string; type: IRType; location?: SourceLocation }>;
+  properties: Array<{ name: string; type: IRType; optional?: boolean; location?: SourceLocation }>;
   methods: IRMethodSignature[];
   extends?: string[];
   extendsArgs?: IRType[][];  // one list of types for each of extends
@@ -182,6 +182,7 @@ export interface IRField {
 
 export interface IRMethod {
   name: string;
+  accessor?: string;  // The property this gets or sets
   params: IRParam[];
   returnType: IRType;
   body: IRFunctionBody;  // AST-level statements (before SSA conversion)
