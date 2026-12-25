@@ -920,13 +920,24 @@ export class CppCodegen {
     return only && (only.kind === 'class' || only.kind === 'interface') ? only.name : undefined;
   }
 
+  /** Is that how a value that may be absent is held: a std::optional, or whatever a T | null comes to be? */
+  private isOptionalText(held: string): boolean {
+    return held.startsWith('std::optional<') || held.startsWith('gs::Maybe<');
+  }
+
+  /** The absence of a value of the type */
+  private absentOf(type: IRType): string {
+    const held = this.generateCppType(type);
+    return held.startsWith('gs::Maybe<') ? `${held}()` : 'std::nullopt';
+  }
+
   /** Is this a read of a field that is stored as a std::optional? */
   private isOptionalField(expr: IRExpression): boolean {
     if (expr.kind !== 'memberAccess') return false;
     const owner = this.unwrapType(expr.object.type);
     if (owner.kind !== 'class') return false;
     const field = this.hierarchy.findField(owner.name, expr.member);
-    return !!field && this.generateCppType(field.type).startsWith('std::optional<');
+    return !!field && this.isOptionalText(this.generateCppType(field.type));
   }
 
   /** Does the constructor have a body written as statements, as source code does? */
@@ -950,8 +961,8 @@ export class CppCodegen {
     const value = field.initializer!;
     // An empty std::optional, not one holding a null pointer
     if (value.kind === 'literal' && value.value === null &&
-        this.generateCppType(field.type).startsWith('std::optional<')) {
-      return 'std::nullopt';
+        this.isOptionalText(this.generateCppType(field.type))) {
+      return this.absentOf(field.type);
     }
     // The object cannot be shared while it is still being built
     const wasInConstructor = this.inConstructor;
@@ -1173,7 +1184,7 @@ export class CppCodegen {
     
     // Handle optional types with null values
     const valueExpr = (isOptionalType && isNullValue) 
-      ? 'std::nullopt'
+      ? this.absentOf(constDecl.type)
       : this.constantValue(constDecl);
     
     this.emit(`${typeStr} ${this.sanitizeIdentifier(constDecl.name)} = ${valueExpr};`);
@@ -1276,12 +1287,12 @@ export class CppCodegen {
                                (stmt.initializer as IRLiteral).value === null;
           
           if (isOptionalType && isNullLiteral) {
-            initValue = 'std::nullopt';
+            initValue = this.absentOf(stmt.variableType);
           } else {
             initValue = this.generateExpression(stmt.initializer);
           }
         } else {
-          initValue = isOptionalType ? 'std::nullopt' : (needsExplicitType ? '0' : 'nullptr');
+          initValue = isOptionalType ? this.absentOf(stmt.variableType) : (needsExplicitType ? '0' : 'nullptr');
         }
         
         // A shared or borrowed local differs from what 'new' produces, so spell it out
@@ -1291,7 +1302,7 @@ export class CppCodegen {
 
         if (stmt.cell) {
           this.emitCell(stmt.name, stmt.variableType, stmt.initializer ? initValue : '');
-        } else if (needsExplicitType || isOptionalType || isSharedOrBorrowed || stmt.variableType.kind === 'union' ||
+        } else if (needsExplicitType || isOptionalType || stmt.variableType.kind === 'function' && (stmt.mutable !== false || !stmt.initializer) || isSharedOrBorrowed || stmt.variableType.kind === 'union' ||
             this.isNullableReference(stmt.variableType)) {
           const cppType = this.generateCppType(stmt.variableType);
           this.emit(`${constQualifier}${cppType} ${this.sanitizeIdentifier(stmt.name)} = ${initValue};`);
@@ -1311,7 +1322,7 @@ export class CppCodegen {
           this.emit(`${appended};`);
           break;
         }
-        const value = empties ? 'std::nullopt' : this.generateExpression(stmt.value);
+        const value = empties ? this.absentOf(held!) : this.generateExpression(stmt.value);
         this.emit(`${this.spelled(stmt.target, stmt.ofModule)} = ${value};`);
         break;
       }
@@ -1351,7 +1362,7 @@ export class CppCodegen {
 
           let valueCode: string;
           if (isNullReturn && returnTypeIsOptional) {
-            valueCode = 'std::nullopt';
+            valueCode = this.absentOf(this.currentFunctionReturnType!);
           } else {
             valueCode = this.generateExpression(stmt.value);
           }
@@ -1842,7 +1853,7 @@ export class CppCodegen {
 
   /** Is a value of this type held in a std::optional, rather than as a pointer that may be null? */
   private isStdOptional(type: IRType): boolean {
-    return type.kind === 'union' && this.generateCppType(type).startsWith('std::optional<');
+    return type.kind === 'union' && this.isOptionalText(this.generateCppType(type));
   }
 
   /** obj?.x on a std::optional: the access is made on the value, when there is one */
@@ -1859,10 +1870,12 @@ export class CppCodegen {
     };
     const access = this.generateExpression(rebuild(value));
     const open = `auto gs_o${id} = ${this.generateExpression(object)};`;
-    const take = `auto gs_p${id} = *gs_o${id};`;
+    const maybe = this.generateCppType(object.type).startsWith('gs::Maybe<');
+    const take = `auto gs_p${id} = ${maybe ? `gs::present(gs_o${id})` : `*gs_o${id}`};`;
+    const there = maybe ? `!gs::isNothing(gs_o${id})` : `gs_o${id}`;
     return this.isVoidResult(type)
-      ? `[${this.capture}]() { ${open} if (gs_o${id}) { ${take} ${access}; } }()`
-      : `[${this.capture}]() -> ${this.generateCppType(type)} { ${open} if (!gs_o${id}) return {}; ${take} return ${access}; }()`;
+      ? `[${this.capture}]() { ${open} if (${there}) { ${take} ${access}; } }()`
+      : `[${this.capture}]() -> ${this.generateCppType(type)} { ${open} if (!(${there})) return {}; ${take} return ${access}; }()`;
   }
 
   private isBoolean(type: IRType): boolean {
@@ -2075,7 +2088,7 @@ export class CppCodegen {
     switch (expr.kind) {
       case 'literal':
         if (expr.value === null) {
-          return this.isUnionWithNull(expr.type) ? 'std::nullopt' : 'nullptr';
+          return this.isUnionWithNull(expr.type) ? this.absentOf(expr.type) : 'nullptr';
         } else if (typeof expr.value === 'string') {
           return expr.type.kind === 'bigint' ? `gs::BigInt("${expr.value}")` : cppStringLiteral(expr.value);
         } else if (typeof expr.value === 'boolean') {
@@ -2139,17 +2152,18 @@ export class CppCodegen {
           // (number | null ?? '-' comes to a number or a string, which neither side is by itself)
           const whole = expr.type.kind === 'union' ? this.generateCppType(expr.type) : '';
           if (whole.startsWith('gs::Union<') && (this.isOptionalField(expr.left) ||
-              this.generateCppType(expr.left.type).startsWith('std::optional<'))) {
-            return `[${this.capture}]() -> ${whole} { auto gs_l = ${left}; if (gs_l.has_value()) return *gs_l; return ${right}; }()`;
+              this.isOptionalText(this.generateCppType(expr.left.type)))) {
+            return `[${this.capture}]() -> ${whole} { auto gs_l = ${left}; if (!gs::isNothing(gs_l)) return gs::present(gs_l); return ${right}; }()`;
           }
           if (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type)) {
             // A std::optional. b is only evaluated when it is needed
             // where b may be absent too, a is kept as it is held
             const optional = this.isOptionalField(expr.right) || this.isUnionWithNull(expr.right.type);
-            const simple = !optional && (expr.right.kind === 'literal' || expr.right.kind === 'identifier');
+            const maybe = !!expr.left.type && this.generateCppType(expr.left.type).startsWith('gs::Maybe<');
+            const simple = !optional && !maybe && (expr.right.kind === 'literal' || expr.right.kind === 'identifier');
             return simple
               ? `(${left}).value_or(${right})`
-              : `[${this.capture}]() { auto gs_l = ${left}; return gs_l.has_value() ? ${optional ? 'gs_l' : '*gs_l'} : ${right}; }()`;
+              : `[${this.capture}]() { auto gs_l = ${left}; return ${maybe ? '!gs::isNothing(gs_l)' : 'gs_l.has_value()'} ? ${optional ? 'gs_l' : maybe ? 'gs::present(gs_l)' : '*gs_l'} : ${right}; }()`;
           }
           // A pointer, a counted or weak reference, or a value TypeScript takes to be there
           // (narrowed to a value, a ?? b may still come to the absent b)
@@ -2161,7 +2175,7 @@ export class CppCodegen {
         if (expr.operator === BinaryOp.Assign && expr.right.kind === 'literal' &&
             expr.right.value === null &&
             (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type))) {
-          return `(${this.generateExpression(expr.left)} = std::nullopt)`;
+          return `(${this.generateExpression(expr.left)} = ${this.isUnionWithNull(expr.left.type) ? this.absentOf(expr.left.type) : 'std::nullopt'})`;
         }
 
         // v === null and v === undefined ask the value itself, as not every type has a null to compare with
@@ -2705,7 +2719,7 @@ export class CppCodegen {
         const elements = expr.elements.map((el: IRExpression, i: number) =>
           arrayType.kind === 'tuple' && el.kind === 'literal' && el.value === null &&
             arrayType.elements[i]?.kind === 'union'
-            ? 'std::nullopt'
+            ? this.absentOf(arrayType.elements[i])
             : arrayType.kind === 'tuple' && arrayType.elements[i]?.kind === 'union'
               ? `${this.generateCppType(arrayType.elements[i])}(${this.generateExpression(el)})`
               : this.generateExpression(el)).join(', ');
@@ -2718,7 +2732,7 @@ export class CppCodegen {
           const absent = arrayType.element.kind === 'union' && arrayType.element.types.some(t => this.isNullType(t)) &&
             !this.isNullableReference(arrayType.element);
           const items = absent
-            ? expr.elements.map((el: IRExpression) => el.kind === 'literal' && el.value === null ? 'std::nullopt' : this.generateExpression(el)).join(', ')
+            ? expr.elements.map((el: IRExpression) => el.kind === 'literal' && el.value === null ? this.absentOf(arrayType.element) : this.generateExpression(el)).join(', ')
             : elements;
           return `gs::Array<${elementType}>{ ${items} }`;
         }
@@ -3136,9 +3150,9 @@ export class CppCodegen {
     const held = this.generateCppType(type);
     // (f?.(x) of a function that gives nothing: the else is the absent call)
     if (held === 'void' && whenFalse === 'nullptr') return `(${condition} ? (void)(${whenTrue}) : (void)0)`;
-    if (held.startsWith('std::optional<') || held.startsWith('gs::Union<')) {
+    if (this.isOptionalText(held) || held.startsWith('gs::Union<')) {
       // (not every std::optional can be made from nullptr: the absent one is made from nothing)
-      const made = (value: string) => value === 'nullptr' && held.startsWith('std::optional<') ? `${held}()` : `${held}(${value})`;
+      const made = (value: string) => value === 'nullptr' && this.isOptionalText(held) ? `${held}()` : `${held}(${value})`;
       return `(${condition} ? ${made(whenTrue)} : ${made(whenFalse)})`;
     }
     return `(${condition} ? ${whenTrue} : ${whenFalse})`;
@@ -3347,6 +3361,8 @@ export class CppCodegen {
         }
 
         if (hasNull && nonNullTypes.length === 1) {
+          // (what a T of a template is, and so whether it has a null of its own, is known only when it is used)
+          if (nonNullTypes[0].kind === 'typeParam') return `gs::Maybe<${nonNullTypes[0].name}>`;
           // T | null pattern → std::optional<T>
           return `std::optional<${this.generateCppType(nonNullTypes[0])}>`;
         }
@@ -3803,7 +3819,7 @@ export class CppCodegen {
     // Create a canonical key from sorted field names and types
     const key = fields
       // (b?: T and b: T | null are held alike, and are written differently)
-      .map(f => `${f.name}${f.optional && this.generateCppType(f.type).startsWith('std::optional<') ? '?' : ''}:${this.generateCppType(f.type)}`)
+      .map(f => `${f.name}${f.optional && this.isOptionalText(this.generateCppType(f.type)) ? '?' : ''}:${this.generateCppType(f.type)}`)
       .sort()
       .join(';');
     

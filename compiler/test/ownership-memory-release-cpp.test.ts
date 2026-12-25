@@ -33,6 +33,13 @@ a.s = null; console.log(alive()); b.s = null; console.log(alive()); ys.pop(); co
   { name: 'when what find gave of it is let go too',
     source: `const l = new L(); l.fill(3); function f(): void { const p = l.xs.find(x => x.n === 1); const q = l.xs.findLast(x => x.n === 9); l.xs.length = 0; if (p !== undefined) console.log(p.n, q === undefined, alive()); } f(); console.log(alive());`,
     prints: ['1 true 2', '1'] },
+  // (alive() does not count the Slot, which is of a generic class)
+  { name: 'when a generic class or function has handed it on, or nothing',
+    source: `class Slot<T> { private v: T | null = null; private xs: T[] = []; put(v: own<T>): void { this.v = v; } add(x: own<T>): void { this.xs.push(x); } has(): boolean { return this.v !== null; } clear(): void { this.v = null; } pop(): own<T> | undefined { return this.xs.pop(); } }
+const s = new Slot<P>(); console.log(s.has(), s.pop() === undefined, alive()); s.put(new P(1)); console.log(s.has(), alive()); s.put(new P(2)); console.log(alive()); s.clear(); console.log(s.has(), alive());
+s.add(new P(3)); { const p = s.pop(); console.log(p === undefined ? 0 : p.n, alive()); } console.log(alive());
+function take<T>(xs: own<T>[]): own<T> | undefined { return xs.pop(); } const l = new L(); l.fill(2); console.log(take(l.xs)?.n, alive()); { const q = take(l.xs); console.log(q?.n, alive()); } console.log(take(l.xs) === undefined, alive());`,
+    prints: ['false true 0', 'true 1', '1', 'false 0', '3 1', '0', '1 2', '0 2', 'true 1'] },
   { name: 'when a field shared is given itself',
     source: `const a = new H(); a.s = new P(1); a.s = a.s; console.log(alive(), a.s !== null ? a.s.n : -1);`,
     prints: ['2 1'] },

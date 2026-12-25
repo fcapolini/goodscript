@@ -83,8 +83,14 @@ namespace detail { [[noreturn]] void throwChanged(const char* now); }
 /** The value of an optional that is there, by what TypeScript has found out */
 template<typename O>
 decltype(auto) present(O&& value) {
-  if (!value) [[unlikely]] detail::throwChanged("nothing");
-  return *std::forward<O>(value);
+  if constexpr (requires { value.has_value(); }) {
+    if (!value) [[unlikely]] detail::throwChanged("nothing");
+    return *std::forward<O>(value);
+  } else {
+    // (a Maybe<T> of a T that can be nothing by itself)
+    if (isNothing(value)) [[unlikely]] detail::throwChanged("nothing");
+    return std::forward<O>(value);
+  }
 }
 
 namespace union_detail {

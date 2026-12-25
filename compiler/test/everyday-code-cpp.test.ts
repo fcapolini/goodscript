@@ -1,6 +1,7 @@
 /**
  * Everyday code that did not build: `find` on objects, fields named like something of C++'s
- * library, a generic object made in a field, and the length of an array being set
+ * library, a generic object made in a field, the length of an array being set, a `T | undefined`
+ * where T is a class, and a variable given a function later. And a Map as JSON, which is `{}`
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
@@ -85,6 +86,47 @@ function clear(xs: string[]): void { xs.length = 0; } clear(y); console.log(y, y
 const e: number[] = []; for (const n of [-1, 1.5, NaN, 2 ** 32, Infinity]) { try { e.length = n; console.log('no'); } catch (err) { console.log(err instanceof RangeError, (err as Error).message); } }
 try { e.length--; } catch (err) { console.log((err as Error).name, e.length); }
 const q = [3, 1, 2]; q.length = 5; console.log(q.length, q[0]); q.length >>= 1; console.log(q);`,
+
+  'a generic class that may have nothing to give': `
+class P { n: number; constructor(n: number) { this.n = n; } hi(): string { return 'hi' + this.n; } }
+interface Q { id: number }
+class Box<T> {
+  value: T | undefined = undefined; items: T[] = []; byKey: Map<string, T> = new Map<string, T>(); spare?: T; nul: T | null = null;
+  constructor(v?: T) { if (v !== undefined) this.value = v; }
+  get(): T | undefined { return this.value; } put(v: T): void { this.value = v; this.items.push(v); this.byKey.set('k' + this.items.length, v); }
+  clear(): void { this.value = undefined; this.nul = null; } at(i: number): T | undefined { return this.items[i]; } of(k: string): T | undefined { return this.byKey.get(k); }
+  pop(): T | undefined { return this.items.pop(); } first(): T | null { return this.items.length > 0 ? this.items[0] : null; } or(d: T): T { return this.value ?? d; }
+  find(f: (t: T) => boolean): T | undefined { for (const x of this.items) if (f(x)) return x; return undefined; } has(): boolean { return this.value !== undefined && this.value !== null; }
+  need(): T { if (this.value === undefined) throw new Error('empty'); return this.value; } local(): T | null { let r: T | null = null; for (const x of this.items) r = x; return r; }
+}
+const b = new Box<P>(); console.log(b.get() === undefined, b.has(), b.value === undefined, b.nul === null); b.put(new P(1)); b.put(new P(2));
+console.log(b.get()?.n, b.has(), b.value?.n, b.at(0)?.n, b.at(7)?.n, b.of('k1')?.hi(), b.of('z')?.hi(), b.first()?.n, b.or(new P(9)).n, b.find(p => p.n === 2)?.n, b.find(p => p.n === 5) === undefined, b.need().n, b.local()?.n);
+b.nul = b.at(0) ?? null; const v = b.get(); if (v !== undefined) console.log(v.hi(), b.nul?.n); console.log(b.pop()?.n, b.pop()?.n, b.pop() === undefined); b.clear(); console.log(b.has(), b.or(new P(9)).n); try { b.need(); } catch (e) { console.log((e as Error).message); }
+const c = new Box<number>(); console.log(c.get(), c.has()); c.put(4); console.log(c.get(), c.at(0), c.at(3), c.of('k1'), c.of('q'), c.first(), c.or(1), c.need(), c.local(), c.find(x => x === 0), c.pop(), c.pop()); c.clear(); console.log(c.or(1), c.value);
+const s = new Box<string>('x'); console.log(s.get(), s.or('y'), s.value?.length); const q = new Box<Q>({ id: 3 }); console.log(q.get()?.id, q.value?.id); q.clear(); console.log(q.get() === undefined, q.or({ id: 8 }).id);
+const a = new Box<number[]>([1]); console.log(a.get()?.length, a.value?.length); a.clear(); console.log(a.get() === undefined); const f = new Box<() => number>(() => 6); const g = f.get(); if (g !== undefined) console.log(g()); f.clear(); console.log(f.get() === undefined);
+const n = new Box<number | null>(null); console.log(n.has()); n.put(5); console.log(n.value, n.at(0)); const u = new Box<P | string>('s'); console.log(u.get(), typeof u.value); const e = new Box<Error>(new Error('m')); console.log(e.get()?.message); const d = new Box<Date>(new Date(4)); console.log(d.get()?.getTime(), new Box<Box<P>>(new Box<P>(new P(3))).get()?.get()?.n);`,
+
+  'generic functions that may have nothing to give': `
+class P { n: number; constructor(n: number) { this.n = n; } }
+function last<T>(xs: T[]): T | undefined { return xs[xs.length - 1]; } function pop<T>(xs: T[]): T | undefined { return xs.pop(); } function first<T>(xs: T[], f: (x: T) => boolean): T | undefined { return xs.find(f); }
+function orElse<T>(x: T | undefined, d: T): T { return x === undefined ? d : x; } function or2<T>(x: T | null, d: T): T { return x ?? d; } function same<T>(x: T | null): T | null { return x; } function opt<T>(d: T, x?: T): T { return x ?? d; }
+function pick<T>(xs: T[], i: number): T | null { return i < xs.length ? xs[i] : null; } function apply<T, R>(x: T | undefined, f: (t: T) => R): R | undefined { if (x === undefined) return undefined; return f(x); } function look<K, V>(m: Map<K, V>, k: K): V | undefined { return m.get(k); } function fst<T>(xs: T[]): T | undefined { const x = xs.shift(); return x; }
+const ps = [new P(1), new P(2)]; const l = last(ps); console.log(l === undefined ? 0 : l.n, last([] as P[]) === undefined, first(ps, p => p.n === 1)?.n, first(ps, p => p.n === 4)?.n, orElse(last(ps), new P(0)).n, orElse<P>(undefined, new P(0)).n, or2(null, new P(5)).n, or2(ps[0], new P(5)).n, same(ps[1])?.n, opt(new P(6)).n, opt(new P(6), ps[0]).n);
+console.log(pick(ps, 1)?.n, pick(ps, 5) === null, apply(l, p => p.n + 1), apply(l, p => new P(p.n * 7))?.n, apply<P, number>(undefined, p => p.n), look(new Map<string, P>([['a', new P(3)]]), 'a')?.n, look(new Map<string, P>(), 'b') === undefined);
+console.log(last([1, 2]), last<number>([]), pick(['a'], 0), pick(['a'], 3), orElse<number>(undefined, 3), or2<string>(null, 'd'), same<number>(null), opt(1), opt(1, 2), apply(3, x => 'r' + x), look(new Map([[1, 2]]), 1), fst([7]), fst(ps)?.n, ps.length); const z = pop(ps); if (z) console.log(z.n); if (!pop(ps)) console.log('empty'); let w: P | undefined = last(ps); w = new P(3); console.log(w.n);
+interface Named { name: string } class A implements Named { name = 'a'; } function named<T extends Named>(xs: T[], n: string): T | undefined { for (const x of xs) if (x.name === n) return x; return undefined; } console.log(named([new A()], 'a')?.name, named([new A()], 'b')?.name, named([{ name: 'o' }], 'o')?.name); class Cache<K, V> { private m: Map<K, V> = new Map<K, V>(); get(k: K, make: () => V): V { let v = this.m.get(k); if (v === undefined) { v = make(); this.m.set(k, v); } return v; } } const ca = new Cache<string, P>(); console.log(ca.get('x', () => new P(1)).n, ca.get('x', () => new P(2)).n); const cn = new Cache<string, number>(); console.log(cn.get('x', () => 1), cn.get('x', () => 2));
+class Node2<T> { next: Node2<T> | null = null; constructor(public v: T) {} } class List<T> { head: Node2<T> | null = null; tail: Node2<T> | null = null; push(v: T): void { const n = new Node2<T>(v); if (this.tail === null) { this.head = n; } else { this.tail.next = n; } this.tail = n; } peek(): T | undefined { return this.head?.v; } get(i: number): T | undefined { let n = this.head; while (n !== null && i > 0) { n = n.next; i--; } return n === null ? undefined : n.v; } } const li = new List<P>(); console.log(li.peek() === undefined); li.push(new P(4)); li.push(new P(5)); console.log(li.peek()?.n, li.get(1)?.n, li.get(2)?.n); const ln = new List<number>(); console.log(ln.peek()); ln.push(1); console.log(ln.peek(), ln.get(0), ln.get(1));
+async function later<T>(xs: T[]): Promise<T | undefined> { await Promise.resolve(); return xs[0]; } later([new P(8)]).then(p => console.log(p?.n)); later<number>([]).then(p => console.log(p));`,
+
+  'variables that hold one function after another, or none': `
+let g: (() => number) | undefined = undefined; console.log(g === undefined); g = () => 4; if (g !== undefined) console.log(g()); function f(h: (() => number) | undefined): number { if (h !== undefined) return h(); return -1; } console.log(f(g), f(undefined)); g = undefined; console.log(f(g));
+function run(): void { let cb: ((s: string) => string) | null = null; console.log(cb === null); cb = s => s + '!'; console.log(cb('a')); let k = (x: number): number => x + 1; console.log(k(1)); k = x => x * 5; console.log(k(2)); let later: (() => void) | undefined; later = () => console.log('later'); later(); const fixed = (): number => 3; let c = 0; let inc = (): void => { c++; }; inc(); inc = () => { c += 10; }; inc(); console.log(c, fixed()); let fact: (n: number) => number = n => n; fact = n => n <= 1 ? 1 : n * fact(n - 1); console.log(fact(5)); } run();
+class E { on: (() => void) | null = null; fire(): void { let h = this.on; if (h !== null) h(); h = null; console.log(h === null); } } const e = new E(); e.fire(); e.on = () => console.log('fired'); e.fire(); let un: () => string; un = () => 'un'; console.log(un());`,
+
+  'maps, sets and records as JSON': `
+const m = new Map<string, number>([['a', 1]]); const r: Record<string, number> = { a: 1 }; const r2: { [k: string]: number[] } = { x: [1] }; class C { m = new Map<string, number>([['b', 2]]); r: Record<string, number> = { q: 2 }; s = new Set<number>([1]); } console.log(JSON.stringify(m), JSON.stringify(r), JSON.stringify(r2), JSON.stringify(new C()), JSON.stringify([m]), JSON.stringify({ m, r }), JSON.stringify(new Set([1])));
+const o: Map<string, number> | null = m; console.log(JSON.stringify(o), JSON.stringify(Object.fromEntries(m)), JSON.stringify([...m]), JSON.stringify([...m.entries()])); console.log(JSON.stringify({ ...r, z: 3 })); const u: Map<string, number> | string = m; console.log(JSON.stringify(u), JSON.stringify(new Map<number, string>()), JSON.stringify(m, null, 2), JSON.stringify(r, null, 2)); let ob: object = m; console.log(JSON.stringify(ob)); ob = r; console.log(JSON.stringify(ob));`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };

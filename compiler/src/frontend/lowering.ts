@@ -4033,7 +4033,7 @@ export class IRLowering {
     const found = optionalOf(type);
     const callee = this.elementsHeld(node) === 'map'
       ? expr.fieldAccess(object, 'try_get', types.function([index.type], found), false)
-      : expr.variable('gs::elementAt', 0, types.function([object.type, index.type], found));
+      : expr.variable(this.isReturnedMissing(node) && !anyType ? 'gs::maybeElementAt' : 'gs::elementAt', 0, types.function([object.type, index.type], found));
     return expr.call(callee, this.elementsHeld(node) === 'map' ? [index] : [object, index], found);
   }
 

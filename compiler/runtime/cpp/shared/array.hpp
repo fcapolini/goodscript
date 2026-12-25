@@ -249,13 +249,15 @@ public:
   }
   
   /** pop() and shift() for a destination that can hold "nothing" */
-  std::optional<T> try_pop() const {
-    if (impl_->empty()) return std::nullopt;
+  template<typename Found = Maybe<T>>
+  Found try_pop() const {
+    if (impl_->empty()) return Found();
     return pop();
   }
   
-  std::optional<T> try_shift() const {
-    if (impl_->empty()) return std::nullopt;
+  template<typename Found = Maybe<T>>
+  Found try_shift() const {
+    if (impl_->empty()) return Found();
     return shift();
   }
   
@@ -449,7 +451,7 @@ public:
    * where the elements are references, and an empty optional otherwise
    * Equivalent to TypeScript: arr.find(callback)
    */
-  template<typename Fn, typename Found = std::conditional_t<holdsNothing<T>, T, std::optional<T>>>
+  template<typename Fn, typename Found = Maybe<T>>
   Found find(Fn&& callback) const {
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
@@ -638,7 +640,7 @@ public:
     return -1;
   }
 
-  template<typename Fn, typename Found = std::conditional_t<holdsNothing<T>, T, std::optional<T>>>
+  template<typename Fn, typename Found = Maybe<T>>
   Found findLast(Fn&& callback) const {
     int at = findLastIndex(callback);
     return at < 0 ? Found() : Found((*impl_)[static_cast<size_t>(at)]);
@@ -709,10 +711,11 @@ public:
   }
 
   /** at() for a destination that can hold "nothing" */
-  std::optional<T> try_at(int index) const {
+  template<typename Found = Maybe<T>>
+  Found try_at(int index) const {
     int n = static_cast<int>(length());
     int i = index < 0 ? n + index : index;
-    return i >= 0 && i < n ? std::optional<T>(get_or_default(i)) : std::nullopt;
+    return i >= 0 && i < n ? Found(get_or_default(i)) : Found();
   }
 
   // Array subscript operators return pointers (nullable)

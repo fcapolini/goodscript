@@ -177,14 +177,12 @@ public:
     return String(out + "]");
   }
 
-  // A map is an object: its keys are written as text
+  // A record is an object: its keys are written as text
   template<typename K, typename V>
-  static String stringify(const Record<K, V>& record) { return stringify(static_cast<const Map<K, V>&>(record)); }
-  template<typename K, typename V>
-  static String stringify(const Map<K, V>& map) {
+  static String stringify(const Record<K, V>& record) {
     std::string out = "{";
     bool first = true;
-    for (auto it = map.begin(); it != map.end(); ++it) {
+    for (auto it = record.begin(); it != record.end(); ++it) {
       if (!first) out += ',';
       first = false;
       if constexpr (std::is_same_v<K, String>) out += stringify(it->first).toUtf8();

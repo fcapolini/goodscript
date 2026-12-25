@@ -66,6 +66,10 @@ template<typename T>
 constexpr bool holdsNothing = std::is_pointer_v<T> || requires(const T& value) { value.has_value(); } ||
   (!std::is_arithmetic_v<T> && !std::is_constructible_v<T, const char*> && requires(const T& value) { value == nullptr; });
 
+/** `T | undefined`, for whatever T is: a T that can be nothing needs no optional around it */
+template<typename T>
+using Maybe = std::conditional_t<holdsNothing<T>, T, std::optional<T>>;
+
 /** `xs[i] === undefined`: there is no element, or character, at i */
 template<typename C>
 bool missingAt(const C& container, double index) {
@@ -94,6 +98,15 @@ auto elementAt(const C& container, double index) {
     using E = std::decay_t<decltype(container.charAt(i))>;
     return there ? std::optional<E>(container.charAt(i)) : std::optional<E>();
   }
+}
+
+/** The same, for one that may be handed on as nothing */
+template<typename C>
+auto maybeElementAt(const C& container, double index) {
+  int i = static_cast<int>(index);
+  using E = std::decay_t<decltype(container.get_or_default(i))>;
+  bool there = index >= 0 && i == index && i < static_cast<int>(container.length());
+  return there ? Maybe<E>(container.get_or_default(i)) : Maybe<E>();
 }
 
 /** `record[key] === undefined` */

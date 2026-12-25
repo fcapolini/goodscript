@@ -287,12 +287,13 @@ public:
   }
   
   /** get() for a destination that can hold "nothing" */
-  std::optional<V> try_get(const K& key) const {
+  template<typename Found = Maybe<V>>
+  Found try_get(const K& key) const {
     auto it = storage_->index.find(key);
     if (it != storage_->index.end()) {
       return storage_->items[it->second].second;
     }
-    return std::nullopt;
+    return Found();
   }
   
   /**
