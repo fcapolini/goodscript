@@ -1642,7 +1642,16 @@ export class CppCodegen {
           (stmt.variableType.ownership === Ownership.Share ||
            stmt.variableType.ownership === Ownership.Use);
 
-        if (stmt.cell) {
+        if (stmt.holdsItself && this.mode === 'ownership') {
+          throw new Error(
+            `Cannot compile '${stmt.name}' in ownership mode: it would hold a closure that holds '${stmt.name}', so neither would ever be freed. ` +
+            `Hand the closure what it needs as a parameter, or make the functions that use each other methods of a class.`
+          );
+        }
+        const isPlain = !stmt.cell && !stmt.initializer && !needsExplicitType && !isOptionalType;
+        if (isPlain) {
+          this.emit(`${this.generateCppType(stmt.variableType)} ${this.sanitizeIdentifier(stmt.name)}{};`);
+        } else if (stmt.cell) {
           this.emitCell(stmt.name, stmt.variableType, stmt.initializer ? initValue : '');
         } else if (needsExplicitType || isOptionalType || stmt.variableType.kind === 'function' && (stmt.mutable !== false || !stmt.initializer) || isSharedOrBorrowed || stmt.variableType.kind === 'union' ||
             this.isNullableReference(stmt.variableType)) {
@@ -1915,7 +1924,7 @@ export class CppCodegen {
         // Nested function declaration
         const funcName = this.sanitizeIdentifier(stmt.name);
         
-        const params = stmt.params.map(p => this.generateParam(p)).join(', ');
+        const params = this.generateDeclaredParams(stmt.params);
         const captures = stmt.byReference ? [] : stmt.captures ?? [];
         const returnType = this.generateCppType(stmt.returnType);
         
@@ -2871,7 +2880,7 @@ export class CppCodegen {
         }
 
         const callee = this.generateHeldCallee(expr.callee, expr.arguments);
-        const args = expr.arguments.map((arg: IRExpression) => this.generateExpression(arg)).join(', ');
+        const args = expr.arguments.map((arg: IRExpression) => this.generateExpression(arg)).concat(this.leftOut(expr)).join(', ');
         
         return `${callee}(${args})`;
       }
@@ -3850,6 +3859,15 @@ export class CppCodegen {
     return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
   }
 
+  /** The arguments left out of a call of a function that is declared ahead, which has no defaults to say so */
+  private leftOut(call: Extract<IRExpression, { kind: 'call' }>): string[] {
+    const { callee } = call;
+    const held = callee.kind === 'identifier' && !callee.ofModule ? this.variableTypes.get(callee.name) : undefined;
+    if (held?.kind !== 'function' || callee.type.kind !== 'function' || held.params.length !== callee.type.params.length) return [];
+    const missing = held.params.slice(call.arguments.length);
+    return missing.every(p => this.isUnionWithNull(p)) ? missing.map(() => '{}') : [];
+  }
+
   /** A variable that closures share, and the name the code uses for it */
   private emitCell(name: string, type: IRType, value: string): void {
     const variable = this.sanitizeIdentifier(name);
@@ -4051,7 +4069,7 @@ export class CppCodegen {
         break;
       case 'variableDeclaration':
         // (a variable of several types is declared with them, and may be given one that is not among them as it is)
-        if (stmt.variableType.kind === 'union') this.preScanType(stmt.variableType);
+        if (stmt.variableType.kind === 'union' || !stmt.initializer) this.preScanType(stmt.variableType);
         if (stmt.initializer) {
           this.preScanExpression(stmt.initializer);
         }

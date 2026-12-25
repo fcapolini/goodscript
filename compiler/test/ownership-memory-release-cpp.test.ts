@@ -122,6 +122,10 @@ memoryTests('Nothing left at the end', PRELUDE, [
   { name: 'of a function that calls itself by its own name',
     source: `function g(): number { const p = new P(2); const f = (n: number): number => n === 0 ? p.n : f(n - 1); return f(3); } console.log(g(), alive());`,
     prints: ['2 0'] },
+  { name: 'of functions that use what is declared after them',
+    source: `function g(): () => number { const f = (): number => p.n + h(); const h = (): number => q.n; const p = new P(2); const q = new P(3); return f; } function u(): void { const f = g(); console.log(f(), alive()); } u(); console.log(alive());
+function two(): number { const a = (n: number): number => n === 0 ? p.n : b(n - 1); const b = (n: number): number => n === 0 ? 0 : a(n - 1); const p = new P(4); return a(2); } console.log(two(), alive());`,
+    prints: ['5 2', '0', '4 0'] },
   { name: 'of module variables of every kind',
     source: `const xs: own<P>[] = [new P(1), new P(2)]; const m = new Map<string, share<P>>(); const s: share<P> = new P(3); m.set('a', s); const f = (): number => s.n; class S { static p: own<P> = new P(4); } console.log(xs.length, m.size, f(), S.p.n);`,
     prints: ['2 1 3 4'] },

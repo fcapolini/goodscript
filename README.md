@@ -77,7 +77,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * `t[k]` in a generic function (`T` and `K extends keyof T`): a field is read by a name only where the object's fields are known
 * a `[Symbol.iterator]` that is not a generator
 * `yield`, `await` and `return` in a `finally` block of a generator (in any other function, `await` and `return` work there)
-* an arrow function inside another function that uses a `const` declared after it, as two that call each other do (at the top of a file, any order works)
+* in ownership mode, two functions inside another that call each other and may outlive it (they are returned, stored, or `async`), or `const h = new H(() => h.id)`: each would keep the other for ever. GC mode compiles them
 * a class declared inside a function that uses the function's variables (one whose name is taken, by the module or by another function's class, is renamed)
 * a method of an object literal that uses `this`, where the object has a declared type or the method needs a local of the enclosing function (write a class)
 

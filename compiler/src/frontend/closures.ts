@@ -233,6 +233,21 @@ export function isInCircle(closure: Closure, checker: ts.TypeChecker): boolean {
   return reaches(closure.body);
 }
 
+/** Is an arrow function kept in a const of a block that is named above it? It may have to be declared there */
+export function isUsedAhead(closure: Closure, checker: ts.TypeChecker): boolean {
+  if (!isFunctionValue(closure) || ts.isMethodDeclaration(closure)) return false;
+  const own = parenthesized(closure).parent;
+  if (!ts.isVariableDeclaration(own) || !ts.isIdentifier(own.name) || isModuleVariable(own)) return false;
+  const { name } = own;
+  const symbol = checker.getSymbolAtLocation(name);
+  const isNamed = (node: ts.Node): boolean => node.pos < own.pos &&
+    (ts.isIdentifier(node) && node.text === name.text &&
+      (ts.isShorthandPropertyAssignment(node.parent)
+        ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node)) === symbol ||
+     !!ts.forEachChild(node, child => isNamed(child) || undefined));
+  return isNamed(own.parent.parent.parent);
+}
+
 /** The expression, with any parentheses around it */
 function parenthesized(node: ts.Expression): ts.Expression {
   while (ts.isParenthesizedExpression(node.parent)) node = node.parent;

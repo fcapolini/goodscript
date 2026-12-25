@@ -112,6 +112,12 @@ This is by design.
 - A rejection nothing handles prints `Uncaught (in promise)` and the error on one line, without Node's
   stack.
 
+## Variables used too early
+
+- A function that is called before a `const` or `let` it uses has been given its value reads an empty
+  one (`0`, `''`, `null`), where JavaScript throws a `ReferenceError`. A function it uses may
+  already work.
+
 ## Approximations
 
 Behaviour that matches JavaScript because of something the generated code relies on rather than says.

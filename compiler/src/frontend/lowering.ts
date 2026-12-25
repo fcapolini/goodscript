@@ -9,11 +9,12 @@ import { bundleModules, type Segment } from './bundle.js';
 import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, recordValue, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
+import { declareAhead } from './declare-ahead.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
 import {
-  findCells, isInCircle, isModuleVariable, loopOf, selfReference, staysLocal, usesThis, type Closure,
+  findCells, isInCircle, isModuleVariable, isUsedAhead, loopOf, selfReference, staysLocal, usesThis, type Closure,
 } from './closures.js';
 import { DeclaredOwnership } from './declared-ownership.js';
 
@@ -331,7 +332,7 @@ export class IRLowering {
       }
     }
 
-    return liftFunctionsCallingEachOther({ modules });
+    return declareAhead(liftFunctionsCallingEachOther({ modules }));
   }
 
   /** A Uint8Array of the language's, not a class of the program that has the name */
@@ -4062,7 +4063,8 @@ export class IRLowering {
     const self = selfReference(node, this.typeChecker);
     // (nor what one gives that sometimes returns nothing)
     const isGenerator = !ts.isArrowFunction(node) && !!node.asteriskToken;
-    const saysType = !!self || isAsync || isGenerator || !node.type && (this.endsUndefined(node) || this.returnsBare(node) || hasFinally(node.body) || isInCircle(node, this.typeChecker));
+    const saysType = !!self || isAsync || isGenerator || !node.type && (this.endsUndefined(node) || this.returnsBare(node) || hasFinally(node.body) || isInCircle(node, this.typeChecker) ||
+      isUsedAhead(node, this.typeChecker));
     // x => x, where x is only ever null or undefined, still gives a value
     const given = ts.isArrowFunction(node) && !node.type && ts.isIdentifier(node.body) && node.body.text !== 'undefined' &&
       isNothing(this.typeChecker.getTypeAtLocation(node.body));
