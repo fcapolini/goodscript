@@ -18,6 +18,7 @@
 
 import ts from 'typescript';
 import { isAssigned } from './closures.js';
+import { recordValue } from './rename-locals.js';
 
 type Edit = [number, number, string];
 
@@ -155,7 +156,7 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
   const holdsElements = (object: ts.Expression): boolean => {
     const type = checker.getNonNullableType(checker.getTypeAtLocation(object));
     return checker.isArrayType(type) || type.symbol?.name === 'ArrayLike' ||
-      !!(type.flags & ts.TypeFlags.StringLike) || !!type.getStringIndexType();
+      !!(type.flags & ts.TypeFlags.StringLike) || !!recordValue(type);
   };
 
   const saysAbsent = (name: ts.Node): boolean => {

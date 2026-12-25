@@ -507,6 +507,17 @@ public:
   using Map<K, V>::Map;
   Record() = default;
   Record(const Map<K, V>& map) : Map<K, V>(map) {}
+  /** Object.keys and Object.entries: a key is a text, also where it was given as a number */
+  Array<String> keys() const {
+    Array<String> result;
+    for (const auto& entry : *this) result.push(String::from(entry.first));
+    return result;
+  }
+  Array<std::tuple<String, V>> entries() const {
+    Array<std::tuple<String, V>> result;
+    for (const auto& entry : *this) result.push(std::make_tuple(String::from(entry.first), entry.second));
+    return result;
+  }
   /** `{ ...other }`: its entries are set here too */
   void spread(const Map<K, V>& other) const {
     for (std::size_t i = 0; i < other.slots(); ++i) {

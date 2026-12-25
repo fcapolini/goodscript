@@ -371,7 +371,7 @@ export function referenceObjectEdits(program: ts.Program): { edits: Map<string, 
     if (checker.isArrayType(type) || checker.isTupleType(type) || ['Map', 'Set'].includes(type.symbol?.name ?? '')) {
       return checker.getTypeArguments(type as ts.TypeReference);
     }
-    const indexed = type.getStringIndexType();
+    const indexed = recordValue(type);
     if (!own(type)) return indexed ? [indexed] : [];
     const fields = type.getProperties().filter(p => !(p.flags & ts.SymbolFlags.Method))
       .map(p => checker.getTypeOfSymbol(p))
@@ -553,12 +553,21 @@ export function finiteRecordEdits(program: ts.Program): Map<string, Array<[numbe
   return edits;
 }
 
+/**
+ * What a record holds under its keys: { [key: string]: V } and { [key: number]: V }. (An array and
+ * a string have elements under numbers, and an enum has names, but they have properties as well)
+ */
+export function recordValue(type: ts.Type): ts.Type | undefined {
+  return type.getStringIndexType() ??
+    (type.flags & ts.TypeFlags.Object && type.getProperties().length === 0 ? type.getNumberIndexType() : undefined);
+}
+
 /** Is an object literal written where a shape or a record is asked for? (`object` and `any` ask for neither) */
 export function saysWhatItIs(checker: ts.TypeChecker, node: ts.ObjectLiteralExpression): boolean {
   const contextual = checker.getContextualType(node);
   if (!contextual) return false;
   const wanted = checker.getNonNullableType(contextual);
-  return wanted.getProperties().length > 0 || !!wanted.getStringIndexType();
+  return wanted.getProperties().length > 0 || !!recordValue(wanted);
 }
 
 /**
@@ -576,10 +585,10 @@ export function recordSpreadEdits(program: ts.Program): Map<string, Array<[numbe
       if (!ts.isObjectLiteralExpression(node) || saysWhatItIs(checker, node)) return;
       const spread = node.properties.filter(ts.isSpreadAssignment)
         .map(p => checker.getTypeAtLocation(p.expression))
-        .find(t => t.getStringIndexType() && t.getProperties().length === 0);
+        .find(t => recordValue(t) && t.getProperties().length === 0);
       const made = checker.getTypeAtLocation(node);
-      if (!spread || made.getStringIndexType()) return;
-      const value = spread.getStringIndexType()!;
+      if (!spread || recordValue(made)) return;
+      const value = recordValue(spread)!;
       if (!made.getProperties().every(p => checker.isTypeAssignableTo(checker.getTypeOfSymbolAtLocation(p, node), value))) return;
       const written = checker.typeToString(spread, node, ts.TypeFormatFlags.NoTruncation);
       found.push([node.getStart(), node.getStart(), '('], [node.getEnd(), node.getEnd(), ` as ${written})`]);

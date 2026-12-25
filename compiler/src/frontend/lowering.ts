@@ -6,7 +6,7 @@
 
 import ts from 'typescript';
 import { bundleModules, type Segment } from './bundle.js';
-import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
+import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, recordValue, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
@@ -62,6 +62,11 @@ function isAbsentType(type: IRType): boolean {
 }
 
 /** T | undefined (or null) for a primitive T */
+function isNumeric(type: IRType): boolean {
+  return type.kind === 'primitive' &&
+    ([PrimitiveType.Number, PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(type.type);
+}
+
 function isOptionalType(type: IRType): boolean {
   if (type.kind !== 'union') return false;
   const present = type.types.filter(t => !isAbsentType(t));
@@ -385,7 +390,7 @@ export class IRLowering {
           ['Map', 'Set'].includes(type.symbol?.name ?? '')) {
         return this.typeChecker.getTypeArguments(type as ts.TypeReference);
       }
-      const indexed = type.getStringIndexType();
+      const indexed = recordValue(type);
       if (!own(type)) return indexed ? [indexed] : [];
       const fields = type.getProperties().filter(p => !(p.flags & ts.SymbolFlags.Method))
         .map(p => this.typeChecker.getTypeOfSymbol(p))
@@ -2402,7 +2407,7 @@ export class IRLowering {
   private recordWanted(node: ts.ObjectLiteralExpression): IRType | undefined {
     const wanted = this.contextWanted(node);
     if (!wanted) return undefined;
-    if (wanted.isUnion() || !wanted.getStringIndexType() || wanted.getProperties().length > 0) return undefined;
+    if (wanted.isUnion() || !recordValue(wanted) || wanted.getProperties().length > 0) return undefined;
     const type = this.convertTsTypeToIRType(wanted);
     return type.kind === 'map' ? type : undefined;
   }
@@ -2969,7 +2974,7 @@ export class IRLowering {
         if (named) return named;
       }
       let object = this.lowerExpr(node.expression, sourceFile);
-      const index = this.lowerExpr(node.argumentExpression, sourceFile);
+      const index = this.lowerIndex(node, object, sourceFile);
       const type = this.inferType(node);
       // a?.[i] where TypeScript knows a is there, after a test, is a[i]
       const known = !!node.questionDotToken && !ts.isElementAccessExpression(node.expression) &&
@@ -3140,7 +3145,7 @@ export class IRLowering {
             from = expr.variable(temporary, 0, value.type);
           }
           const spreadType = this.typeChecker.getTypeAtLocation(prop.expression);
-          if (presentType(from.type).kind === 'map' && spreadType.getStringIndexType()) {
+          if (presentType(from.type).kind === 'map' && recordValue(spreadType)) {
             records.push({ record: from, before: properties.length });
             continue;
           }
@@ -3217,7 +3222,7 @@ export class IRLowering {
         for (let i = 0; i <= properties.length; i++) {
           for (const spread of records.filter(r => r.before === i)) body.push(method('spread', [spread.record]));
           if (i < properties.length) body.push(method('set',
-            [properties[i].computed ?? expr.literal(properties[i].key, mapType.key), properties[i].value]));
+            [properties[i].computed ?? this.recordKey(properties[i].key, mapType), properties[i].value]));
         }
         body.push(stmts.return(this.convertExprToExpression(target)));
         return this.immediately(body, mapType);
@@ -3309,7 +3314,7 @@ export class IRLowering {
     // (a compound assignment of an element that can be read twice is the usual way, unless its value is wanted)
     if (isRepeatable(target) && !value && !forValue) return undefined;
     const object = this.lowerExpr(target.expression, sourceFile);
-    const indexValue = this.lowerExpr(target.argumentExpression, sourceFile);
+    const indexValue = this.lowerIndex(target, object, sourceFile);
     const name = this.freshName();
     this.declaredVariables.set(name, indexValue.type);
     const index = expr.variable(name, 0, indexValue.type);
@@ -3861,10 +3866,39 @@ export class IRLowering {
     return expr.call(setter, [value], types.void());
   }
 
+  /** A key written out, as a record of these keys has it */
+  private recordKey(key: string, record: Extract<IRType, { kind: 'map' }>): IRExpr {
+    return expr.literal(isNumeric(record.key) ? Number(key) : key, record.key);
+  }
+
+  /** The same of any key: `r[5]` and `r['5']` are one entry, whichever of the two its keys are held as */
+  private asRecordKey(node: ts.Expression, key: IRExpr, record: Extract<IRType, { kind: 'map' }>, sourceFile: ts.SourceFile): IRExpr {
+    const isText = key.type.kind === 'primitive' && key.type.type === PrimitiveType.String;
+    if (isNumeric(record.key) ? !isText : !isNumeric(key.type)) return key;
+    if (key.kind === 'literal') return this.recordKey(String(key.value), record);
+    if (isText) this.unsupported(node, sourceFile, 'the keys of this record are numbers: use a number');
+    return this.convertToString(key);
+  }
+
+  /** The i of o[i] */
+  private lowerIndex(node: ts.ElementAccessExpression, object: IRExpr, sourceFile: ts.SourceFile): IRExpr {
+    const index = this.lowerExpr(node.argumentExpression, sourceFile);
+    const held = presentType(object.type);
+    return held.kind === 'map' ? this.asRecordKey(node, index, held, sourceFile) : index;
+  }
+
   /** `"x" in o`: whether the type of o has the property, which is only in doubt if it is optional */
   private lowerIn(node: ts.BinaryExpression, sourceFile: ts.SourceFile): IRExpr {
     if (this.isUnknownObject(node.right)) {
       return this.askObject(node.right, 'has', [this.lowerExpr(node.left, sourceFile)], types.boolean(), sourceFile);
+    }
+    // (a record has the entries it was given, under whatever key)
+    const asked = this.typeChecker.getTypeAtLocation(node.right);
+    if (!asked.isUnion() && recordValue(asked) && this.convertTsTypeToIRType(asked).kind === 'map') {
+      const record = this.lowerExpr(node.right, sourceFile);
+      const held = record.type as Extract<IRType, { kind: 'map' }>;
+      const key = this.asRecordKey(node.left, this.lowerExpr(node.left, sourceFile), held, sourceFile);
+      return expr.call(expr.fieldAccess(record, 'has', types.function([held.key], types.boolean()), false), [key], types.boolean());
     }
     if (!ts.isStringLiteralLike(node.left)) {
       this.unsupported(node, sourceFile, 'in needs the property name written as a string');
@@ -3911,7 +3945,7 @@ export class IRLowering {
     const held = this.elementsHeld(asked);
     if (!held) return undefined;
     const object = this.lowerExpr(asked.expression, sourceFile);
-    const index = this.lowerExpr(asked.argumentExpression, sourceFile);
+    const index = this.lowerIndex(asked, object, sourceFile);
     const callee = expr.variable(held === 'map' ? 'gs::missingKey' : 'gs::missingAt', 0,
       types.function([object.type, index.type], types.boolean()));
     const missing = expr.call(callee, [object, index], types.boolean());
@@ -4029,7 +4063,7 @@ export class IRLowering {
     const container = type.kind === 'array' || type.kind === 'map' || type.kind === 'set';
     if (!variant && !container && !isValueType(type) && !this.isReturnedMissing(node) && !(anyType && !(type.kind === 'union' && type.types.some(isAbsentType)))) return value;
     const object = this.lowerExpr(node.expression, sourceFile);
-    const index = this.lowerExpr(node.argumentExpression, sourceFile);
+    const index = this.lowerIndex(node, object, sourceFile);
     const found = optionalOf(type);
     const callee = this.elementsHeld(node) === 'map'
       ? expr.fieldAccess(object, 'try_get', types.function([index.type], found), false)
@@ -5660,6 +5694,8 @@ export class IRLowering {
         if (indexed && (properties.length === 0 || !!(tsType.symbol?.flags! & ts.SymbolFlags.ObjectLiteral))) {
           return recordOf(types.string(), this.convertTsTypeToIRType(indexed.type, visited));
         }
+        const numbered = recordValue(tsType);
+        if (numbered && !indexed) return recordOf(types.number(), this.convertTsTypeToIRType(numbered, visited));
         if (properties.length > 0) {
           const fields = properties.map(prop => {
             // (a property made by a spread, of a readonly one, is declared nowhere)

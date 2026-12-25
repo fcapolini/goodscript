@@ -3676,7 +3676,15 @@ export class CppCodegen {
         }
         break;
       case 'expressionStatement':
+      case 'throw':
         this.preScanExpression(stmt.expression);
+        break;
+      case 'block':
+        stmt.statements.forEach(s => this.preScanStatement(s));
+        break;
+      case 'functionDecl':
+        this.preScanSignature(stmt);
+        stmt.body.statements.forEach(s => this.preScanStatement(s));
         break;
       case 'if':
         this.preScanExpression(stmt.condition);

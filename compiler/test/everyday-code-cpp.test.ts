@@ -1,7 +1,8 @@
 /**
  * Everyday code that did not build: `find` on objects, fields named like something of C++'s
  * library, a generic object made in a field, the length of an array being set, a `T | undefined`
- * where T is a class, and a variable given a function later. And a Map as JSON, which is `{}`
+ * where T is a class, and a variable given a function later, records keyed by numbers. And two
+ * that built and gave the wrong answer: a Map as JSON, which is `{}`, and `in` of a record
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
@@ -127,6 +128,28 @@ class E { on: (() => void) | null = null; fire(): void { let h = this.on; if (h 
   'maps, sets and records as JSON': `
 const m = new Map<string, number>([['a', 1]]); const r: Record<string, number> = { a: 1 }; const r2: { [k: string]: number[] } = { x: [1] }; class C { m = new Map<string, number>([['b', 2]]); r: Record<string, number> = { q: 2 }; s = new Set<number>([1]); } console.log(JSON.stringify(m), JSON.stringify(r), JSON.stringify(r2), JSON.stringify(new C()), JSON.stringify([m]), JSON.stringify({ m, r }), JSON.stringify(new Set([1])));
 const o: Map<string, number> | null = m; console.log(JSON.stringify(o), JSON.stringify(Object.fromEntries(m)), JSON.stringify([...m]), JSON.stringify([...m.entries()])); console.log(JSON.stringify({ ...r, z: 3 })); const u: Map<string, number> | string = m; console.log(JSON.stringify(u), JSON.stringify(new Map<number, string>()), JSON.stringify(m, null, 2), JSON.stringify(r, null, 2)); let ob: object = m; console.log(JSON.stringify(ob)); ob = r; console.log(JSON.stringify(ob));`,
+
+  'records keyed by numbers': `
+{ const nn: Record<number, string> = { 1: 'a', 2: 'b' }; console.log(nn[1], nn[2], JSON.stringify(nn), nn); nn[3] = 'c'; console.log(nn[3], nn[9] === undefined); }
+{ const nn: { [n: number]: number } = { 10: 1 }; let i = 5; nn[i] = 2; nn[i] += 3; nn[i]++; console.log(nn[5], nn[10], 5 in nn, 7 in nn); console.log(Object.values(nn).length, "10" in nn); }
+{ const nn: Record<number, string> = { 1: 'a', 2: 'b' }; console.log(Object.keys(nn), Object.entries(nn), Object.keys(nn).length); }
+{ const nn: Record<number, string> = { 1: 'a', 2: 'b' }; for (const k of Object.keys(nn)) console.log(k, typeof k, nn[Number(k)]); }
+{ const nn: Record<number, string> = { [1 + 1]: 'x', '7': 's', 1.5: 'h', 0x10: 'hex' }; const k = 4; const o: Record<number, string> = { ...nn, [k]: 'k', 7: 'over' }; console.log(o[2], o[7], o[1.5], o[16], o[4], nn[7]); }
+class C { names: Record<number, string> = { 1: 'one' }; empty: Record<number, number[]> = {}; get(n: number): string { return this.names[n] ?? 'none'; } } const c = new C(); console.log(c.get(1), c.get(2)); c.empty[3] = [1]; c.empty[3].push(2); console.log(c.empty[3], c.empty, JSON.stringify(c)); function f(r: Record<number, string>): number { return Object.keys(r).length; } console.log(f({ 5: 'z' }), f({}));`,
+
+  'records keyed by numbers, listed, copied and nested': `
+{ const codes: Record<number, string> = { 200: 'OK', 404: 'Not Found' }; for (const [k, v] of Object.entries(codes)) console.log(k.length, v); console.log(Object.fromEntries(Object.entries(codes))); const neg: Record<number, string> = {}; neg[-1] = 'n'; console.log(neg[-1], JSON.stringify(neg)); console.log(Object.values(codes).length); }
+{ const r: Record<string, number> = { 5: 2, x: 1 }; let n = 5; r[n] += 1; r[7] = 4; r[n]++; r[n + 2]--; console.log(r[5], r['5'], r[n], r[7], r[8] === undefined, r[8] ?? -1, Object.keys(r).length); const nn: Record<number, string> = { 1: 'a' }; console.log(nn['1'], nn['2'] ?? 'none', '1' in nn, n in nn);
+const big: Record<number, string> = {}; for (let i = 0; i < 3; i++) big[i * 100] = 'v' + i; console.log(big, Object.keys(big).map(k => k + '!'), { ...big, 5: 'five' }[5], Object.entries(big).length); const lit = { [n]: 'q' }; console.log(lit[5], Object.keys(lit)); function add(m: Record<number, number>, k: number): void { m[k] = (m[k] ?? 0) + 1; } const cnt: Record<number, number> = {}; for (const v of [3, 1, 3, 3]) add(cnt, v); console.log(cnt[3], cnt[1], cnt[2] ?? 0); const maybe: Record<number, string> | null = { 2: 'two' }; console.log(maybe?.[2]); const opt: Record<number, string | undefined> = { 1: undefined }; console.log(opt[1] === undefined, opt[2] === undefined);
+let ob: object = nn; console.log(Object.keys(ob), JSON.stringify(ob)); const copy = { ...nn }; copy[9] = 'z'; console.log(nn[9] === undefined, copy); const pairs: Array<[string, string]> = Object.entries(nn); console.log(pairs[0][0].length); type Codes = { [code: number]: { text: string } }; const cs: Codes = { 1: { text: 'one' } }; console.log(cs[1].text, Object.values(cs).map(c => c.text)); }
+enum E { A, B } const n: Record<E, string> = { [E.A]: 'a', [E.B]: 'b' }; console.log(n[E.A], n[E.B], n); const m: Record<1 | 2, string> = { 1: 'x', 2: 'y' }; const w: 1 | 2 = 2; console.log(m[1], m[w], Object.keys(m)); const nest: Record<number, Record<number, string>> = { 1: { 2: 'deep' } }; console.log(nest[1][2], nest); class P { n = 1; } const ps: Record<number, P> = { 4: new P() }; console.log(ps[4].n, ps[5] === undefined);`,
+
+  'in, asked of a record': `
+const r: Record<string, number> = { a: 1, 5: 2 }; const k: string = 'a'; const n: number = 5; console.log('a' in r, 'b' in r, k in r, k + 'x' in r, n in r, 5 in r, r[5]); function has(o: { [k: string]: number }, k: string): boolean { return k in o; } console.log(has(r, 'a'), has(r, 'z')); class C { r: Record<number, number> = { 3: 1 }; has(n: number): boolean { return n in this.r; } } console.log(new C().has(3), new C().has(4)); interface I { a?: number } const i: I = {}; console.log('a' in i);`,
+
+  'object types named only inside a block or an inner function': `
+{ const cs: Record<string, { text: string }> = { a: { text: 'one' } }; console.log(cs['a'].text); { const deep = { x: 1, y: [{ z: 'q' }] }; console.log(deep.y[0].z, deep); } }
+function outer(n: number): number { let calls = 0; function inner(k: number): number { calls++; const at = { left: k, right: k * 2 }; return k > 0 ? at.right + inner(k - 1) : at.left; } return inner(n) + calls; } console.log(outer(3));`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };
