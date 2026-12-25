@@ -29,13 +29,14 @@
  *   - gs::setInterval/clearInterval: Interval timer support
  *   - gs::FileSystem: Cross-platform filesystem operations (sync)
  *   - gs::FileSystemAsync: Async filesystem operations (requires cppcoro)
- *   - gs::shared_ptr<T>: Non-atomic shared pointer for single-threaded use
- *   - gs::weak_ptr<T>: Non-atomic weak pointer for single-threaded use
+ *   - gs::shared_ptr<T>: Reference-counted pointer
+ *   - gs::weak_ptr<T>: Weak pointer
  */
 
 #include <functional>
 
 // Ownership mode runtime types (must be included BEFORE common files)
+#include "pool.hpp"
 #include "gs_string.hpp"
 #include "gs_string_builder.hpp"
 #include "gs_array.hpp"
@@ -89,14 +90,8 @@
 namespace gs {
 
 /**
- * Non-atomic shared_ptr for single-threaded performance
- * 
- * GoodScript targets single-threaded execution, so we use non-atomic
- * reference counting for better performance.
- * 
- * Note: This is a placeholder. Full implementation requires custom allocator
- * or using boost::shared_ptr with non-atomic counting.
- * For now, we use std::shared_ptr (which is atomic).
+ * A reference to an object. std::shared_ptr, whose count is atomic though a program has
+ * one thread of its own
  */
 template<typename T>
 using shared_ptr = std::shared_ptr<T>;
@@ -178,7 +173,7 @@ bool is_type(const weak_ptr<S>& value) {
  */
 template<typename T, typename... Args>
 shared_ptr<T> make_shared(Args&&... args) {
-  return std::make_shared<T>(std::forward<Args>(args)...);
+  return std::allocate_shared<T>(detail::PoolAllocator<T>(), std::forward<Args>(args)...);
 }
 
 /**

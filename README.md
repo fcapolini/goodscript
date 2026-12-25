@@ -651,7 +651,7 @@ pnpm dev
 - [x] Programs of several files in native mode: imports and exports of every form (default, renamed, `* as`, re-exports), files run in import order, joined into one C++ module before compiling (`compiler/src/frontend/bundle.ts`). A whole module cannot be used as a value
 - [x] VS Code extension that shows what `gsc` reports (not on the Marketplace yet)
 - [ ] Additional backends (TypeScript, WASM, LLVM; planned in the architecture, not implemented)
-- [ ] Performance work: on the benchmarks (`pnpm bench`), GC builds take 0.2-0.8x as long as Node.js where the work is mostly computation, and 1.0-1.5x as long where it is mostly allocation (many small objects or short-lived strings). Ownership builds are about as fast on computation, but 1.6-2.9x as long as Node.js on allocation
+- [ ] Performance work: on the benchmarks (`pnpm bench`), GC builds take 0.2-0.8x as long as Node.js where the work is mostly computation, and 1.0-1.5x as long where it is mostly allocation (many small objects or short-lived strings). Ownership builds are about as fast on computation, but 1.2-1.6x as long as Node.js on allocation
 
 ## License
 
