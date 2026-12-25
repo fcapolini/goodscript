@@ -271,6 +271,7 @@ export class CppCodegen {
   private currentFunctionReturnType: IRType | null = null;  // Track current function return type for nullopt returns
   private hierarchy = new Hierarchy([]);
   private userClassNames = new Set<string>();
+  private classTypeParams = new Map<string, number>(); // how many a generic class has
   /** Variables given another value after their first (by name) */
   private assigned = new Set<string>();
   /** What lets go of no object, so that those it uses need no keeping (in ownership mode) */
@@ -369,6 +370,8 @@ export class CppCodegen {
     this.hierarchy = new Hierarchy(program.modules);
     this.userClassNames = new Set(program.modules.flatMap(m => m.declarations)
       .filter((d): d is IRClassDecl => d.kind === 'class').map(d => d.name));
+    this.classTypeParams = new Map(program.modules.flatMap(m => m.declarations)
+      .filter((d): d is IRClassDecl => d.kind === 'class').map(d => [d.name, d.typeParams?.length ?? 0]));
     // `name = 'NotFound'` of an Error names the Error: the constructor sets it, and it is no field
     for (const cls of program.modules.flatMap(m => m.declarations)) {
       if (cls.kind !== 'class' || !this.derivesFromError(cls.name)) continue;
@@ -996,6 +999,12 @@ export class CppCodegen {
     this.emit('}');
     
     this.currentFunctionReturnType = previousReturnType;
+  }
+
+  /** A class whose static method is called. That uses none of the class's type parameters, so any types will do */
+  private staticOwner(name: string): string {
+    const count = this.classTypeParams.get(name) ?? 0;
+    return this.sanitizeIdentifier(name) + (count > 0 ? `<${Array(count).fill('double').join(', ')}>` : '');
   }
 
   /** A class as it names itself: with its type parameters, if it has them */
@@ -2905,7 +2914,7 @@ export class CppCodegen {
         // A.make(): a static method of one of the program's classes
         if (expr.object.kind === 'identifier' && this.userClassNames.has(expr.object.name)) {
           const types = expr.typeArgs?.map((t: IRType) => this.generateCppType(t)).join(', ');
-          return `${this.sanitizeIdentifier(expr.object.name)}::${member}${types ? `<${types}>` : ''}`;
+          return `${this.staticOwner(expr.object.name)}::${member}${types ? `<${types}>` : ''}`;
         }
 
         // Special handling for Math static methods

@@ -10,6 +10,7 @@ import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEd
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import { declareAhead } from './declare-ahead.js';
+import { nameTypeParamsApart } from './own-type-params.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
@@ -332,7 +333,7 @@ export class IRLowering {
       }
     }
 
-    return declareAhead(liftFunctionsCallingEachOther({ modules }));
+    return nameTypeParamsApart(declareAhead(liftFunctionsCallingEachOther({ modules })));
   }
 
   /** A Uint8Array of the language's, not a class of the program that has the name */
