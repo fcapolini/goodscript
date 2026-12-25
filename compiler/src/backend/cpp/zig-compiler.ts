@@ -350,6 +350,8 @@ export class ZigCompiler {
         '-std=c++20',
         `-O${optimize}`,
         '-c',
+        // a * b + c is rounded twice in JavaScript: not to be made one instruction, which rounds once
+        '-ffp-contract=off',
       ];
       
       // Conditionally enable features

@@ -75,7 +75,7 @@ export class CppHarness {
     }
     const binary = path.join(out, 'main');
     execFileSync('c++', [
-      '-std=c++20', '-w', ...flags, ...this.features(out), '-I', root, '-I', out,
+      '-std=c++20', '-w', '-ffp-contract=off', ...flags, ...this.features(out), '-I', root, '-I', out,
       '-I', path.join(root, 'vendor/cppcoro/include'),
       '-I', path.join(root, 'vendor/cpp-httplib'),
       path.join(out, 'main.cpp'), ...this.cppcoroSources(out), ...(mode === 'gc' ? this.buildCollector() : []), ...this.pcre2(out), '-o', binary,
