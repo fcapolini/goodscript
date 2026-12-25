@@ -114,12 +114,6 @@ SlotRange<Set<T>> iterate(Set<T>&& set) { return SlotRange<Set<T>>(set); }
 template<typename C>
 C iterate(C&& other) { return std::forward<C>(other); }
 
-/** A generator method's items, with the object it belongs to kept alive for as long */
-template<typename G>
-G holding(Counted<void> keep, G inner) {
-  for (auto&& item : inner) co_yield item;
-}
-
 /** A function* inside another: the closure lives as long as what a call of it gives is read, as its captures must */
 template<typename F>
 class GeneratorClosure {

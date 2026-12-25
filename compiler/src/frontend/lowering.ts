@@ -27,7 +27,7 @@ function isAmbient(node: ts.Statement): boolean {
 function isValueType(type: IRType): boolean {
   // Arrays, maps and the like are handles with no null of their own
   if (['array', 'map', 'set', 'tuple', 'promise', 'regexp', 'bigint', 'struct'].includes(type.kind)) return true;
-  if (type.kind === 'generator' && type.iterable) return true;
+  if (type.kind === 'generator' && !type.async) return true;
   // A T may turn out to be anything, so room has to be made for nothing
   if (type.kind === 'typeParam' && !type.constraint) return true;
   // Error is held as a value of the runtime's
@@ -49,6 +49,8 @@ function typeKey(type: IRType, depth = 0): string {
     case 'union': return `(${type.types.map(t => typeKey(t, depth + 1)).join('|')})`;
     case 'map': return `${(type as { record?: boolean }).record ? 'record' : 'map'}<${typeKey(type.key, depth + 1)},${typeKey(type.value, depth + 1)}>`;
     case 'set': return `set<${typeKey(type.element, depth + 1)}>`;
+    case 'generator':
+      return `generator<${[type.element, type.returns, type.sends].map(t => t ? typeKey(t, depth + 1) : '').join(',')}>${type.async ? 'async' : ''}${type.iterable ? 'iterable' : ''}`;
     default: return type.kind;
   }
 }
@@ -395,12 +397,11 @@ export class IRLowering {
     };
     const own = this.walked(node, value);
     if (own !== value) return wrap('gs_iterableFrom', own);
-    // Something that may be missing is wrapped when it is there. A generator that may be is
-    // moved on by reading it, so it cannot be taken out of where it is
+    // Something that may be missing is wrapped when it is there
     const given = presentType(value.type);
     const optional = isOptionalType(value.type);
     if (given.kind === 'generator' && given.iterable && optional) return value;
-    if (given.kind === 'array' || given.kind === 'set' || given.kind === 'map' || (given.kind === 'generator' && !optional) ||
+    if (given.kind === 'array' || given.kind === 'set' || given.kind === 'map' || given.kind === 'generator' ||
         this.isCharacters(this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node)))) {
       const wrapped = wrap('gs_iterable', value);
       return optional ? { ...wrapped, type: optionalOf(result) } : wrapped;
@@ -1417,6 +1418,15 @@ export class IRLowering {
           [expr.literal('unreachable', types.string())], types.class('Error', Ownership.Own))));
       }
       let value = node.expression ? this.lowerExpression(node.expression, sourceFile) : undefined;
+      const maker = value && ts.findAncestor(node, ts.isFunctionLike);
+      if (maker && (maker as ts.FunctionDeclaration).asteriskToken && !isNothing(this.typeChecker.getTypeAtLocation(node.expression!)) &&
+          !(this.typeChecker.getTypeAtLocation(node.expression!).flags & ts.TypeFlags.Void)) {
+        const made = this.lowerReturnType(maker as ts.SignatureDeclaration, sourceFile);
+        if (made.kind === 'generator' && !made.returns) {
+          this.unsupported(node, sourceFile, made.async ? 'an async generator cannot return a value yet'
+            : 'say what the generator returns: Generator<T, TReturn>');
+        }
+      }
       
       // In async functions, unwrap Promise.resolve(x) to just x
       // and convert Promise.reject(x) to throw x
@@ -2305,7 +2315,7 @@ export class IRLowering {
    * TODO: Phase out once we convert AST-level statements to SSA blocks
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
-    const value = this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
+    const value = this.readStep(node, sourceFile) ?? this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
     const guarded = this.asIterable(node,
       this.asArrayLike(node, this.asShape(node, this.asGuarded(node, value)), sourceFile), sourceFile);
     // (an element past the end, returned where nothing may be, is nothing)
@@ -2416,7 +2426,10 @@ export class IRLowering {
   private toldNothing(node: ts.Expression, value: IRExpr, type: ts.Type, sourceFile: ts.SourceFile): IRExpr {
     const listed = this.toldEach(node, value);
     if (listed) value = listed.value;
-    const nothing = listed?.nothing ?? this.nothingOf(type);
+    // (r.value, where next() gave r, is undefined at the end. Whether it is done is always there)
+    const step = this.stepHeld(node);
+    const nothing = listed?.nothing ?? this.nothingOf(type) ??
+      (step && step.kind !== 'primitive' ? { own: 'undefined' as const } : undefined);
     // (a null written out says so by itself)
     if (!nothing || value.kind === 'literal' && (value.value !== null || nothing.own === 'null')) return value;
     const result = types.void();
@@ -2681,6 +2694,9 @@ export class IRLowering {
    * own type says only what it was given, and `{ q: null }` says nothing of what q holds
    */
   private shapeWanted(node: ts.ObjectLiteralExpression): IRType | undefined {
+    // { value: 1, done: false } where an IteratorResult<number> is wanted
+    const step = this.stepWanted(node);
+    if (step) return step;
     const wanted = this.contextWanted(node);
     if (!wanted) return undefined;
     if (wanted.isUnion() || !(wanted.flags & ts.TypeFlags.Object)) return undefined;
@@ -3062,7 +3078,16 @@ export class IRLowering {
       if (node.asteriskToken || !node.expression) {
         this.unsupported(node, sourceFile, 'write yield with a value; yield* is supported as a statement (`yield* items;`), not inside an expression');
       }
-      return expr.unary(UnaryOp.Yield, this.lowerExpr(node.expression, sourceFile), types.void());
+      const value = this.lowerExpr(node.expression, sourceFile);
+      if (ts.isExpressionStatement(node.parent)) return expr.unary(UnaryOp.Yield, value, types.void());
+      // const x = yield v: what next(x) is called with
+      const maker = ts.findAncestor(node, ts.isFunctionLike);
+      const made = maker && this.lowerReturnType(maker as ts.SignatureDeclaration, sourceFile);
+      if (made?.kind !== 'generator' || !made.sends) {
+        this.unsupported(node, sourceFile, made?.kind === 'generator' && made.async ? 'an async generator cannot be sent anything yet'
+          : 'say what next() sends the generator: Generator<T, TReturn, TNext>');
+      }
+      return expr.unary(UnaryOp.Yield, value, made.sends);
     }
 
     // Await expression
@@ -3328,6 +3353,7 @@ export class IRLowering {
       const given = [whenTrue, whenFalse].flatMap(side => side.type.kind === 'union' ? side.type.types : [side.type]);
       if (wanted?.kind === 'union' && given.every(t =>
         isAbsentType(t) ? wanted.types.some(isAbsentType) : !!this.alternativeOf(wanted, t))) type = wanted;
+      type = type.kind === 'union' && this.stepWanted(node) || type;
       return expr.conditional(condition, whenTrue, whenFalse, type);
     }
 
@@ -4650,6 +4676,143 @@ export class IRLowering {
     return this.runtimeCall(method === 'all' ? 'gs::promiseAll' : `gs::${method}`, element, [items], types.promise(result));
   }
 
+  /** A generator, with what it returns and what next(v) sends it, where its type says so */
+  private generatorOf(element: IRType, type: ts.Type): IRType {
+    const [, returned, sent] = this.typeChecker.getTypeArguments(type as ts.TypeReference);
+    const nothing = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void | ts.TypeFlags.Never;
+    const said = (t: ts.Type | undefined) => t && !(t.flags & nothing)
+      ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)) : undefined;
+    const [returns, sends] = [said(returned), said(sent)];
+    return { kind: 'generator', element, ...(returns && { returns }), ...(sends && { sends }) };
+  }
+
+  /**
+   * What next() of a generator gives, { value, done }. TypeScript has it be one of two types, by `done`:
+   * here it is one, whose value may be what the generator yields, what it returns, or nothing
+   */
+  private stepType(type: ts.Type): Extract<IRType, { kind: 'struct' }> | undefined {
+    const parts = type.isUnion() ? type.types : [type];
+    if (!parts.every(t => ['IteratorYieldResult', 'IteratorReturnResult'].includes(t.symbol?.name ?? '') &&
+        t.symbol.declarations?.every(d => d.getSourceFile().isDeclarationFile))) return undefined;
+    const nothing = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void | ts.TypeFlags.Never;
+    const given = parts.map(t => this.typeChecker.getTypeArguments(t as ts.TypeReference)[0]).filter(t => t && !(t.flags & nothing));
+    const held = given.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)))
+      .flatMap(t => t.kind === 'union' ? t.types : [t]).filter(t => !isAbsentType(t));
+    const distinct = held.filter((t, i) => held.findIndex(o => typeKey(o) === typeKey(t)) === i);
+    const value = distinct.length === 0 ? neverThere() : optionalOf(distinct.length === 1 ? distinct[0] : types.union(distinct));
+    return {
+      kind: 'struct',
+      fields: [{ name: 'value', type: value }, { name: 'done', type: types.boolean() }],
+      ownership: Ownership.Value,
+      step: true,
+    } as Extract<IRType, { kind: 'struct' }>;
+  }
+
+  private stepWanted(node: ts.Expression) {
+    const wanted = this.typeChecker.getContextualType(node);
+    return wanted && this.stepType(this.typeChecker.getNonNullableType(wanted));
+  }
+
+  /** The type of what next() gave, whatever has been found out of it since */
+  private stepOf(node: ts.Expression): Extract<IRType, { kind: 'struct' }> | undefined {
+    return this.stepType(this.typeChecker.getTypeAtLocation(node)) && this.stepType(this.declaredTypeOf(node));
+  }
+
+  /**
+   * What `r.value` or `r.done` is held as, where r is what next() gave, or a constant made from it. TypeScript calls it
+   * `any` where nothing says what the generator returns, though it is an item or nothing
+   */
+  private stepHeld(node: ts.Node, depth = 0): IRType | undefined {
+    const read = (from: ts.Expression, name: string) => this.stepOf(from)?.fields.find(f => f.name === name)?.type;
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    if (ts.isPropertyAccessExpression(node)) return node.questionDotToken ? undefined : read(node.expression, node.name.text);
+    const declaration = ts.isIdentifier(node) ? this.symbolOf(node)?.valueDeclaration : undefined;
+    if (!declaration || depth > 4) return undefined;
+    if (ts.isBindingElement(declaration)) {
+      // const { value, done } = items.next()
+      const source = declaration.parent.parent;
+      const name = declaration.propertyName ?? declaration.name;
+      return ts.isObjectBindingPattern(declaration.parent) && ts.isVariableDeclaration(source) && source.initializer &&
+        !declaration.initializer && ts.isIdentifier(name) ? read(source.initializer, name.text) : undefined;
+    }
+    if (!ts.isVariableDeclaration(declaration) || declaration.type || !declaration.initializer) return undefined;
+    // const v = items.next().value
+    const type = this.typeChecker.getTypeOfSymbol(this.symbolOf(node as ts.Identifier)!);
+    return (type.isUnion() ? type.types : [type]).some(t => t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Void))
+      ? this.stepHeld(declaration.initializer, depth + 1) : undefined;
+  }
+
+  /** Reads it: as an item where TypeScript knows that there is one, or one is needed */
+  private readStep(node: ts.Expression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    if (!ts.isPropertyAccessExpression(node) && !ts.isIdentifier(node) || isWritten(node)) return undefined;
+    const held = this.stepHeld(node);
+    if (!held) return undefined;
+    const value = ts.isPropertyAccessExpression(node)
+      ? { ...expr.fieldAccess({ ...this.lowerValue(node.expression, sourceFile), type: this.stepOf(node.expression)! } as IRExpr, node.name.text, held, false), field: true } as IRExpr
+      : { ...expr.variable(node.text, 0, held), ...(this.isOfModule(node) && { ofModule: true }) } as IRExpr;
+    if (isAssignedOrTested(node) || isAskedWithQuestionDot(node) || held.kind !== 'union') return value;
+    const found = this.typeChecker.getTypeAtLocation(node);
+    let here: ts.Type | undefined = found;
+    if (isUnknown(found)) {
+      const { parent } = node;
+      const isSum = ts.isBinaryExpression(parent) && (parent.operatorToken.kind === ts.SyntaxKind.PlusToken ||
+        parent.operatorToken.kind === ts.SyntaxKind.LessThanToken || parent.operatorToken.kind === ts.SyntaxKind.GreaterThanToken ||
+        parent.operatorToken.kind === ts.SyntaxKind.LessThanEqualsToken || parent.operatorToken.kind === ts.SyntaxKind.GreaterThanEqualsToken ||
+        parent.operatorToken.kind === ts.SyntaxKind.MinusToken || parent.operatorToken.kind === ts.SyntaxKind.AsteriskToken ||
+        parent.operatorToken.kind === ts.SyntaxKind.SlashToken || parent.operatorToken.kind === ts.SyntaxKind.PercentToken);
+      const isOwner = (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node;
+      if ((isSum || isOwner) && isOptionalType(held)) return this.unwrap(value);
+      here = isOwner ? undefined : this.typeChecker.getContextualType(node);
+    }
+    if (!here || isUnknown(here)) return value;
+    const parts = here.isUnion() ? here.types : [here];
+    if (parts.some(t => t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void | ts.TypeFlags.Never))) return value;
+    if (isOptionalType(held)) return this.unwrap(value);
+    if (!this.isVariantUnion(held)) return value;
+    const wanted = this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(here));
+    const alternative = this.isVariantUnion(wanted) ? undefined : this.alternativeOf(held, wanted);
+    return alternative ? this.variantCall('gs_as', value, alternative, alternative) : value;
+  }
+
+  /** items.next(), items.next(v), items.return(v) and items.throw(e) of a generator */
+  private lowerStep(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    const called = node.expression;
+    // tree[Symbol.iterator](): the generator the class gives. A generator gives itself
+    if (ts.isElementAccessExpression(called) && called.argumentExpression.getText(sourceFile) === 'Symbol.iterator') {
+      const value = this.lowerExpr(called.expression, sourceFile);
+      const items = this.walked(called.expression, value);
+      if (items === value && (value.type.kind !== 'generator' || value.type.iterable)) {
+        this.unsupported(node, sourceFile, 'only a generator, or an object with a *[Symbol.iterator]() of its own, can be asked for its iterator: read this with for...of');
+      }
+      return items;
+    }
+    if (!ts.isPropertyAccessExpression(called) || !['next', 'return', 'throw'].includes(called.name.text)) return undefined;
+    const method = called.name.text;
+    const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(called.expression));
+    const { symbol } = owner;
+    if (!symbol?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) return undefined;
+    if (/^Async(Generator|IterableIterator|IteratorObject)$/.test(symbol.name)) {
+      this.unsupported(node, sourceFile, `${method}() of an async generator is not supported yet: read it with for await`);
+    }
+    if (/^(Map|Set|Array|String|RegExpString)Iterator$/.test(symbol.name) || symbol.name === 'IteratorObject') {
+      this.unsupported(node, sourceFile, `${method}() works on what a function* gives only: read this with for...of`);
+    }
+    if (!['Generator', 'IterableIterator'].includes(symbol.name)) return undefined;
+    const items = this.lowerExpr(called.expression, sourceFile);
+    if (items.type.kind !== 'generator' || called.questionDotToken || node.questionDotToken) {
+      this.unsupported(node, sourceFile, `${method}() of a generator that may not be there is not supported yet: test it first`);
+    }
+    const result = this.stepType(this.typeChecker.getTypeAtLocation(node))!;
+    // (next(undefined) sends nothing, as next() does)
+    const given = node.arguments.filter(a => !(ts.isIdentifier(a) && a.text === 'undefined'));
+    if (method === 'next' && given.length > 0 && !items.type.sends) {
+      this.unsupported(node, sourceFile, 'say what next() sends the generator: Generator<T, TReturn, TNext>');
+    }
+    const args = [items, ...given.map(a => this.lowerExpr(a, sourceFile))];
+    const callee = { ...expr.variable(`gs::${method}Of`, 0, types.function(args.map(a => a.type), result)), typeArgs: [result] };
+    return expr.call(callee as IRExpr, args, result);
+  }
+
   private settledOf(value: IRType): IRType {
     return {
       kind: 'struct',
@@ -5087,6 +5250,8 @@ export class IRLowering {
     if (seen.has(node)) return undefined;
     seen.add(node);
     if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) return this.madeType(node.expression, seen);
+    const step = this.stepHeld(ts.isBindingElement(node) || ts.isVariableDeclaration(node) ? node.name : node);
+    if (step) return step;
     const elementOf = (made: IRType | undefined) => made?.kind === 'array' ? made.element : undefined;
     const valueType = (value: ts.Expression): IRType | undefined => {
       const made = this.madeType(value, seen);
@@ -5168,6 +5333,8 @@ export class IRLowering {
   }
 
   private lowerCallExpr(node: ts.CallExpression, sourceFile: ts.SourceFile): IRExpr {
+    const step = this.lowerStep(node, sourceFile);
+    if (step) return step;
     if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'raw' &&
         ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'String' &&
         this.symbolOf(node.expression.expression)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
@@ -5685,10 +5852,9 @@ export class IRLowering {
 
       // A generator: the sequence a function* gives
       if (['Generator', 'IterableIterator', 'Iterable'].includes(name) && typeNode.typeArguments?.length) {
-        return {
-          kind: 'generator', element: this.lowerTypeNode(typeNode.typeArguments[0], sourceFile),
-          ...(this.iterableElement(this.typeChecker.getTypeFromTypeNode(typeNode)) ? { iterable: true } : {}),
-        };
+        const said = this.typeChecker.getTypeFromTypeNode(typeNode);
+        const element = this.lowerTypeNode(typeNode.typeArguments[0], sourceFile);
+        return this.iterableElement(said) ? { kind: 'generator', element, iterable: true } : this.generatorOf(element, said);
       }
       if (['AsyncGenerator', 'AsyncIterableIterator', 'AsyncIterable'].includes(name) && typeNode.typeArguments?.length) {
         return { kind: 'generator', element: this.lowerTypeNode(typeNode.typeArguments[0], sourceFile), async: true };
@@ -5944,6 +6110,10 @@ export class IRLowering {
 
   private inferType(node: ts.Node): IRType {
     const tsType = this.typeChecker.getTypeAtLocation(node);
+    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
+      const step = this.stepOf(node) ?? this.stepHeld(node);
+      if (step) return step;
+    }
     if (this.involvesAny(tsType)) {
       const made = this.madeType(node);
       if (made) return made;
@@ -6002,6 +6172,8 @@ export class IRLowering {
     }
     // (what setTimeout gives is an object to Node's typings, and a number to the runtime, as in a browser)
     if (isTimer(tsType)) return types.number();
+    const step = this.stepType(tsType);
+    if (step) return step;
     const settled = this.settledResult(tsType, visited);
     if (settled) return settled;
     const runtime = this.runtimeType(tsType, visited);
@@ -6133,11 +6305,8 @@ export class IRLowering {
 
     if (tsType.symbol && ['Generator', 'IterableIterator', 'AsyncGenerator', 'AsyncIterableIterator'].includes(tsType.symbol.name)) {
       const [element] = (tsType as ts.TypeReference).typeArguments ?? [];
-      return {
-        kind: 'generator',
-        ...(tsType.symbol.name.startsWith('Async') ? { async: true } : {}),
-        element: element ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element), visited) : types.void(),
-      };
+      const held = element ? this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element), visited) : types.void();
+      return tsType.symbol.name.startsWith('Async') ? { kind: 'generator', async: true, element: held } : this.generatorOf(held, tsType);
     }
 
     const iterated = this.iterableElement(tsType);

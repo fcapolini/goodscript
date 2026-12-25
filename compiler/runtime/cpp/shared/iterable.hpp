@@ -3,6 +3,7 @@
 // Iterable<T> for both memory modes: anything that can be walked, its kind forgotten.
 // Include after array.hpp and map.hpp.
 #include "../gs_iterate.hpp"
+#include "generator.hpp"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -13,8 +14,8 @@ namespace gs {
 /**
  * An array, set, map, string or generator, as something to loop over. Each loop
  * asks for the items anew and takes them one at a time, so changes made to a
- * collection are seen and a generator may go on forever. A generator is used up
- * by the first loop.
+ * collection are seen and a generator may go on forever. A generator is one sequence:
+ * a second loop finds nothing left.
  */
 template<typename T>
 class Iterable {
@@ -110,16 +111,10 @@ Iterable<T> iterable(const String& text) {
   });
 }
 
-/** A generator is walked once: the first loop has it */
-template<typename T, typename G>
-  requires requires { typename std::remove_cvref_t<G>::promise_type; }
-Iterable<T> iterable(G&& source) {
-  auto kept = std::make_shared<std::remove_cvref_t<G>>(std::move(source));
-  auto taken = std::make_shared<bool>(false);
-  return Iterable<T>([kept, taken] {
-    if (*taken) return typename Iterable<T>::Next([] { return std::optional<T>(); });
-    *taken = true;
-    return detail::walkRange<T>(kept);
+template<typename T, typename U, typename R, typename N>
+Iterable<T> iterable(const Generator<U, R, N>& source) {
+  return Iterable<T>([source] {
+    return detail::walkRange<T>(std::make_shared<GeneratorRange<Generator<U, R, N>>>(source));
   });
 }
 

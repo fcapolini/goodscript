@@ -84,6 +84,7 @@
 #include "../shared/bigint.hpp"
 #include "../shared/dynamic.hpp"  // `object`, which holds any of the above
 #include "../shared/lookup.hpp"
+#include "../shared/step.hpp"
 
 // Memory management utilities
 #include <memory>

@@ -83,11 +83,11 @@ function returnsSomewhere(node: unknown): boolean {
 }
 
 /** Is there a function* in it, inside of other functions? */
-function makesGenerator(node: unknown): boolean {
-  if (Array.isArray(node)) return node.some(makesGenerator);
+function makesAsyncGenerator(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(makesAsyncGenerator);
   if (!node || typeof node !== 'object') return false;
-  if ((node as { generator?: boolean }).generator) return true;
-  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && makesGenerator(child));
+  if ((node as { generator?: boolean }).generator && (node as { async?: boolean }).async) return true;
+  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && makesAsyncGenerator(child));
 }
 
 /** Do the statements await, other than inside a function of their own? */
@@ -372,8 +372,7 @@ export class CppCodegen {
       this.emit('#include "runtime/cpp/ownership/gs_runtime.hpp"');
     }
     
-    if (this.moduleUsesGenerators(module)) {
-      this.emit('#include <cppcoro/generator.hpp>');
+    if (this.usesAsyncGenerators(module)) {
       this.emit('#include <cppcoro/async_generator.hpp>');
     }
     
@@ -492,11 +491,12 @@ export class CppCodegen {
     return made.returnType?.kind === 'generator' && (made.generator ?? !made.returnType.iterable);
   }
 
-  private moduleUsesGenerators(module: IRModule): boolean {
+  private usesAsyncGenerators(module: IRModule): boolean {
+    const isAsync = (type: IRType) => type.kind === 'generator' && !!type.async;
     return module.declarations.some(decl =>
-      (decl.kind === 'function' && decl.returnType.kind === 'generator') ||
-      (decl.kind === 'class' && decl.methods.some(m => m.returnType.kind === 'generator'))) ||
-      [module.declarations, module.initStatements].some(makesGenerator);
+      (decl.kind === 'function' && isAsync(decl.returnType)) ||
+      (decl.kind === 'class' && decl.methods.some(m => isAsync(m.returnType)))) ||
+      [module.declarations, module.initStatements].some(makesAsyncGenerator);
   }
 
   private generateHeaderDeclaration(decl: IRDeclaration): void {
@@ -970,7 +970,7 @@ export class CppCodegen {
   /** `return null`, `return undefined` or `return;` where there may be a value: an async function still has to say so */
   private returnsNothing(): string {
     const returns = this.currentFunctionReturnType;
-    if (this.isGeneratorContext) return 'co_return;';
+    if (this.isGeneratorContext) return returns?.kind === 'generator' && returns.returns ? `co_return ${this.generateCppType(returns.returns)}{};` : 'co_return;';
     const given = !this.isAsyncContext ? returns : returns?.kind === 'promise' ? returns.resultType : null;
     const keyword = this.isAsyncContext ? 'co_return' : 'return';
     if (!given || this.isVoidType(given)) return `${keyword};`;
@@ -1276,6 +1276,8 @@ export class CppCodegen {
       // An async function that ends without a co_return, and may have no co_await either,
       // would not be a coroutine at all
       const returns = this.currentFunctionReturnType;
+      // (one with nothing to yield would be no coroutine, and one that ends says what it returns)
+      if (isGenerator) this.emit(this.returnsNothing());
       if (isAsync && !isGenerator && returns?.kind === 'promise') {
         if (this.isVoidType(returns.resultType)) this.emit('co_return;');
         // (one that only throws has to be a coroutine too, or it throws at its caller)
@@ -1407,6 +1409,18 @@ export class CppCodegen {
       case 'return':
         if (stmt.value) {
           const returnKeyword = this.isAsyncContext || this.isGeneratorContext ? 'co_return' : 'return';
+
+          if (this.isGeneratorContext && !(this.currentFunctionReturnType?.kind === 'generator' && this.currentFunctionReturnType.returns)) {
+            // (what it returns is nothing that next() could give)
+            const done = this.generateExpression(stmt.value);
+            if (done !== 'nullptr' && done !== 'undefined') this.emit(`${done};`);
+            this.emit('co_return;');
+            break;
+          }
+          if (this.isGeneratorContext && stmt.value.kind === 'literal' && (stmt.value as IRLiteral).value === null) {
+            this.emit(this.returnsNothing());
+            break;
+          }
           
           // Check if we're returning null from a function with optional return type
           const isNullReturn = stmt.value.kind === 'literal' && (stmt.value as IRLiteral).value === null;
@@ -1464,12 +1478,15 @@ export class CppCodegen {
           }
           this.indent--;
           this.emit('};');
+          // (a generator nobody reads any more just stays where it is)
+          const mayBeLeft = this.isGeneratorContext && !this.isAsyncContext;
           this.emit('struct __FinallyRunner {');
           this.indent++;
           this.emit('std::function<void()> func;');
-          this.emit('~__FinallyRunner() { func(); }');
+          if (mayBeLeft) this.emit('const bool* left;');
+          this.emit(`~__FinallyRunner() { ${mayBeLeft ? 'if (!*left) ' : ''}func(); }`);
           this.indent--;
-          this.emit('} __runner{__finally_guard};');
+          this.emit(`} __runner{__finally_guard${mayBeLeft ? ', co_await gs::WhetherLeft{}' : ''}};`);
         }
         
         this.emit('try {');
@@ -2361,7 +2378,7 @@ export class CppCodegen {
           // typeof in GoodScript returns a string
           return `gs::typeOf(${operand})`;
         }
-        if (expr.operator === 'yield') return `(co_yield ${operand})`;
+        if (expr.operator === 'yield') return this.isVoidType(expr.type) ? `(co_yield ${operand})` : `(co_yield ${operand}).get()`;
         if (expr.operator === UnaryOp.Not) return `!${this.condition(expr.operand)}`;
         return `(${this.applyUnary(expr.operator, operand)})`;
       }
@@ -2831,9 +2848,10 @@ export class CppCodegen {
           const structType = this.generateCppType(expr.type);
           const fields = expr.type.fields;
           const initializers = expr.properties.map((p: { key: string; value: IRExpression }) => {
-            const code = this.generateExpression(p.value);
-            // (C++ will not narrow an integer to a double in braces)
             const field = fields.find(f => f.name === p.key)?.type;
+            const isNothing = expr.type.kind === 'struct' && expr.type.step && p.value.kind === 'literal' && p.value.value === null;
+            const code = isNothing ? `${this.generateCppType(field!)}{}` : this.generateExpression(p.value);
+            // (C++ will not narrow an integer to a double in braces)
             const widened = field?.kind === 'primitive' && field.type === PrimitiveType.Number &&
               p.value.kind !== 'literal' && p.value.type.kind === 'primitive';
             return `.${this.sanitizeIdentifier(p.key)} = ${widened ? `static_cast<double>(${code})` : code}`;
@@ -3418,6 +3436,7 @@ export class CppCodegen {
       case 'struct':
         if (type.runtime) return type.runtime;
         if (type.settled) return `gs::Settled<${this.generateCppType(type.settled)}>`;
+        if (type.step) return `gs::Step<${this.generateCppType(type.fields[0].type)}>`;
         return this.getOrCreateStructType(type.fields);
       case 'array':
         return `gs::Array<${this.elementCppType(type.element)}>`;
@@ -3434,7 +3453,8 @@ export class CppCodegen {
       case 'generator':
         if (type.async) return `cppcoro::async_generator<${this.generateCppType(type.element)}>`;
         if (type.iterable) return `gs::Iterable<${this.generateCppType(type.element)}>`;
-        return `cppcoro::generator<${this.generateCppType(type.element)}>`;
+        return `gs::Generator<${[type.element, ...(type.returns || type.sends ? [type.returns] : []), ...(type.sends ? [type.sends] : [])]
+          .map(t => t ? this.generateCppType(t) : 'void').join(', ')}>`;
       case 'promise':
         return `gs::Promise<${this.generateCppType(type.resultType)}>`;
       case 'function': {
@@ -3749,7 +3769,7 @@ export class CppCodegen {
         break;
       case 'object':
         // Register the struct type
-        if (expr.type.kind === 'struct') {
+        if (expr.type.kind === 'struct' && !expr.type.step) {
           this.getOrCreateStructType(expr.type.fields);
         }
         for (const prop of expr.properties) {
@@ -3908,7 +3928,7 @@ export class CppCodegen {
         break;
       case 'objectLiteral':
         // Register the struct type
-        if (expr.type.kind === 'struct') {
+        if (expr.type.kind === 'struct' && !expr.type.step) {
           this.getOrCreateStructType(expr.type.fields);
         }
         for (const prop of expr.properties || []) {

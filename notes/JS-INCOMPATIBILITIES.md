@@ -127,10 +127,17 @@ Behaviour that matches JavaScript because of something the generated code relies
   `{ length: 1, 0: 'a' }`, is refused.
 - Only an array, a set, a map, a string, a generator or an instance of a class with
   `*[Symbol.iterator]()` can be given as an `Iterable`.
-- Giving a generator for an `Iterable` hands it over: the generator itself then has nothing left,
-  even if nothing has looped over the `Iterable`.
 - An `Iterable` can only be walked (`for`-`of`, `...`, `Array.from`, `new Set`). Calling its
   `[Symbol.iterator]()` or printing it does not compile.
+
+## Generators
+
+- `next()` works on what a `function*` gives, and on an iterator written by hand. An async generator is
+  read with `for await`, and what `map.keys()`, `set.values()` and the like give with `for`-`of`.
+- What a generator returns, and what `next(v)` sends it, has to be in its type:
+  `Generator<T, TReturn, TNext>`. A generator given where a `Generator<T>` is wanted returns `undefined`.
+- Where nothing was sent, `const x = yield v` is the default of a type that does not allow `undefined`.
+- `yield` in a `catch` or `finally` block does not compile.
 
 ## Bytes (`Uint8Array`)
 

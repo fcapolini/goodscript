@@ -23,10 +23,10 @@ export type IRType =
   | { kind: 'primitive'; type: PrimitiveType }
   | { kind: 'class'; name: string; ownership: Ownership; typeArgs?: IRType[] }
   | { kind: 'interface'; name: string; ownership: Ownership; typeArgs?: IRType[] }
-  // (settled marks what Promise.allSettled gives, which the runtime has a type for)
+  // (settled marks what Promise.allSettled gives, and step what next() of a generator does, which the runtime has a type for)
   // (an optional field that was left out is not a property of the object; any other is, if it holds null;
   // runtime names a struct the runtime declares, such as what FileSystem.stat gives)
-  | { kind: 'struct'; fields: Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }>; ownership: Ownership; settled?: IRType; runtime?: string }
+  | { kind: 'struct'; fields: Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }>; ownership: Ownership; settled?: IRType; step?: boolean; runtime?: string }
   | { kind: 'array'; element: IRType; ownership: Ownership }
   // (record marks `{ [key: string]: V }`, held as a Map and written as the object it is)
   | { kind: 'map'; key: IRType; value: IRType; ownership: Ownership; record?: boolean }
@@ -40,7 +40,7 @@ export type IRType =
   | { kind: 'tuple'; elements: IRType[]; rest?: boolean }  // rest: the last element is an array of all the values from there on
   | { kind: 'bigint' }  // an integer of any size
   | { kind: 'regexp' }  // a regular expression, a handle like in JavaScript
-  | { kind: 'generator'; element: IRType; async?: boolean; iterable?: boolean }  // what a function* gives: a sequence made as it is read. Or, with iterable, an Iterable<T>: anything that can be walked
+  | { kind: 'generator'; element: IRType; async?: boolean; iterable?: boolean; returns?: IRType; sends?: IRType }  // what a function* gives: a sequence made as it is read. Or, with iterable, an Iterable<T>: anything that can be walked
   | { kind: 'typeParam'; name: string; constraint?: IRType }  // T inside a generic function
   | { kind: 'object' };  // any object, whatever it is: the type `object`
 

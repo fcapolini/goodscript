@@ -72,7 +72,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * Import paths must be string literals — no dynamic `import(expr)` (GS127)
 
 **Not compiled yet** (the compiler stops with `cannot compile …: not supported yet`, but the validator allows them):
-* `yield*` inside an expression (as a statement, `yield* items;`, it works: a generator has no return value to give)
+* `yield*` inside an expression (as a statement, `yield* items;`, it works), and `next()` of an async generator
 * destructuring with a computed property of an object that is not a map (a map, and a name that is known such as a `const`, do compile), and a tuple whose rest element is not the last
 * `t[k]` in a generic function (`T` and `K extends keyof T`): a field is read by a name only where the object's fields are known
 * a `[Symbol.iterator]` that is not a generator
@@ -644,7 +644,7 @@ pnpm dev
 - [x] `console.log` of arrays, objects, maps, sets and instances laid out as Node does (`console.warn` and `error` write to stderr), more array, string and `Math` methods (`findLast`, `reduceRight`, `toSorted`, `flat(n)`, `trimStart`, `localeCompare`, ...), `parseInt`/`parseFloat` with `NaN`, `JSON.stringify` with an indent, `Object.fromEntries`, generic arrows named by a module `const`, patterns in the parameters of expression arrows, `never` in an exhaustive `switch`, `toString()` and `constructor.name`
 - [x] Promises as in JavaScript: `new Promise`, `then`, `catch`, `finally`, `Promise.resolve/reject/all/allSettled/race/any` and top-level `await`. An async function starts when it is called, continuations run as microtasks before the next timer, and a rejection nothing handles ends the program with an error
 - [x] `this` in the methods of an object literal, `xs.entries()`/`keys()`/`values()`, and errors of the program's own that keep their subclass and `name` when thrown and rethrown
-- [ ] Not compiled yet: a generator's `next()` and return value
+- [x] Generators read by hand: `next()`, `next(v)`, `return()`, `throw()` and what they return
 - [ ] Still rejected with "not supported yet": the cases listed under "Not compiled yet" above (with the reasons and ways out in [notes/planning/REMAINING-LANGUAGE-WORK.md](notes/planning/REMAINING-LANGUAGE-WORK.md); what compiles but behaves differently from Node is in [notes/JS-INCOMPATIBILITIES.md](notes/JS-INCOMPATIBILITIES.md))
 - [x] The standard library compiles natively: each package names its native source in `package.json` (`goodscript.native`), which `gsc` compiles when a program imports it, while Node runs the built package. Not there yet: `io`'s byte methods (`readBytes`, `writeBytes`) and `http`'s `fetchJson` methods
 - [ ] Watch mode (`gsc --watch` is a stub that reports "not implemented")
