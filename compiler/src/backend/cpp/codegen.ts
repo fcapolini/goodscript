@@ -7,6 +7,7 @@
 import { shownName } from '../../frontend/rename-locals.js';
 import { UseGuards } from '../../analysis/use-guards.js';
 import { Hierarchy, constructorOf } from './hierarchy.js';
+import { Quiet, assignedNames, isCounted } from './quiet.js';
 import * as path from 'path';
 import type {
   IRProgram,
@@ -127,7 +128,7 @@ function mayChange(node: unknown): boolean {
   const n = node as Record<string, any>;
   if (n.kind === 'lambda') return false;  // made, not run
   if (['call', 'methodCall', 'new', 'newExpression', 'await', 'assignment'].includes(n.kind)) return true;
-  if (n.kind === 'unary' && /\+\+|--/.test(String(n.operator))) return true;
+  if (n.kind === 'unary' && /\+\+|--|yield|await/.test(String(n.operator))) return true;
   if (n.kind === 'binary' && n.operator === BinaryOp.Assign) return true;
   return Object.entries(n).some(([key, child]) => key !== 'type' && mayChange(child));
 }
@@ -161,8 +162,10 @@ export class CppCodegen {
   private userClassNames = new Set<string>();
   /** Variables given another value after their first (by name) */
   private assigned = new Set<string>();
-  /** Methods (by name) that let go of nothing, so that their object needs no keeping */
-  private quietMethods = new Set<string>();
+  /** What lets go of no object, so that those it uses need no keeping (in ownership mode) */
+  private quiet: Quiet | null = null;
+  /** Is the code being generated quiet as a whole, up to the end of the C++ expression? */
+  private calm = false;
   /** The object of the method being called, if the call has to keep it */
   private heldReceiver: IRExpression | null = null;
   private templateDefinitions: Array<() => void> = []; // generic definitions, for the end of the header
@@ -243,9 +246,8 @@ export class CppCodegen {
           this.usesThisAsValue([d.methods, constructorOf(d), d.fields]) || d.methods.some(m => this.holdsItself(m)))
         .map(d => this.hierarchy.rootClass(d).name)
     );
-    this.assigned = this.findAssigned(program.modules.map(m => [m.declarations, m.initStatements]), new Set());
-    this.quietMethods = this.findQuietMethods(program.modules.flatMap(m => m.declarations)
-      .filter((d): d is IRClassDecl => d.kind === 'class'));
+    this.assigned = assignedNames(program.modules.map(m => [m.declarations, m.initStatements]));
+    this.quiet = mode === 'ownership' ? new Quiet(program, this.hierarchy) : null;
     const files = new Map<string, string>();
 
     for (const module of program.modules) {
@@ -1185,6 +1187,19 @@ export class CppCodegen {
    * Generate C++ code from AST-level statement
    */
   private generateStatement(stmt: IRStatement): void {
+    // (a for has three expressions, each on its own, and statements in it see to themselves)
+    const parts: unknown = stmt.kind === 'variableDeclaration' ? stmt.initializer
+      : stmt.kind === 'expressionStatement' || stmt.kind === 'throw' ? stmt.expression
+      : stmt.kind === 'assignment' ? stmt
+      : stmt.kind === 'return' ? stmt.value
+      : stmt.kind === 'while' ? stmt.condition
+      : stmt.kind === 'for-of' ? stmt.iterable
+      : stmt.kind === 'switch' ? [stmt.expression, stmt.cases.map(c => c.values)]
+      : undefined;
+    this.calmly(parts, () => this.generateStatementCode(stmt));
+  }
+
+  private generateStatementCode(stmt: IRStatement): void {
     switch (stmt.kind) {
       case 'variableDeclaration': {
         // Track the variable type for later use in expressions
@@ -1427,9 +1442,9 @@ export class CppCodegen {
       
       case 'for': {
         // Traditional for loop: for (init; condition; increment) { body }
-        const initCode = stmt.init ? this.generateStatementInline(stmt.init) : '';
-        const condCode = stmt.condition ? this.condition(stmt.condition) : '';
-        const incrCode = stmt.increment ? this.generateExpression(stmt.increment) : '';
+        const initCode = stmt.init ? this.calmly(stmt.init, () => this.generateStatementInline(stmt.init!)) : '';
+        const condCode = stmt.condition ? this.calmly(stmt.condition, () => this.condition(stmt.condition!)) : '';
+        const incrCode = stmt.increment ? this.calmly(stmt.increment, () => this.generateExpression(stmt.increment!)) : '';
         
         // Check for array reserve optimization opportunity (works in both GC and ownership modes)
         const arrayReserve = this.detectArrayReserveOpportunity(stmt.body, stmt.condition);
@@ -1757,7 +1772,7 @@ export class CppCodegen {
 
     const saved = this.heldReceiver;
     this.heldReceiver = callee.kind === 'memberAccess' && this.mayBeLetGo(callee.object) &&
-      !(this.quietMethods.has(callee.member) && this.isQuiet(args)) ? callee.object : null;
+      !(this.quiet?.method(callee.member) && this.quiet.code(args)) ? callee.object : null;
     try {
       return this.generateExpression(callee);
     } finally {
@@ -1778,39 +1793,15 @@ export class CppCodegen {
     return object.kind === 'memberAccess';
   }
 
-  /** The names of methods that cannot let go of any object, whichever class's is called */
-  private findQuietMethods(classes: IRClassDecl[]): Set<string> {
-    const methods = classes.flatMap(c => c.methods);
-    const loud = new Set(methods.filter(m => m.async || m.returnType.kind === 'generator' ||
-      !('statements' in m.body) || !this.isQuiet(m.body.statements)).map(m => m.name));
-    return new Set(methods.map(m => m.name).filter(name => !loud.has(name)));
-  }
-
-  /** Does it run no other code of the program's, and assign nothing but numbers, strings and booleans? */
-  private isQuiet(node: unknown): boolean {
-    if (Array.isArray(node)) return node.every(n => this.isQuiet(n));
-    if (!node || typeof node !== 'object') return true;
-    const n = node as Record<string, any>;
-    if (['call', 'newExpression', 'lambda', 'functionDecl', 'await', 'for-of'].includes(n.kind)) return false;
-    const assigned = n.kind === 'assignment' ? (n.left ?? n.value).type
-      : n.kind === 'binary' && n.operator === BinaryOp.Assign ? n.left.type : undefined;
-    if (assigned && assigned.kind !== 'primitive') return false;
-    return Object.entries(n).every(([key, child]) => key.toLowerCase().endsWith('type') || this.isQuiet(child));
-  }
-
-  /** The names of the variables that are given another value somewhere, whichever of that name it is */
-  private findAssigned(node: unknown, names: Set<string>): Set<string> {
-    if (Array.isArray(node)) node.forEach(n => this.findAssigned(n, names));
-    else if (node && typeof node === 'object') {
-      const n = node as Record<string, any>;
-      if (n.kind === 'assignment' && typeof n.target === 'string') names.add(n.target);
-      const target = n.kind === 'assignment' || (n.kind === 'binary' && n.operator === BinaryOp.Assign) ? n.left : undefined;
-      if (target?.kind === 'identifier') names.add(target.name);
-      for (const [key, child] of Object.entries(n)) {
-        if (key !== 'type' && key !== 'variableType' && key !== 'returnType') this.findAssigned(child, names);
-      }
+  /** Generate code that makes one C++ expression of `parts`, knowing whether it is quiet */
+  private calmly<T>(parts: unknown, generate: () => T): T {
+    const outer = this.calm;
+    this.calm = !!parts && !!this.quiet?.code(parts);
+    try {
+      return generate();
+    } finally {
+      this.calm = outer;
     }
-    return names;
   }
 
   /** Is a value of this type held in a std::optional, rather than as a pointer that may be null? */
@@ -1956,7 +1947,7 @@ export class CppCodegen {
     const locksBefore = this.locks.length;
     const outerConditionLocks = this.conditionLocks;
     this.conditionLocks = locks;
-    const condition = this.condition(stmt.condition);
+    const condition = this.calmly(stmt.condition, () => this.condition(stmt.condition));
     this.conditionLocks = outerConditionLocks;
     this.emit(`if (${condition}) {`);
     this.indent++;
@@ -2006,7 +1997,7 @@ export class CppCodegen {
       : [];
     let changes = false;
     for (let i = operands.length - 1; i >= 0; i--) {
-      if (changes && this.isHeldRead(operands[i])) this.takenNow.add(operands[i]);
+      if (changes && (this.isHeldRead(operands[i]) || this.isObjectRead(operands[i]))) this.takenNow.add(operands[i]);
       changes ||= mayChange(operands[i]);
     }
     // s.concat(grow()) is of what s was: the object comes before the arguments
@@ -2024,6 +2015,13 @@ export class CppCodegen {
     if (node.name === 'this') return false;
     // (a plain object and a tuple are values here, and one changed later is read changed)
     return ['primitive', 'bigint', 'array', 'map', 'set', 'class', 'union', 'nullable'].includes(node.type?.kind);
+  }
+
+  /** Is it a read of an object, which a parameter may refer to where it is? */
+  private isObjectRead(expr: IRExpression): boolean {
+    return this.mode === 'ownership' && isCounted(expr.type) &&
+      ['identifier', 'memberAccess', 'indexAccess', 'conditional', 'cast'].includes(expr.kind) &&
+      !(expr.kind === 'identifier' && expr.name === 'this');
   }
 
   private generateExpression(expr: IRExpression): string {
@@ -2648,7 +2646,9 @@ export class CppCodegen {
         // Use safe get_or_default() method instead of operator[] to match JavaScript semantics
         // Cast index to int if it's a number type to avoid ambiguous overload
         const finalIndex = `static_cast<int>(${index})`;
-        return `${obj}.get_or_default(${finalIndex})`;
+        // An object is read where it is, uncounted, if nothing can let go of it meanwhile
+        const read = this.calm && expr.object.type.kind === 'array' && isCounted(expr.object.type.element) ? 'borrow' : 'get_or_default';
+        return `${obj}.${read}(${finalIndex})`;
       }
       
       case 'assignment': {
@@ -3423,6 +3423,7 @@ export class CppCodegen {
     // A shared parameter is copied into its cell under its own name
     // (a lambda's parameter nothing is known of, such as `_` in Array.from({ length }, (_, i) => i))
     const type = this.generateCppType(param.type);
+    if (this.quiet?.isBorrowed(param)) return `const ${type}& ${name}`;
     return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
   }
 

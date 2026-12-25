@@ -752,6 +752,18 @@ public:
     return (*impl_)[static_cast<size_t>(index)];
   }
   
+  /**
+   * The same element where it is, for a reader that is done with it before anything can
+   * change the array
+   */
+  const T& borrow(int index) const {
+    if (index < 0 || index >= static_cast<int>(impl_->size())) [[unlikely]] {
+      static const T none{};
+      return none;
+    }
+    return (*impl_)[static_cast<size_t>(index)];
+  }
+
   T get_or_default(int index, const T& defaultValue) const {
     if (index < 0 || index >= static_cast<int>(impl_->size())) {
       return defaultValue;
