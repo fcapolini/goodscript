@@ -159,6 +159,12 @@ export class CppCodegen {
   private currentFunctionReturnType: IRType | null = null;  // Track current function return type for nullopt returns
   private hierarchy = new Hierarchy([]);
   private userClassNames = new Set<string>();
+  /** Variables given another value after their first (by name) */
+  private assigned = new Set<string>();
+  /** Methods (by name) that let go of nothing, so that their object needs no keeping */
+  private quietMethods = new Set<string>();
+  /** The object of the method being called, if the call has to keep it */
+  private heldReceiver: IRExpression | null = null;
   private templateDefinitions: Array<() => void> = []; // generic definitions, for the end of the header
   private currentBaseClass: string | undefined;  // What 'super' refers to
   private currentClass: IRClassDecl | undefined;
@@ -237,6 +243,9 @@ export class CppCodegen {
           this.usesThisAsValue([d.methods, constructorOf(d), d.fields]) || d.methods.some(m => this.holdsItself(m)))
         .map(d => this.hierarchy.rootClass(d).name)
     );
+    this.assigned = this.findAssigned(program.modules.map(m => [m.declarations, m.initStatements]), new Set());
+    this.quietMethods = this.findQuietMethods(program.modules.flatMap(m => m.declarations)
+      .filter((d): d is IRClassDecl => d.kind === 'class'));
     const files = new Map<string, string>();
 
     for (const module of program.modules) {
@@ -1736,6 +1745,74 @@ export class CppCodegen {
     return pure ? result : wrap(`return ${result};`);
   }
 
+  /**
+   * What is called, in ownership mode kept until the call is over: running it may let go of
+   * the object whose method it is, or of the function itself
+   */
+  private generateHeldCallee(callee: IRExpression, args: IRExpression[]): string {
+    if (this.mode !== 'ownership') return this.generateExpression(callee);
+    const isFunction = callee.kind === 'identifier' ? callee.type.kind === 'function' && this.assigned.has(callee.name)
+      : callee.kind === 'memberAccess' && !!callee.field;
+    if (isFunction) return `gs::held(${this.generateExpression(callee)})`;
+
+    const saved = this.heldReceiver;
+    this.heldReceiver = callee.kind === 'memberAccess' && this.mayBeLetGo(callee.object) &&
+      !(this.quietMethods.has(callee.member) && this.isQuiet(args)) ? callee.object : null;
+    try {
+      return this.generateExpression(callee);
+    } finally {
+      this.heldReceiver = saved;
+    }
+  }
+
+  /** Is it an object of the program's, read from a place that may be given another while it is used? */
+  private mayBeLetGo(object: IRExpression): boolean {
+    const type = object.type.kind === 'union' && object.type.types.filter(t => !this.isNullType(t)).length === 1
+      ? object.type.types.find(t => !this.isNullType(t))! : object.type;
+    if (type.kind !== 'class' && type.kind !== 'interface') return false;
+    // (reading through a use<T> holds the object as it is)
+    if (type.ownership === Ownership.Use || type.ownership === Ownership.Value) return false;
+    if (object.kind === 'identifier') {
+      return !['this', 'super'].includes(object.name) && !this.userClassNames.has(object.name) && this.assigned.has(object.name);
+    }
+    return object.kind === 'memberAccess';
+  }
+
+  /** The names of methods that cannot let go of any object, whichever class's is called */
+  private findQuietMethods(classes: IRClassDecl[]): Set<string> {
+    const methods = classes.flatMap(c => c.methods);
+    const loud = new Set(methods.filter(m => m.async || m.returnType.kind === 'generator' ||
+      !('statements' in m.body) || !this.isQuiet(m.body.statements)).map(m => m.name));
+    return new Set(methods.map(m => m.name).filter(name => !loud.has(name)));
+  }
+
+  /** Does it run no other code of the program's, and assign nothing but numbers, strings and booleans? */
+  private isQuiet(node: unknown): boolean {
+    if (Array.isArray(node)) return node.every(n => this.isQuiet(n));
+    if (!node || typeof node !== 'object') return true;
+    const n = node as Record<string, any>;
+    if (['call', 'newExpression', 'lambda', 'functionDecl', 'await', 'for-of'].includes(n.kind)) return false;
+    const assigned = n.kind === 'assignment' ? (n.left ?? n.value).type
+      : n.kind === 'binary' && n.operator === BinaryOp.Assign ? n.left.type : undefined;
+    if (assigned && assigned.kind !== 'primitive') return false;
+    return Object.entries(n).every(([key, child]) => key.toLowerCase().endsWith('type') || this.isQuiet(child));
+  }
+
+  /** The names of the variables that are given another value somewhere, whichever of that name it is */
+  private findAssigned(node: unknown, names: Set<string>): Set<string> {
+    if (Array.isArray(node)) node.forEach(n => this.findAssigned(n, names));
+    else if (node && typeof node === 'object') {
+      const n = node as Record<string, any>;
+      if (n.kind === 'assignment' && typeof n.target === 'string') names.add(n.target);
+      const target = n.kind === 'assignment' || (n.kind === 'binary' && n.operator === BinaryOp.Assign) ? n.left : undefined;
+      if (target?.kind === 'identifier') names.add(target.name);
+      for (const [key, child] of Object.entries(n)) {
+        if (key !== 'type' && key !== 'variableType' && key !== 'returnType') this.findAssigned(child, names);
+      }
+    }
+    return names;
+  }
+
   /** Is a value of this type held in a std::optional, rather than as a pointer that may be null? */
   private isStdOptional(type: IRType): boolean {
     return type.kind === 'union' && this.generateCppType(type).startsWith('std::optional<');
@@ -2383,7 +2460,7 @@ export class CppCodegen {
           }
         }
         
-        const callee = this.generateExpression(expr.callee);
+        const callee = this.generateHeldCallee(expr.callee, expr.arguments);
         const args = expr.arguments.map((arg: IRExpression) => this.generateExpression(arg)).join(', ');
         
         return `${callee}(${args})`;
@@ -2396,7 +2473,8 @@ export class CppCodegen {
             object => ({ ...expr, object, optional: false }), expr.type);
         }
         const isThis = expr.object.kind === 'identifier' && expr.object.name === 'this';
-        const obj = isThis ? 'this' : this.generateExpression(expr.object);
+        const code = isThis ? 'this' : this.generateExpression(expr.object);
+        const obj = this.heldReceiver === expr.object ? `gs::held(${code})` : code;
         // Only sanitize actual C++ keywords (like delete), not stdlib names (like set)
         // Method names don't conflict with stdlib types
         const member = CPP_KEYWORDS.has(expr.member) ? `${expr.member}_` : expr.member;

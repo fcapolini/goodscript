@@ -32,7 +32,10 @@ This is by design.
   leaves `undefined`.
 - A group of a regular expression that did not take part in a match reads as `""`, not `undefined`.
 - After `if (x !== null)`, TypeScript takes `x` to be there even past a call that sets it to `null`
-  again. `x?.n` then reads as `0` (or `""`), where Node gives `undefined`.
+  again. `x?.n` then reads as `0` (or `""`), where Node gives `undefined`. (`x?.n ?? other` does
+  give `other`.)
+- In `a.b.n = f()`, `f` is called before `a.b` is read. If `f` gives `a.b` another object, that one
+  is written to, where JavaScript writes to the one that was there before.
 
 ## Objects
 
@@ -46,7 +49,8 @@ This is by design.
   `Object.entries` list an optional one it was never given.
 - `console.log` of objects that form a cycle writes them nested down to the usual depth, without
   Node's `<ref *1>` and `[Circular *1]`.
-- In ownership mode, objects that refer to each other in a cycle are never freed.
+- In ownership mode, objects that refer to each other in a cycle are never freed. Nor is what an
+  async function holds while it waits for a promise that nothing can settle any more.
 - `Object.keys`, `values` and `entries` of an instance list the fields of the class it is declared as,
   not those a subclass adds. (Held as an `object`, it lists them all.)
 - A record (`{ [key: string]: V }`) lists keys that are whole numbers in the order they were added,

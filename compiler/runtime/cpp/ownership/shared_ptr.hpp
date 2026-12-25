@@ -19,6 +19,7 @@
 #include <memory>
 #include <type_traits>
 #include <utility>
+#include <vector>
 #include "pool.hpp"
 
 namespace gs {
@@ -30,6 +31,7 @@ namespace detail {
 
 /** The counts of an object, which come before it in its block */
 class Counts {
+  friend class Ending;
   std::size_t strong_ = 1;
   std::size_t weak_ = 1;  // the strong references have one between them
 
@@ -52,14 +54,59 @@ public:
   }
 };
 
+/**
+ * An object that ends lets go of what it holds, which may end in turn: a long list would need
+ * as much stack as it has nodes. Past a depth, objects wait here for those above to be done.
+ */
+class Ending {
+  static constexpr int kDeep = 200;
+  static inline int depth_ = 0;
+  static inline bool any_ = false;
+  // (never destroyed, as objects may still end after it when the program does)
+  static std::vector<Counts*>& waiting() { static auto* list = new std::vector<Counts*>; return *list; }
+
+  [[gnu::noinline, gnu::cold]] static void wait(Counts* object) {
+    waiting().push_back(object);
+    any_ = true;
+  }
+  [[gnu::noinline, gnu::cold]] static void endWaiting() {
+    depth_ = 1;  // (what comes to wait meanwhile is taken up here, not further in)
+    for (auto& list = waiting(); !list.empty();) {
+      Counts* object = list.back();
+      list.pop_back();
+      object->end();
+    }
+    depth_ = 0;
+    any_ = false;
+  }
+
+public:
+  /** End an object with `now`, or leave it to wait as one that is gone */
+  template <typename F>
+  static void end(Counts* object, F now) {
+    const int depth = depth_;
+    if (depth >= kDeep) [[unlikely]] return wait(object);
+    depth_ = depth + 1;
+    now();
+    depth_ = depth;
+    if (depth == 0 && any_) [[unlikely]] endWaiting();
+  }
+};
+
 template <typename T>
 class Block final : public Counts {
   union { T value_; };
 
   // (one virtual call for an object without weak references, as most are)
   void end() noexcept override {
-    value_.~T();
-    if (lastWeak()) Block::free();
+    if constexpr (std::is_trivially_destructible_v<T>) {
+      if (lastWeak()) Block::free();
+      return;
+    }
+    Ending::end(this, [this] {
+      value_.~T();
+      if (lastWeak()) Block::free();
+    });
   }
   void free() noexcept override {
     this->~Block();

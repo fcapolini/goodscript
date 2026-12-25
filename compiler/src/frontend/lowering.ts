@@ -89,6 +89,14 @@ function isUnknown(type: ts.Type): boolean {
   return !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
 }
 
+/** Is it the `a` of `a ?? b`? */
+function isBeforeCoalesce(node: ts.Expression): boolean {
+  let value: ts.Node = node;
+  while (ts.isParenthesizedExpression(value.parent)) value = value.parent;
+  return ts.isBinaryExpression(value.parent) && value.parent.left === value &&
+    value.parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken;
+}
+
 /** Is this the target of `=`, or being compared with null or undefined? */
 function isAssignedOrTested(node: ts.Expression): boolean {
   let child: ts.Node = node;
@@ -2298,6 +2306,8 @@ export class IRLowering {
     // x?.y tests x itself, even where TypeScript knows it is there: that knowledge does not
     // outlast a function that sets x to null
     if (isAskedWithQuestionDot(node)) return value;
+    // (and so x?.y ?? z may come to z)
+    if (ts.isPropertyAccessExpression(node) && node.questionDotToken && isBeforeCoalesce(node)) return value;
     // A variable written as T | undefined is an optional, which the type of a T cannot tell
     if (this.strictNulls && isRead && ts.isIdentifier(node) && !isAssignedOrTested(node) && this.isGenericOptional(node) &&
         !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
@@ -2819,7 +2829,10 @@ export class IRLowering {
         type = types.string();
       }
       // A number, string or boolean read through ?. is empty when the object is
-      if (optional && this.strictNulls && this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
+      // (under a ?? it is asked, though TypeScript takes the object to be there: a use<T> may be
+      // gone, and a call may have cleared the variable since it was tested)
+      if (optional && this.strictNulls &&
+          (this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node)) || !!node.questionDotToken && isBeforeCoalesce(node))) {
         type = optionalOf(presentType(type));
       }
       const access = expr.fieldAccess(object, property, type, optional);

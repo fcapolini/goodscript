@@ -12,12 +12,23 @@
  * thread than made it joins that thread's list. The program's objects are made on the
  * thread of the event loop; a short-lived thread that made them would strand what is left
  * of its chunk.
+ *
+ * Under AddressSanitizer every block is malloc's own: it can only tell that a block is used
+ * after it was freed if the block is really freed.
  */
 
 #include <cstddef>
 #include <new>
 
 namespace gs::detail {
+
+#if defined(__SANITIZE_ADDRESS__)
+#define GS_ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define GS_ADDRESS_SANITIZER 1
+#endif
+#endif
 
 /** Blocks larger than this come from operator new */
 inline constexpr std::size_t kPooled = 256;
@@ -61,7 +72,13 @@ struct PoolAllocator {
     constexpr std::size_t unit = alignof(std::max_align_t);
     return (sizeof(T) + unit - 1) / unit * unit;
   }
-  static constexpr bool pooled() { return size() <= kPooled && alignof(T) <= alignof(std::max_align_t); }
+  static constexpr bool pooled() {
+#ifdef GS_ADDRESS_SANITIZER
+    return false;
+#else
+    return size() <= kPooled && alignof(T) <= alignof(std::max_align_t);
+#endif
+  }
 
   PoolAllocator() = default;
   template <typename U> PoolAllocator(const PoolAllocator<U>&) {}

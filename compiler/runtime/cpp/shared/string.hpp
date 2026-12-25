@@ -206,6 +206,8 @@ public:
       std::visit([&](const auto& held) { appendElement(result, held); }, element);
     } else if constexpr (requires { from(element); }) {
       result += from(element);
+    } else if constexpr (requires { element.target_type(); }) {
+      result += "[Function]";
     } else {
       std::ostringstream out;
       out << element;

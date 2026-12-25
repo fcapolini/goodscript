@@ -359,7 +359,12 @@ public:
    * Equivalent to TypeScript: map.clear()
    */
   void clear() const {
-    if (storage_->iterations.active()) { storage_->index.clear(); return; }
+    if (storage_->iterations.active()) {
+      // (the loop still counts slots, but what they held goes now)
+      storage_->index.clear();
+      for (auto& item : storage_->items) item = {};
+      return;
+    }
     storage_->items.clear();
     storage_->index.clear();
   }
@@ -765,8 +770,10 @@ public:
       return false;
     }
     
-    // Remove from index (creates tombstone in storage_->items)
+    // Remove from index (creates tombstone in storage_->items), and let go of the value
+    std::size_t idx = it->second;
     storage_->index.erase(it);
+    storage_->items[idx] = {};
     
     // Compact if too many tombstones
     if (!storage_->iterations.active() && storage_->items.size() > storage_->index.size() * 2) {
@@ -781,7 +788,12 @@ public:
    * Equivalent to TypeScript: set.clear()
    */
   void clear() const {
-    if (storage_->iterations.active()) { storage_->index.clear(); return; }
+    if (storage_->iterations.active()) {
+      // (the loop still counts slots, but what they held goes now)
+      storage_->index.clear();
+      for (auto& item : storage_->items) item = {};
+      return;
+    }
     storage_->items.clear();
     storage_->index.clear();
   }

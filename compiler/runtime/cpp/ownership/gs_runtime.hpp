@@ -134,6 +134,13 @@ private:
 };
 
 /**
+ * What is about to be run, kept until it is done: a method may let go of the object it runs on
+ * (`this.owner.child = null`), and a function of itself (`this.onDone = null`)
+ */
+template<typename T>
+std::decay_t<T> held(T&& value) { return std::forward<T>(value); }
+
+/**
  * `value as T` for a class hierarchy: null stays null, and a value of another
  * type is an error rather than a reference to the wrong kind of object
  */
