@@ -27,6 +27,7 @@
 #include "../shared/timer.hpp"
 #include "../shared/process.hpp"
 #include "../shared/console.hpp"
+#include "../shared/nothing.hpp"
 #include "../shared/math.hpp"
 #include "../shared/property.hpp"
 #include "../shared/json.hpp"

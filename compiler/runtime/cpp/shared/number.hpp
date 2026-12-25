@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include "truthy.hpp"
 
 // String comes from the runtime of the memory mode
@@ -56,8 +57,9 @@ public:
     return gs::String::from(value);
   }
   
-  static gs::String toString(int value) {
-    return gs::String(std::to_string(value));
+  template <std::integral Integer>
+  static gs::String toString(Integer value) {
+    return gs::String::from(value);
   }
   
   /** (255).toString(16): the digits of a whole number in another base */

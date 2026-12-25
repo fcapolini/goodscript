@@ -72,7 +72,7 @@ describe.each(['gc', 'ownership'] as const)('standard library: core (%s)', mode 
     expect(harness.run({ 'main.ts': TOOLS }, mode)).toEqual([
       "Set(2) { 1, 4 } false true false",
       "[ 1, 2, 3 ] Set(2) { 1, 2 } Set(2) { 2, 3 } Set(3) { 'n1', 'n2', 'n3' }",
-      "42 true 25 undefined",
+      "42 true 25 null",
       "Invalid integer: \"zz\"",
       "true true true ababab ��olléh",
       "007 7   [ 'a', 'b' ] x-y xy",
@@ -86,10 +86,10 @@ describe.each(['gc', 'ownership'] as const)('standard library: core (%s)', mode 
 
   it('has ArrayTools and MapTools', () => {
     expect(harness.run({ 'main.ts': ARRAYS_AND_MAPS }, mode)).toEqual([
-      "1 undefined 3 undefined 3 undefined",
+      "1 null 3 null 3 null",
       "[ [ 3, 1 ], [ 2, 3 ] ] [ [ 1, 'a' ], [ 2, 'b' ] ] [ 0, 2, 4 ] [ 1, 2, 3 ] [ 3, 1, 2 ] [ [ 3, 2, 3 ], [ 1 ] ]",
       "Array index out of bounds: 9 (length: 4)",
-      "7 undefined 1 [ 'a', 'b' ] [ 1, 2 ] [ [ 'a', 1 ], [ 'b', 2 ] ]",
+      "7 null 1 [ 'a', 'b' ] [ 1, 2 ] [ [ 'a', 1 ], [ 'b', 2 ] ]",
       "Map(1) { 'x' => 1 } Map(2) { 'a' => 10, 'b' => 20 } Map(1) { 'b' => 2 } Map(3) { 'a' => 1, 'b' => 2, 'c' => 3 }",
       "Set(4) { 1, 2, 3, 4 } Set(2) { 2, 3 } Set(1) { 1 }",
     ]);

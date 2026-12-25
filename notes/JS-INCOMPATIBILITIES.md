@@ -16,6 +16,10 @@ This is by design.
 - An optional field given `undefined` outright is taken as left out, so it is not among the object's keys.
 - A field typed `T | undefined` that holds nothing is written as `null`.
 - `console.log` writes `null` for some values that are `undefined`.
+- And `undefined` for some that are `null`: a `T | null` inside an array, object, map or set that is
+  printed whole, or read from an array by its index. Otherwise it is written as `null`, also where a
+  value typed `T | null` in fact holds `undefined` (an element past the end that was returned or kept
+  as one).
 
 ## Missing elements
 
@@ -32,6 +36,8 @@ This is by design.
 
 ## Objects
 
+- A plain object given where one of fewer properties is wanted is copied with only those, so the
+  others are not there to `console.log` or `Object.keys`.
 - A plain object (not of a class), including one typed by an interface that extends nothing, is a
   value: assigning it copies it, where JavaScript shares the reference. Kept twice as an `object`, the
   two are not `===`. The exception is a type that holds itself (a tree, a linked list), whose objects

@@ -2348,10 +2348,15 @@ export class CppCodegen {
         // Convert to static method calls: gs::Number::toFixed(num, 2)
         if (expr.callee.kind === 'memberAccess') {
           const objectType = expr.callee.object.type;
-          const isNumber = objectType.kind === 'primitive' && objectType.type === 'number';
+          const isNumber = objectType.kind === 'primitive' && ([PrimitiveType.Number,
+            PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(objectType.type);
           
           // Check if this is a Number method
           const numberMethods = new Set(['toFixed', 'toExponential', 'toPrecision', 'toString', 'toLocaleString']);
+          if (objectType.kind === 'primitive' && objectType.type === PrimitiveType.Boolean &&
+              expr.callee.member === 'toString') {
+            return `gs::String::from(${this.generateExpression(expr.callee.object)})`;
+          }
           if (isNumber && numberMethods.has(expr.callee.member)) {
             const obj = this.generateExpression(expr.callee.object);
             const method = expr.callee.member;
@@ -2603,9 +2608,15 @@ export class CppCodegen {
         // Generate struct type and initialization
         if (expr.type.kind === 'struct') {
           const structType = this.generateCppType(expr.type);
-          const initializers = expr.properties.map((p: { key: string; value: IRExpression }) => 
-            `.${this.sanitizeIdentifier(p.key)} = ${this.generateExpression(p.value)}`
-          ).join(', ');
+          const fields = expr.type.fields;
+          const initializers = expr.properties.map((p: { key: string; value: IRExpression }) => {
+            const code = this.generateExpression(p.value);
+            // (C++ will not narrow an integer to a double in braces)
+            const field = fields.find(f => f.name === p.key)?.type;
+            const widened = field?.kind === 'primitive' && field.type === PrimitiveType.Number &&
+              p.value.kind !== 'literal' && p.value.type.kind === 'primitive';
+            return `.${this.sanitizeIdentifier(p.key)} = ${widened ? `static_cast<double>(${code})` : code}`;
+          }).join(', ');
           return `${structType}{ ${initializers} }`;
         }
         return `/* object literal (non-struct type) */`;

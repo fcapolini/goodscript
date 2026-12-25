@@ -47,6 +47,7 @@
 #include "../shared/property.hpp"
 #include "../shared/json.hpp"
 #include "../shared/console.hpp"
+#include "../shared/nothing.hpp"
 #include "../shared/math.hpp"
 #include "../shared/object.hpp"
 #include "../shared/number.hpp"

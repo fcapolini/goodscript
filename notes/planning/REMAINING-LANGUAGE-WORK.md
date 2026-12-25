@@ -43,6 +43,8 @@ These fail in the C++ compiler instead of naming the construct.
 
 | Construct | Notes |
 |---|---|
+| Nested functions that call each other and also use the function around them | Those that use only each other are moved to the module; a C++ lambda cannot name one declared after it |
+| Recursive functions of the same name inside two different functions | Both are moved to the module, where C++ sees the name defined twice. Renaming, as for classes in functions, would settle it |
 | `.map` and other array methods on the tuple `await Promise.all([a, b])` gives | Read its elements by position: `all[0]` |
 | A named function given where one with more parameters is wanted (`g(inc)`) | A lambda written there takes the extra ones; a reference would need wrapping in one |
 | A member of what a runtime global gives, without a type said for it (`FileSystem.cwd().length`) | The code generator does not see `types/runtime.d.ts`: `const d: string = FileSystem.cwd()` compiles |

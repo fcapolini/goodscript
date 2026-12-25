@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { bundleModules, type Segment } from './bundle.js';
 import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
+import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
@@ -254,7 +255,7 @@ export class IRLowering {
       }
     }
 
-    return { modules };
+    return liftFunctionsCallingEachOther({ modules });
   }
 
   /** A Uint8Array of the language's, not a class of the program that has the name */
@@ -2119,9 +2120,33 @@ export class IRLowering {
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
     const value = this.narrowed(node, this.lowerValue(node, sourceFile, expectedType));
-    const guarded = this.asIterable(node, this.asArrayLike(node, this.asGuarded(node, value), sourceFile), sourceFile);
+    const guarded = this.asIterable(node,
+      this.asArrayLike(node, this.asShape(node, this.asGuarded(node, value)), sourceFile), sourceFile);
     // (an element past the end, returned where nothing may be, is nothing)
     return this.asShown(node, this.returnedMissing(node) ? this.orMissing(node, guarded, sourceFile) : guarded, sourceFile);
+  }
+
+  /**
+   * A plain object given where one of fewer properties is wanted: a struct of that shape, with
+   * those properties. (A plain object is a value, so it was going to be copied in any case)
+   */
+  private asShape(node: ts.Expression, value: IRExpr): IRExpr {
+    if (value.type.kind !== 'struct' || !isRepeatable(node) || ts.isObjectLiteralExpression(node)) return value;
+    // where a shape is said: an argument, or a variable or a result of a declared type
+    const parent = node.parent;
+    const said = (ts.isCallExpression(parent) || ts.isNewExpression(parent)) && !!parent.arguments?.includes(node) ||
+      ts.isVariableDeclaration(parent) && parent.initializer === node && !!parent.type && ts.isIdentifier(parent.name) ||
+      ts.isReturnStatement(parent) && !!ts.findAncestor(parent, ts.isFunctionLike)?.type;
+    if (!said) return value;
+    const context = this.typeChecker.getContextualType(node);
+    if (!context) return value;
+    const wanted = this.convertTsTypeToIRType(context);
+    if (wanted.kind !== 'struct') return value;
+    const given = value.type.fields;
+    if (wanted.fields.length >= given.length ||
+        !wanted.fields.every(field => given.some(g => g.name === field.name && g.type.kind === field.type.kind))) return value;
+    return expr.object(wanted.fields.map(({ name, type }) =>
+      ({ key: name, value: expr.fieldAccess(value, name, type, false) })), wanted);
   }
 
   /**
@@ -2152,11 +2177,43 @@ export class IRLowering {
   private asShown(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
     const shown = shownAs(node, this.typeChecker);
     if (!shown) return value;
-    const found = this.printed(this.orMissing(node, value, sourceFile, true));
+    const found = this.saysNull(node, this.printed(this.orMissing(node, value, sourceFile, true)), sourceFile);
     if (shown !== 'string') return found;
     // (made a string here, so that + knows it is joining strings, and how a tuple with a rest is to be read)
     const absent = found.type.kind === 'union' && found.type.types.some(isAbsentType);
     return absent || found.type.kind === 'tuple' && found.type.rest ? this.convertToString(found) : found;
+  }
+
+  /**
+   * The text of a string, number or boolean that may be null and not undefined: an empty one
+   * is written as "null"
+   */
+  private saysNull(node: ts.Expression, value: IRExpr, sourceFile: ts.SourceFile): IRExpr {
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    // (an element may not be there at all, which its type does not say)
+    if (value.kind === 'literal' || ts.isElementAccessExpression(node)) return value;
+    const has = (type: ts.Type, flag: ts.TypeFlags) => (type.isUnion() ? type.types : [type]).some(t => t.flags & flag);
+    const text = types.string();
+    const call = (name: string, args: IRExpr[]) =>
+      expr.call(expr.variable(name, 0, types.function(args.map(a => a.type), text)), args, text);
+    const isSimple = (type: IRType) => type.kind === 'primitive' && type.type !== PrimitiveType.Void;
+
+    // (get gives undefined besides what the map holds)
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'get' && node.arguments.length === 1) {
+      const map = node.expression.expression;
+      const type = this.typeChecker.getTypeAtLocation(map);
+      const held = type.symbol?.name === 'Map' ? this.typeChecker.getTypeArguments(type as ts.TypeReference)[1] : undefined;
+      if (held && has(held, ts.TypeFlags.Null) && !has(held, ts.TypeFlags.Undefined) &&
+          isSimple(presentType(this.convertTsTypeToIRType(held)))) {
+        return call('gs::getOrNull', [this.lowerExpr(map, sourceFile), this.lowerExpr(node.arguments[0], sourceFile)]);
+      }
+    }
+
+    const type = this.typeChecker.getTypeAtLocation(node);
+    if (!has(type, ts.TypeFlags.Null) || has(type, ts.TypeFlags.Undefined)) return value;
+    if (!isOptionalType(value.type) || !isSimple(presentType(value.type))) return value;
+    return call('gs::orNull', [value]);
   }
 
   /**
@@ -2776,7 +2833,7 @@ export class IRLowering {
       }
       // (an element is lowered for the type its array is declared to hold)
       const declaredArray = expectedType && isOptionalType(expectedType) ? presentType(expectedType) : expectedType;
-      const elementWanted = declaredArray?.kind === 'array' && ['struct', 'tuple'].includes(declaredArray.element.kind) ? declaredArray.element : undefined;
+      const elementWanted = declaredArray?.kind === 'array' && ['struct', 'tuple', 'array'].includes(declaredArray.element.kind) ? declaredArray.element : undefined;
       const elements = node.elements.map(el => this.lowerExpr(el, sourceFile, elementWanted));
       
       // Determine element type:
