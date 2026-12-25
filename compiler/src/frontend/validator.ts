@@ -1,3 +1,17 @@
+/** Operators that give a boolean to a condition */
+const COMPARISONS_AND_LOGIC = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.LessThanToken,
+  ts.SyntaxKind.LessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanToken,
+  ts.SyntaxKind.GreaterThanEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.InstanceOfKeyword,
+  ts.SyntaxKind.InKeyword,
+]);
+
 /**
  * Validator
  * 
@@ -278,17 +292,9 @@ export class Validator {
       return true;
     }
 
-    // Comparison operators
-    if (ts.isBinaryExpression(expr)) {
-      const op = expr.operatorToken.kind;
-      return op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-             op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-             op === ts.SyntaxKind.LessThanToken ||
-             op === ts.SyntaxKind.LessThanEqualsToken ||
-             op === ts.SyntaxKind.GreaterThanToken ||
-             op === ts.SyntaxKind.GreaterThanEqualsToken ||
-             op === ts.SyntaxKind.AmpersandAmpersandToken ||
-             op === ts.SyntaxKind.BarBarToken;
+    // Comparisons and the like. Any other operator is judged by the type of what it gives
+    if (ts.isBinaryExpression(expr) && COMPARISONS_AND_LOGIC.has(expr.operatorToken.kind)) {
+      return true;
     }
 
     // Negation of explicit boolean

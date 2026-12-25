@@ -198,6 +198,20 @@ describe('Validator - Good Parts', () => {
       expect(diagnostics).toHaveLength(1);
       expect(diagnostics[0].code).toBe('GS110');
     });
+
+    it('should accept instanceof and in, which are boolean', () => {
+      expect(validate(`
+        try { } catch (e) { if (e instanceof Error) { } else if (!(e instanceof TypeError)) { } }
+        const o: object = { k: 1 };
+        while ('k' in o) { break; }
+        if (!('k' in o)) { }
+      `)).toHaveLength(0);
+    });
+
+    it('should still reject another operator that gives no boolean', () => {
+      const diagnostics = validate('let a: number = 1; let b: number = 2; if (a + b) { }');
+      expect(diagnostics.map(d => d.code)).toEqual(['GS110']);
+    });
   });
 
   describe('GS111: delete operator', () => {
