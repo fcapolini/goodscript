@@ -125,6 +125,16 @@ function isPlain(node: ts.Node): boolean {
     !ts.forEachChild(node, child => !isPlain(child));
 }
 
+/** Is it null, undefined or either, and nothing else? */
+function isNothing(type: ts.Type): boolean {
+  return (type.isUnion() ? type.types : [type]).every(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
+}
+
+/** What an array of nothing but null and undefined holds: something optional, whose type never matters */
+function neverThere(): IRType {
+  return types.union([types.number(), types.void()]);
+}
+
 function isUnknown(type: ts.Type): boolean {
   return !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
 }
@@ -2404,7 +2414,9 @@ export class IRLowering {
 
   /** What console.log is given, told what nothing in it is written as */
   private toldNothing(node: ts.Expression, value: IRExpr, type: ts.Type, sourceFile: ts.SourceFile): IRExpr {
-    const nothing = this.nothingOf(type);
+    const listed = this.toldEach(node, value);
+    if (listed) value = listed.value;
+    const nothing = listed?.nothing ?? this.nothingOf(type);
     // (a null written out says so by itself)
     if (!nothing || value.kind === 'literal' && (value.value !== null || nothing.own === 'null')) return value;
     const result = types.void();
@@ -2418,6 +2430,25 @@ export class IRLowering {
     const index = this.lowerIndex(node, object, sourceFile);
     const missing = expr.variable('gs::absentIn', 0, types.function([object.type, index.type], types.boolean()));
     return told([value, expr.call(missing, [object, index], types.boolean())]);
+  }
+
+  /**
+   * console.log([f(), g()]), where an element is null and another undefined: its type says that each may be
+   * either, but each expression says which. Told as a tuple, as a few elements are written the same way
+   */
+  private toldEach(node: ts.Expression, value: IRExpr): { value: IRExpr; nothing: Nothing } | undefined {
+    if (!ts.isArrayLiteralExpression(node) || value.kind !== 'array' || value.type.kind !== 'array') return undefined;
+    if (node.elements.length === 0 || node.elements.length > 6 || value.elements.length !== node.elements.length) return undefined;
+    const { element } = value.type;
+    if (!isOptionalType(element) || node.elements.some(e => ts.isSpreadElement(e) || ts.isOmittedExpression(e))) return undefined;
+    const of = node.elements.map(e => {
+      const nothing = this.nothingOf(this.typeChecker.getTypeAtLocation(e));
+      // (an element that is read may not be there at all)
+      return ts.isElementAccessExpression(e) && nothing?.own === 'null' ? undefined : nothing;
+    });
+    const own = new Set(of.map(n => n?.own).filter(o => o));
+    if (own.size < 2) return undefined;
+    return { value: { ...value, type: { kind: 'tuple', elements: of.map(() => element) } }, nothing: { of } };
   }
 
   /** The type a variable or field is declared with, and of anything else the one it has */
@@ -3348,7 +3379,7 @@ export class IRLowering {
         } else if (className === 'Set' && node.typeArguments.length === 1) {
           type = types.set(this.lowerTypeNode(node.typeArguments[0], sourceFile));
         } else if (className === 'Array' && node.typeArguments.length === 1) {
-          const elementType = this.lowerTypeNode(node.typeArguments[0], sourceFile);
+          const elementType = this.lowerElementType(node.typeArguments[0], sourceFile);
           type = types.array(elementType);
         } else {
           // For other types, try to infer
@@ -3993,7 +4024,10 @@ export class IRLowering {
     // (nor what one gives that sometimes returns nothing)
     const isGenerator = !ts.isArrowFunction(node) && !!node.asteriskToken;
     const saysType = !!self || isAsync || isGenerator || !node.type && (this.endsUndefined(node) || this.returnsBare(node));
-    const returnType = saysType
+    // x => x, where x is only ever null or undefined, still gives a value
+    const given = ts.isArrowFunction(node) && !node.type && ts.isIdentifier(node.body) && node.body.text !== 'undefined' &&
+      isNothing(this.typeChecker.getTypeAtLocation(node.body));
+    const returnType = given ? neverThere() : saysType
       ? this.lowerReturnType(node, sourceFile)
       : this.lowerTypeNode(node.type, sourceFile);
 
@@ -4669,6 +4703,10 @@ export class IRLowering {
   private emptyOptional(node: ts.Expression): IRType | undefined {
     if (!this.strictNulls) return undefined;
     const expected = this.typeChecker.getContextualType(node);
+    // xs.push(null), where xs holds nothing but null and undefined
+    const called = ts.isCallExpression(node.parent) && node.parent.expression !== node ? node.parent.expression : undefined;
+    if (called && ts.isPropertyAccessExpression(called) && expected && isNothing(expected) &&
+        this.typeChecker.isArrayType(this.typeChecker.getTypeAtLocation(called.expression))) return neverThere();
     // (a class of the program is held by a pointer that can be null, even when a browser type has its name)
     const wanted = expected && this.typeChecker.getNonNullableType(expected);
     const declared = wanted?.symbol?.declarations;
@@ -4783,7 +4821,8 @@ export class IRLowering {
       ? this.typeChecker.getTypeArguments(restType as ts.TypeReference)[0]
       : undefined;
     const arrayType: IRType = element
-      ? types.array(this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element)), Ownership.Value)
+      ? types.array(isNothing(element) ? neverThere()
+          : this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(element)), Ownership.Value)
       : this.convertTsTypeToIRType(restType);
     if (spreads) {
       return [
@@ -5485,6 +5524,11 @@ export class IRLowering {
     }
   }
 
+  /** The type an array is declared to hold */
+  private lowerElementType(typeNode: ts.TypeNode, sourceFile: ts.SourceFile): IRType {
+    return isNothing(this.typeChecker.getTypeFromTypeNode(typeNode)) ? neverThere() : this.lowerTypeNode(typeNode, sourceFile);
+  }
+
   private lowerTypeNode(typeNode: ts.TypeNode | undefined, sourceFile: ts.SourceFile): IRType {
     if (!typeNode) return types.void();
 
@@ -5626,7 +5670,7 @@ export class IRLowering {
 
       // Array type
       if (name === 'Array' && typeNode.typeArguments) {
-        const element = this.lowerTypeNode(typeNode.typeArguments[0], sourceFile);
+        const element = this.lowerElementType(typeNode.typeArguments[0], sourceFile);
         return types.array(element, Ownership.Value);
       }
 
@@ -5690,7 +5734,7 @@ export class IRLowering {
     }
 
     if (ts.isArrayTypeNode(typeNode)) {
-      const element = this.lowerTypeNode(typeNode.elementType, sourceFile);
+      const element = this.lowerElementType(typeNode.elementType, sourceFile);
       return types.array(element, Ownership.Value);
     }
 
@@ -5871,7 +5915,7 @@ export class IRLowering {
         } else if (className === 'Set' && decl.initializer.typeArguments.length === 1) {
           return types.set(this.lowerTypeNode(decl.initializer.typeArguments[0], sourceFile));
         } else if (className === 'Array' && decl.initializer.typeArguments.length === 1) {
-          const elementType = this.lowerTypeNode(decl.initializer.typeArguments[0], sourceFile);
+          const elementType = this.lowerElementType(decl.initializer.typeArguments[0], sourceFile);
           return types.array(elementType);
         }
       }
@@ -6140,6 +6184,7 @@ export class IRLowering {
     if (this.typeChecker.isArrayType(tsType)) {
       const typeArgs = this.typeChecker.getTypeArguments(tsType as ts.TypeReference);
       if (typeArgs && typeArgs.length > 0) {
+        if (isNothing(typeArgs[0])) return types.array(neverThere());
         const elementType = this.convertTsTypeToIRType(typeArgs[0], visited);
         return types.array(elementType);
       }

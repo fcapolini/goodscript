@@ -520,6 +520,75 @@ async function main(): Promise<void> { function* g(): Generator<string> { yield 
   'a nested function that reads a field a constructor declares': `
 class T { constructor(public v: number, public kids: T[] = []) {} } function run(): void { const by = 2; function sum(t: T): number { let n = t.v * by; for (const k of t.kids) n += sum(k); return n; } const twice = (t: T): number => t.v * 2 + by; const keep: Array<() => number> = []; const one = new T(5); keep.push(() => one.v + by); console.log(sum(new T(1, [new T(2)])), twice(one), keep[0]()); } run();`,
 
+  'arrays of nothing but null and undefined': `
+const xs = [null, undefined];
+console.log(xs.length);
+console.log([null, undefined]);
+console.log([null], [undefined], [null, null]);
+const ys: null[] = [null, null];
+console.log(ys, ys.length);
+const zs: undefined[] = [undefined];
+zs.push(undefined);
+console.log(zs);
+const ws: (null | undefined)[] = [];
+ws.push(null); ws.push(undefined);
+console.log(ws.length);
+for (const w of ws) console.log(w === null ? 'nothing' : w === undefined ? 'nothing' : 'something');
+xs.forEach((x, i) => console.log(i, x === null || x === undefined));
+console.log(xs.map(x => x ? 1 : 2));
+console.log(xs.filter(x => x).length);
+console.log(ys[0], ys.includes(null), ys.indexOf(null));
+console.log(ys.map(y => y === null));`,
+
+  'null and undefined among the elements printed': `
+function f(n: number): string | null { return n > 1 ? 'f' : null; }
+function g(n: number): string | undefined { return n > 1 ? 'g' : undefined; }
+console.log([f(1), g(1)]);
+console.log([f(2), g(2), f(1), g(1)]);
+console.log([null, 1, undefined]);
+console.log(['a', undefined, null]);
+console.log([{ a: 1 }, null, undefined]);
+console.log([[1], null, undefined]);
+console.log([true, null, undefined, false]);
+console.log([null, undefined, null, undefined, null, undefined]);
+console.log([null, undefined].length, [null, undefined].map(x => 1));`,
+
+  'arrays of nothing but null and undefined (2)': `
+class P { list = [null, undefined]; only: null[] = [null]; }
+const p = new P();
+console.log(p.list.length, p.only);
+const o = { a: [null], b: [undefined] };
+console.log(o);
+function take(xs: (null | undefined)[]): number { return xs.length; }
+console.log(take([null, undefined]), take([]));
+function give(): null[] { return [null, null]; }
+console.log(give());
+const nested = [[null], [null, null]];
+console.log(nested);
+const m = new Map<string, null[]>([['k', [null]]]);
+console.log(m);
+console.log(JSON.stringify([null, undefined]), JSON.stringify(give()));
+const mixed: Array<null | undefined> = [null, undefined];
+console.log(mixed.length);
+async function u(): Promise<undefined> { return undefined; }
+async function main() { const r = await Promise.all([u(), u()]); console.log(r[0], r[1]); }
+main();
+const [first, second] = [null, undefined];
+console.log(first, second);
+console.log([...give(), null].length);`,
+
+  'arrays of nothing but null and undefined (3)': `
+const a = new Array<null>(); a.push(null); console.log(a);
+const xs = [null, undefined];
+const [p, q] = xs; console.log(p === null || p === undefined, q === null || q === undefined);
+for (const x of xs) { const y = x; console.log(y === null || y === undefined); }
+console.log(xs.concat([null]).length, xs.slice(1).length, xs.some(x => x === null), xs.every(x => !x));
+let z: null[] | undefined; z = [null]; console.log(z);
+const big = [null, null, null, null, null, null, null, null]; console.log(big.length);
+function h(...rest: null[]): number { return rest.length; } console.log(h(null, null));
+console.log([undefined, undefined], [null, null].length);
+console.log([null].reduce((n, x) => n + (x === null ? 1 : 0), 0));`,
+
   'types of several kinds, written in any order': `
 class H { v: Record<string, number | string>; constructor(v: Record<string, number | string>) { this.v = v; } } console.log(new H({ s: 'x' }).v); const a: (boolean | string | number)[] = ['q', 1, true]; function f(xs: (number | boolean | string)[]): number { xs.push(2); return xs.length; } console.log(f(a), a); class P { n = 1; } class Q { z = 'z'; } const m = new Map<string, Q | P>(); m.set('p', new P()); function g(x: Map<string, P | Q>): string { const v = x.get('p'); return v instanceof P ? 'P' : 'Q'; } console.log(g(m)); const u: (null | string[] | number)[] = [1, ['s'], null]; function h(x: (number | null | string[])[]): string { return JSON.stringify(x); } console.log(h(u)); let w: string | number | undefined; console.log(w); w = 5; console.log(w);`,
 };

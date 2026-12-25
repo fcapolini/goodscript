@@ -2803,6 +2803,9 @@ export class CppCodegen {
           arrayType.kind === 'tuple' && el.kind === 'literal' && el.value === null &&
             arrayType.elements[i]?.kind === 'union'
             ? this.absentOf(arrayType.elements[i])
+            : arrayType.kind === 'tuple' && el.kind === 'literal' && el.value === null &&
+              arrayType.elements[i] && this.isVoidType(arrayType.elements[i])
+            ? 'std::monostate{}'
             : arrayType.kind === 'tuple' && arrayType.elements[i]?.kind === 'union'
               ? `${this.generateCppType(arrayType.elements[i])}(${this.generateExpression(el)})`
               : this.generateExpression(el)).join(', ');
@@ -3193,7 +3196,10 @@ export class CppCodegen {
           // (an element of a tuple that may be left out is an empty optional, or an optional holding the value)
           const parts = expr.elements.map((e, i) => {
             const optional = tuple.elements[i]?.kind === 'union';
-            if (optional && e.kind === 'literal' && e.value === null) return 'std::nullopt';
+            if (e.kind === 'literal' && e.value === null) {
+              if (optional) return 'std::nullopt';
+              if (tuple.elements[i] && this.isVoidType(tuple.elements[i])) return 'std::monostate{}';
+            }
             return optional ? `${this.generateCppType(tuple.elements[i])}(${this.generateExpr(e)})` : this.generateExpr(e);
           });
           return `${this.generateCppType(expr.type)}{ ${parts.join(', ')} }`;

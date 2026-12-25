@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <optional>
 #include <type_traits>
+#include <variant>
 
 namespace gs {
 
@@ -22,7 +23,7 @@ template<typename T>
 bool truthy(const T& value) {
   if constexpr (std::is_same_v<T, bool>) return value;
   else if constexpr (std::is_arithmetic_v<T>) return value != 0 && value == value;
-  else if constexpr (std::is_same_v<T, std::nullptr_t>) return false;
+  else if constexpr (std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, std::monostate>) return false;
   else if constexpr (std::is_pointer_v<T>) return value != nullptr;
   // a std::optional: there has to be a value, and it has to be true
   else if constexpr (requires { value.has_value(); }) return value.has_value() && truthy(*value);
@@ -51,7 +52,7 @@ R operand(const V& value) {
 /** `v === null` or `v === undefined`, whatever TypeScript says v is */
 template<typename T>
 bool isNothing(const T& value) {
-  if constexpr (std::is_same_v<T, std::nullptr_t>) return true;
+  if constexpr (std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, std::monostate>) return true;
   else if constexpr (std::is_pointer_v<T>) return value == nullptr;
   else if constexpr (requires { value.has_value(); }) return !value.has_value() || isNothing(*value);
   // (what can be made of a C string, as a string or a bigint can, would take nullptr for one)
@@ -63,7 +64,7 @@ bool isNothing(const T& value) {
 
 /** Can a T be nothing by itself, as isNothing asks it: a pointer, a reference, a function or an optional? */
 template<typename T>
-constexpr bool holdsNothing = std::is_pointer_v<T> || requires(const T& value) { value.has_value(); } ||
+constexpr bool holdsNothing = std::is_pointer_v<T> || std::is_same_v<T, std::monostate> || requires(const T& value) { value.has_value(); } ||
   (!std::is_arithmetic_v<T> && !std::is_constructible_v<T, const char*> && requires(const T& value) { value == nullptr; });
 
 /** What to write for nothing, which null and undefined are held as alike. (An optional field that holds it is left out) */

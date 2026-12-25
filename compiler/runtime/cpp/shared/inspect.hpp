@@ -59,6 +59,7 @@ public:
     }
     else if constexpr (std::is_same_v<T, String>) return quoted(v.toUtf8());
     else if constexpr (std::is_same_v<T, std::nullptr_t>) return "null";
+    else if constexpr (std::is_same_v<T, std::monostate>) return "undefined";
     else if constexpr (requires { v.has_value(); *v; }) return v.has_value() ? value<S>(*v, depth) : "undefined";
     else if constexpr (std::is_pointer_v<T>) return v ? value(*v, depth) : "null";
     else if constexpr (union_detail::is_smart_pointer<T>) return v ? value(*v, depth) : "null";
