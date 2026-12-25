@@ -158,6 +158,9 @@ function suspends(node: unknown): boolean {
   const { kind, operator, await: forAwait } = node as { kind?: string; operator?: string; await?: boolean };
   if (kind === 'lambda' || kind === 'functionDecl') return false;
   if (kind === 'await' || kind === 'unary' && (operator === UnaryOp.Await || operator === UnaryOp.Yield) || forAwait === true) return true;
+  // (a promise that is returned may be waited for)
+  const given = kind === 'return' ? (node as { value?: IRExpression }).value?.type : undefined;
+  if (given?.kind === 'promise') return true;
   return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && suspends(child));
 }
 
@@ -1511,6 +1514,9 @@ export class CppCodegen {
         valueCode = this.absentOf(this.currentFunctionReturnType!);
       } else {
         valueCode = this.generateExpression(stmt.value);
+        // (a promise of a T that may be void is waited for here)
+        if (this.isAsyncContext && !this.isGeneratorContext && stmt.value.type.kind === 'promise' &&
+            this.givenType()?.kind === 'typeParam') valueCode = `co_await ${valueCode}`;
       }
       
       // For void async functions, don't emit nullptr/undefined
