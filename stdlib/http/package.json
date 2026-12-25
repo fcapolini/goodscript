@@ -1,6 +1,6 @@
 {
   "name": "@goodscript/http",
-  "version": "0.15.2",
+  "version": "0.16.0",
   "description": "HTTP client utilities for GoodScript",
   "type": "module",
   "main": "./dist/index-gs.js",

@@ -2,7 +2,7 @@
   "name": "goodscript",
   "displayName": "GoodScript",
   "description": "Language support for GoodScript: shows what gsc reports on -gs.ts files",
-  "version": "0.15.2",
+  "version": "0.16.0",
   "publisher": "goodscript",
   "repository": {
     "type": "git",
