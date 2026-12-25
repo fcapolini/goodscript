@@ -1492,9 +1492,10 @@ export class IRLowering {
       const waits = (n: ts.Node): ts.Node | undefined => ts.isAwaitExpression(n) || ts.isReturnStatement(n) || ts.isYieldExpression(n) ||
         ts.isForOfStatement(n) && n.awaitModifier ? n : ts.isFunctionLike(n) || ts.isClassLike(n) ? undefined : ts.forEachChild(n, waits);
       const maker = ts.findAncestor(node, ts.isFunctionLike);
-      const waiting = node.finallyBlock && maker && (maker as ts.FunctionDeclaration).asteriskToken && waits(node.finallyBlock);
+      const waiting = node.finallyBlock && maker && (maker as ts.FunctionDeclaration).asteriskToken &&
+        (maker as ts.FunctionDeclaration).modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) && waits(node.finallyBlock);
       if (waiting) {
-        this.unsupported(waiting, sourceFile, `${ts.isYieldExpression(waiting) ? 'yield' : ts.isReturnStatement(waiting) ? 'return' : 'await'} in a finally block of a generator is not supported yet`);
+        this.unsupported(waiting, sourceFile, `${ts.isYieldExpression(waiting) ? 'yield' : ts.isReturnStatement(waiting) ? 'return' : 'await'} in a finally block of an async generator is not supported yet`);
       }
       const finallyBlock = node.finallyBlock 
         ? this.lowerStatements(node.finallyBlock.statements)

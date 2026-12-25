@@ -19,6 +19,11 @@
 
 namespace gs {
 
+/** Thrown by a yield inside of an expression, where the generator is told to end. No catch clause of the program's takes it */
+struct Closing {};
+/** Returned by a generator that was told to end, which says nothing of what it returns */
+struct Closed {};
+
 /** What every generator of a T has, whatever it returns and is sent */
 template<typename T>
 struct GeneratorState {
@@ -31,14 +36,22 @@ struct GeneratorState {
   Counted<void> keep;             // what its body reads: the object of a method, the closure of a function
   enum class At : unsigned char { Start, Item, Running, End };
   At at = At::Start;
-  bool left = false;              // is nobody reading it any more? What it is in is not finished then
+  bool finishes = false;          // is there something in its body to be done when it is told to end?
+  bool closing = false;           // is it told to end, and has the body not seen that yet?
 
   GeneratorState() = default;
   GeneratorState(const GeneratorState&) = delete;
   GeneratorState& operator=(const GeneratorState&) = delete;
+  /** One that nobody reads any more just stays where it is, and so do those it was reading */
   ~GeneratorState() {
-    left = true;
-    if (frame) frame.destroy();
+    if (!frame) return;
+    const bool outer = std::exchange(abandoning(), true);
+    frame.destroy();
+    abandoning() = outer;
+  }
+  static bool& abandoning() {
+    static thread_local bool now = false;
+    return now;
   }
 
   bool started() const { return at != At::Start; }
@@ -48,6 +61,9 @@ struct GeneratorState {
   void check() const {
     if (running()) throw TypeError(String("Generator is already running"));
   }
+
+  /** Asked by the body after each yield: is it to go no further, as if it returned there? */
+  bool ending() { return closing && std::exchange(closing, false); }
 
   /** On to the next item. Is there one? */
   bool advance() {
@@ -66,14 +82,22 @@ struct GeneratorState {
     return false;
   }
 
-  /** No further: what is to be done `finally` is done now */
+  /**
+   * No further: what is to be done `finally` is done now, as part of the body. That may still
+   * give an item, return something or throw
+   */
   void close() {
     check();
     if (over()) return;
     returned = nullptr;
-    at = At::Running;
-    std::exchange(frame, nullptr).destroy();
-    at = At::End;
+    if (!started() || !finishes) {
+      at = At::Running;
+      std::exchange(frame, nullptr).destroy();
+      at = At::End;
+      return;
+    }
+    closing = true;
+    advance();
   }
 };
 
@@ -81,13 +105,19 @@ struct GeneratorState {
 template<typename N>
 struct Sent {
   const N* value;
+  bool* closing;
   N get() const { return value ? *value : N(); }
+  /** The same inside of an expression, which cannot be left but by throwing */
+  N within() const {
+    if (*closing && std::exchange(*closing, false)) [[unlikely]] throw Closing{};
+    return get();
+  }
 };
 template<>
 struct Sent<void> {};
 
-/** Asked in the body of a generator: a pointer to whether it was left unread */
-struct WhetherLeft {};
+/** Said at the start of a generator's body, if it has something to do when it is told to end: gives its state */
+struct Finishes {};
 
 template<typename T, typename R, typename N>
 class Generator;
@@ -102,7 +132,11 @@ struct GeneratorPromiseBase {
 
   std::suspend_always initial_suspend() const noexcept { return {}; }
   std::suspend_always final_suspend() const noexcept { return {}; }
-  void unhandled_exception() { state->error = std::current_exception(); }
+  void unhandled_exception() {
+    try { throw; }
+    catch (const Closing&) {}
+    catch (...) { state->error = std::current_exception(); }
+  }
 
   struct Yielded {
     GeneratorState<T>* state;
@@ -111,7 +145,7 @@ struct GeneratorPromiseBase {
     Sent<N> await_resume() const {
       if (state->thrown) [[unlikely]] std::rethrow_exception(std::exchange(state->thrown, nullptr));
       if constexpr (std::is_void_v<N>) return {};
-      else return {static_cast<const N*>(std::exchange(state->sent, nullptr))};
+      else return {static_cast<const N*>(std::exchange(state->sent, nullptr)), &state->closing};
     }
   };
 
@@ -121,13 +155,16 @@ struct GeneratorPromiseBase {
     return {state};
   }
 
-  struct Left {
-    const bool* left;
+  struct Told {
+    GeneratorState<T>* state;
     bool await_ready() const noexcept { return true; }
     void await_suspend(std::coroutine_handle<>) const noexcept {}
-    const bool* await_resume() const noexcept { return left; }
+    GeneratorState<T>& await_resume() const noexcept { return *state; }
   };
-  Left await_transform(WhetherLeft) const noexcept { return {&state->left}; }
+  Told await_transform(Finishes) const noexcept {
+    state->finishes = true;
+    return {state};
+  }
 };
 
 template<typename T, typename R, typename N>
@@ -137,6 +174,7 @@ struct GeneratorPromise : GeneratorPromiseBase<T, R, N> {
   Generator<T, R, N> get_return_object() {
     return this->made(std::coroutine_handle<GeneratorPromise>::from_promise(*this));
   }
+  void return_value(Closed) const noexcept {}
   void return_value(R value) {
     result.emplace(std::move(value));
     this->state->returned = std::addressof(*result);
@@ -238,18 +276,26 @@ S nextOf(const Generator<T, R, N>& items, const std::type_identity_t<N>& value) 
   return detail::stepped<S>(items);
 }
 
-/** items.return() and items.return(value) */
+/** items.return() and items.return(value). Its `finally` blocks may give or return something else */
+template<typename S, typename T, typename R, typename N, typename V>
+S returnOf(const Generator<T, R, N>& items, const V& value);
+
 template<typename S, typename T, typename R, typename N>
-S returnOf(const Generator<T, R, N>& items) {
-  items.close();
-  S out{};
-  out.done = true;
-  return out;
-}
+S returnOf(const Generator<T, R, N>& items) { return returnOf<S>(items, decltype(S::value){}); }
+
 template<typename S, typename T, typename R, typename N, typename V>
 S returnOf(const Generator<T, R, N>& items, const V& value) {
-  S out = returnOf<S>(items);
-  out.value = value;
+  items.close();
+  S out{};
+  auto* state = items.state().get();
+  out.done = !state || state->over();
+  if (!out.done) out.value = *state->item;
+  else {
+    if constexpr (!std::is_same_v<V, std::nullptr_t>) out.value = value;
+    if constexpr (!std::is_void_v<R>) {
+      if (state && state->returned) out.value = *static_cast<R*>(std::exchange(state->returned, nullptr));
+    }
+  }
   return out;
 }
 
@@ -274,9 +320,14 @@ public:
   explicit GeneratorRange(G items) : items_(std::move(items)) {}
   GeneratorRange(const GeneratorRange&) = delete;
   GeneratorRange& operator=(const GeneratorRange&) = delete;
-  ~GeneratorRange() {
+  ~GeneratorRange() noexcept(false) {
     auto* state = items_.state().get();
-    if (state && !state->running() && !state->over()) state->close();
+    if (!state || state->running() || state->over() || state->abandoning()) return;
+    if (std::uncaught_exceptions() == before_) state->close();
+    else {
+      // (what the loop threw counts, not what ending the generator throws)
+      try { state->close(); } catch (...) {}
+    }
   }
 
   auto begin() const { return items_.begin(); }
@@ -284,6 +335,7 @@ public:
 
 private:
   G items_;
+  int before_ = std::uncaught_exceptions();
 };
 
 template<typename G>

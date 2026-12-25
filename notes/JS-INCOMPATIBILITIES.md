@@ -143,8 +143,8 @@ Behaviour that matches JavaScript because of something the generated code relies
 - What a generator returns, and what `next(v)` sends it, has to be in its type:
   `Generator<T, TReturn, TNext>`. A generator given where a `Generator<T>` is wanted returns `undefined`.
 - Where nothing was sent, `const x = yield v` is the default of a type that does not allow `undefined`.
-- `yield`, `await` and `return` in a `finally` block of a generator do not compile, and an error thrown out of
-  such a block ends the program. In any other function a `finally` block may do all of these.
+- `yield`, `await` and `return` in a `finally` block of an async generator do not compile, and an error thrown
+  out of such a block ends the program. In any other function a `finally` block may do all of these.
 
 ## Bytes (`Uint8Array`)
 

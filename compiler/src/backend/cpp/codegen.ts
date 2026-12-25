@@ -164,6 +164,16 @@ function suspends(node: unknown): boolean {
   return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && suspends(child));
 }
 
+/** Is there something in a generator's body to be done when it is told to end: a finally block, or a loop over another? */
+function finishes(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(finishes);
+  if (!node || typeof node !== 'object') return false;
+  const { kind, finallyBlock, iterable } = node as { kind?: string; finallyBlock?: IRStatement[]; iterable?: IRExpression };
+  if (kind === 'lambda' || kind === 'functionDecl') return false;
+  if (kind === 'try' && finallyBlock?.length || kind === 'for-of' && iterable?.type.kind !== 'array') return true;
+  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && finishes(child));
+}
+
 /** The labels that are set in the statements, which a goto from among them does not leave by */
 function labelsIn(node: unknown, found = new Set<string>()): Set<string> {
   if (Array.isArray(node)) node.forEach(n => labelsIn(n, found));
@@ -1388,10 +1398,16 @@ export class CppCodegen {
     this.isGeneratorContext = isGenerator;
     const wasLeaving = this.leaving;
     this.leaving = null;
+    const endedBefore = this.generatorEnds;
+    this.generatorEnds = false;
     
     // Support both old IRBlock format (from tests) and new IRFunctionBody format
     if ('statements' in body) {
       // New AST-level format
+      if (isGenerator && !isAsync && finishes(body.statements)) {
+        this.emit('auto& gs_generator = co_await gs::Finishes{};');
+        this.generatorEnds = true;
+      }
       this.generateStatements(body.statements);
       // An async function that ends without a co_return, and may have no co_await either,
       // would not be a coroutine at all
@@ -1416,6 +1432,7 @@ export class CppCodegen {
     this.isAsyncContext = wasAsync;
     this.isGeneratorContext = wasGenerator;
     this.leaving = wasLeaving;
+    this.generatorEnds = endedBefore;
   }
 
   /**
@@ -1437,7 +1454,12 @@ export class CppCodegen {
       leaving.breaks++;
       if (isLoop) leaving.loops++;
     }
+    const last = stmt.kind === 'expressionStatement' ? stmt.expression : stmt.kind === 'assignment' ? stmt.value
+      : stmt.kind === 'variableDeclaration' ? stmt.initializer : undefined;
+    const yields = this.generatorEnds && last?.kind === 'unary' && last.operator === UnaryOp.Yield;
+    this.yieldOfStatement = yields ? last : null;
     this.calmly(parts, () => this.generateStatementCode(stmt));
+    if (yields) this.generateEnding();
     if (leaving && (isLoop || stmt.kind === 'switch')) {
       leaving.breaks--;
       if (isLoop) leaving.loops--;
@@ -1445,10 +1467,22 @@ export class CppCodegen {
   }
 
   private leaving: Leaving | null = null;
+  private generatorEnds = false; // is it a generator that has something to do when it is told to end?
+  private yieldOfStatement: IRExpression | null = null; // after which the statement asks whether to end
+
+  /** After a yield: where the generator is told to end there, it returns, by way of the finally blocks around */
+  private generateEnding(): void {
+    this.emit(`if (gs_generator.ending()) ${this.leaving ? `{ gs_way${this.leaving.id} = -4; goto gs_finally${this.leaving.id}; }` : this.closedReturn()}`);
+  }
+
+  private closedReturn(): string {
+    return this.givenType() ? 'co_return gs::Closed{};' : 'co_return;';
+  }
 
   /** What the function being generated gives, once waited for */
   private givenType(): IRType | null {
     const returns = this.currentFunctionReturnType;
+    if (this.isGeneratorContext) return returns?.kind === 'generator' && returns.returns ? returns.returns : null;
     return this.isAsyncContext && returns?.kind === 'promise' ? returns.resultType : returns;
   }
 
@@ -1581,7 +1615,7 @@ export class CppCodegen {
       this.emit(`if (gs_way${id} == ${way}) {`);
       this.indent++;
       if (outer) this.leaveWith(outer, value, isPromise);
-      else this.emit(`${this.isAsyncContext ? 'co_return' : 'return'}${value && ` ${value}`};`);
+      else this.emit(`${this.isAsyncContext || this.isGeneratorContext ? 'co_return' : 'return'}${value && ` ${value}`};`);
       this.indent--;
       this.emit('}');
     };
@@ -1590,6 +1624,9 @@ export class CppCodegen {
     if (leaving.promises) kept.push(`${pad}std::optional<${this.generateCppType(returns!)}> gs_promised${id};`);
     this.output.splice(at, 0, ...kept);
     if (this.output.slice(at).some(line => line.includes(`gs_way${id} = -1;`))) goOn(-1, '', false);
+    if (this.output.slice(at).some(line => line.includes(`gs_way${id} = -4;`))) {
+      this.emit(`if (gs_way${id} == -4) ${outer ? `{ gs_way${outer.id} = -4; goto gs_finally${outer.id}; }` : this.closedReturn()}`);
+    }
     if (leaving.gives) goOn(-2, given!.kind === 'typeParam' ? `gs_given${id}.take()` : `std::move(*gs_given${id})`, false);
     if (leaving.promises) goOn(-3, outer ? `std::move(*gs_promised${id})` : `co_await std::move(*gs_promised${id})`, true);
     leaving.ways.forEach((way, i) => {
@@ -1715,12 +1752,12 @@ export class CppCodegen {
       }
       
       case 'try': {
-        if (stmt.finallyBlock?.length && !this.isGeneratorContext) {
+        if (stmt.finallyBlock?.length && !(this.isGeneratorContext && this.isAsyncContext)) {
           this.generateFinally(stmt);
           break;
         }
-        // In a generator, which may be done with while it waits in the try, the block runs when what it
-        // is in goes
+        // In an async generator, which may be done with while it waits in the try, the block runs when
+        // what it is in goes
         // For try-finally or try-catch-finally, we need finally to run in all cases
         // C++ doesn't have native finally, so we use a scope guard pattern
         
@@ -1736,15 +1773,12 @@ export class CppCodegen {
           }
           this.indent--;
           this.emit('};');
-          // (a generator nobody reads any more just stays where it is)
-          const mayBeLeft = this.isGeneratorContext && !this.isAsyncContext;
           this.emit('struct __FinallyRunner {');
           this.indent++;
           this.emit('std::function<void()> func;');
-          if (mayBeLeft) this.emit('const bool* left;');
-          this.emit(`~__FinallyRunner() { ${mayBeLeft ? 'if (!*left) ' : ''}func(); }`);
+          this.emit('~__FinallyRunner() { func(); }');
           this.indent--;
-          this.emit(`} __runner{__finally_guard${mayBeLeft ? ', co_await gs::WhetherLeft{}' : ''}};`);
+          this.emit('} __runner{__finally_guard};');
         }
         
         // (nothing can be awaited in a handler: what awaits runs after it, with the error it kept)
@@ -2655,7 +2689,8 @@ export class CppCodegen {
           // typeof in GoodScript returns a string
           return `gs::typeOf(${operand})`;
         }
-        if (expr.operator === 'yield') return this.isVoidType(expr.type) ? `(co_yield ${operand})` : `(co_yield ${operand}).get()`;
+        if (expr.operator === 'yield') return this.isVoidType(expr.type) ? `(co_yield ${operand})`
+          : `(co_yield ${operand}).${this.generatorEnds && this.yieldOfStatement !== expr ? 'within' : 'get'}()`;
         if (expr.operator === UnaryOp.Not) return `!${this.condition(expr.operand)}`;
         return `(${this.applyUnary(expr.operator, operand)})`;
       }
