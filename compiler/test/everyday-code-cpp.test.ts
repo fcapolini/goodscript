@@ -1,8 +1,8 @@
 /**
  * Everyday code that did not build: `find` on objects, fields named like something of C++'s
  * library, a generic object made in a field, the length of an array being set, a `T | undefined`
- * where T is a class, and a variable given a function later, records keyed by numbers. And two
- * that built and gave the wrong answer: a Map as JSON, which is `{}`, and `in` of a record
+ * where T is a class, and a variable given a function later, records keyed by numbers. And some
+ * that built and gave the wrong answer: a Map as JSON, which is `{}`, `in` of a record, and the order of its keys
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
@@ -150,6 +150,15 @@ const r: Record<string, number> = { a: 1, 5: 2 }; const k: string = 'a'; const n
   'object types named only inside a block or an inner function': `
 { const cs: Record<string, { text: string }> = { a: { text: 'one' } }; console.log(cs['a'].text); { const deep = { x: 1, y: [{ z: 'q' }] }; console.log(deep.y[0].z, deep); } }
 function outer(n: number): number { let calls = 0; function inner(k: number): number { calls++; const at = { left: k, right: k * 2 }; return k > 0 ? at.right + inner(k - 1) : at.left; } return inner(n) + calls; } console.log(outer(3));`,
+
+  'the keys of a record, whole numbers first': `
+{ const n: Record<number, string> = { 404: 'Not Found', 200: 'OK', 30: 'x' }; console.log(n, JSON.stringify(n), Object.keys(n), Object.values(n), Object.entries(n)); n[7] = 'seven'; n[-1] = 'neg'; n[1.5] = 'half'; n[4294967295] = 'big'; n[4294967294] = 'last'; n[1e21] = 'huge'; n[0] = 'zero'; console.log(Object.keys(n), n); for (const [k, v] of Object.entries(n)) console.log(k, v); const o: object = n; console.log(Object.keys(o), JSON.stringify(o), o); }
+{ const s: Record<string, number> = { b: 1, '10': 2, a: 3, '9': 4, '01': 5, '-1': 6, '1.5': 7, '4294967295': 8, '4294967294': 9, '': 10, '0': 11, ' 1': 12, '1e3': 13, '+1': 14, '00': 15 }; console.log(Object.keys(s), Object.values(s), s, JSON.stringify(s)); const t = { ...s, '3': 1, c: 2 }; console.log(Object.keys(t)); const plain: Record<string, number> = { z: 1, y: 2, x: 3 }; plain['w'] = 4; console.log(plain, Object.keys(plain), JSON.stringify(plain)); }`,
+
+  'the keys of records, inside others and counted': `
+const f = Object.fromEntries([['2', 'b'], ['x', 'c'], ['1', 'a']]); console.log(f, Object.keys(f)); const m = new Map<number, string>([[3, 'c'], [1, 'a']]); console.log(m, [...m.keys()]); const nest: Record<number, Record<string, number>> = { 2: { b: 1, 1: 2 }, 1: {} }; console.log(nest, JSON.stringify(nest)); class C { r: Record<number, number> = { 5: 1, 4: 2 }; } console.log(new C(), JSON.stringify(new C())); const st = new Set<number>([3, 1]); console.log(st);
+let total = 0; const cnt: Record<number, number> = {}; for (let i = 50; i > 0; i--) cnt[i] = i; for (const v of Object.values(cnt).slice(0, 3)) total = total * 100 + v; console.log(total, Object.keys(cnt).length, Object.keys(cnt)[0]);
+{ const r: Record<string, number> = {}; for (const k of ['b', '3', 'a', '1', '2']) r[k] = 1; r['1'] = 5; console.log(r, Object.entries(r).map(([k, v]) => k + v).join(' ')); let s = ''; for (const [k, v] of Object.entries(r)) s += k + v; for (const k of Object.keys(r)) s += k; for (const v of Object.values(r)) s += v; console.log(s); const big: Record<number, string> = { 10: 'a', 9: 'b' }; big[1] = 'c'; console.log(JSON.stringify([big]), JSON.stringify({ big }), String(Object.values(big))); class P { n = 1; } const ps: Record<number, P> = { 2: new P(), 1: new P() }; ps[1].n = 7; console.log(ps, Object.values(ps).map(p => p.n)); const e: Record<string, number> = {}; console.log(e, Object.keys(e), JSON.stringify(e)); enum L { Lo, Hi } const names: Record<L, string> = { [L.Hi]: 'hi', [L.Lo]: 'lo' }; console.log(names, Object.values(names)); const fin: Record<'b' | 'a', number> = { b: 1, a: 2 }; console.log(fin); }`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };

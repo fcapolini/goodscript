@@ -92,11 +92,10 @@ class AnyObject {
         out.methods.push_back(String("length"));
       } else if constexpr (requires { value.slots(); value.live(0); value.slot(0).first; }) {
         if constexpr (requires { T::isRecord; }) {
-          for (std::size_t i = 0; i < value.slots(); ++i) {
-            if (!value.live(i)) continue;
-            out.fields.push_back(String::from(value.slot(i).first));
-            out.values.push_back(AnyObject::of(value.slot(i).second));
-          }
+          value.list([&](const auto& key, const auto& held) {
+            out.fields.push_back(String::from(key));
+            out.values.push_back(AnyObject::of(held));
+          });
         } else {
           for (const char* name : {"size", "get", "set", "has", "delete", "clear", "forEach", "keys", "values", "entries"}) {
             out.methods.push_back(String(name));

@@ -182,14 +182,13 @@ public:
   static String stringify(const Record<K, V>& record) {
     std::string out = "{";
     bool first = true;
-    for (auto it = record.begin(); it != record.end(); ++it) {
+    record.list([&](const K& key, const V& value) {
       if (!first) out += ',';
       first = false;
-      if constexpr (std::is_same_v<K, String>) out += stringify(it->first).toUtf8();
-      else out += stringify(stringify(it->first)).toUtf8();
+      out += stringify(String::from(key)).toUtf8();
       out += ':';
-      out += stringify(it->second).toUtf8();
-    }
+      out += stringify(value).toUtf8();
+    });
     return String(out + "}");
   }
 

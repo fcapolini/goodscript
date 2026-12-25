@@ -4,6 +4,8 @@
 #include "../gs_iterate.hpp"
 #include <tuple>
 #include <algorithm>
+#include <cstdint>
+#include <type_traits>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -488,6 +490,8 @@ public:
     return it != storage_->index.end() && it->second == i;
   }
   auto slot(std::size_t i) const { return storage_->items[i]; }
+  /** The same where it is, for a reader that changes nothing meanwhile */
+  const auto& peek(std::size_t i) const { return storage_->items[i]; }
 };
 
 /**
@@ -496,6 +500,29 @@ public:
  * Preserves insertion order like JavaScript Set.
  * Uses a vector to track insertion order and an unordered_map for O(1) lookup.
  */
+namespace detail {
+/** Is a key a whole number, as JavaScript has it for the order of an object's keys: 0 to 2^32 - 2, written plainly? */
+inline bool arrayIndex(const String& key, std::uint32_t& number) {
+  const auto text = key.view();
+  // (most keys are names, which the first character tells)
+  if (text.empty() || text[0] < u'0' || text[0] > u'9') return false;
+  if (text.size() > 10 || (text.size() > 1 && text[0] == u'0')) return false;
+  std::uint64_t value = 0;
+  for (const char16_t c : text) {
+    if (c < u'0' || c > u'9') return false;
+    value = value * 10 + (c - u'0');
+  }
+  number = static_cast<std::uint32_t>(value);
+  return value < 4294967295u;
+}
+template<typename N> requires std::is_arithmetic_v<N>
+bool arrayIndex(N key, std::uint32_t& number) {
+  if (!(key >= 0 && static_cast<double>(key) < 4294967295.0)) return false;
+  number = static_cast<std::uint32_t>(key);
+  return static_cast<double>(number) == static_cast<double>(key);
+}
+}  // namespace detail
+
 /**
  * `{ [key: string]: V }`: a Map underneath, and an object to the program, which is how it is written
  */
@@ -507,15 +534,45 @@ public:
   using Map<K, V>::Map;
   Record() = default;
   Record(const Map<K, V>& map) : Map<K, V>(map) {}
+  /**
+   * Its entries as JavaScript lists an object's: those under a whole number first, smallest first,
+   * then the others as they were added. (`take` is not to change the record)
+   */
+  template<typename Fn>
+  void list(Fn&& take) const {
+    const std::size_t count = this->slots();
+    std::vector<std::pair<std::uint32_t, std::size_t>> numbered;
+    std::uint32_t number = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+      if (detail::arrayIndex(this->peek(i).first, number) && this->live(i)) numbered.push_back({number, i});
+    }
+    if (!std::is_sorted(numbered.begin(), numbered.end())) std::sort(numbered.begin(), numbered.end());
+    for (const auto& at : numbered) {
+      const auto& entry = this->peek(at.second);
+      take(entry.first, entry.second);
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+      if (!numbered.empty() && detail::arrayIndex(this->peek(i).first, number)) continue;
+      if (!this->live(i)) continue;
+      const auto& entry = this->peek(i);
+      take(entry.first, entry.second);
+    }
+  }
+
   /** Object.keys and Object.entries: a key is a text, also where it was given as a number */
   Array<String> keys() const {
     Array<String> result;
-    for (const auto& entry : *this) result.push(String::from(entry.first));
+    list([&](const K& key, const V&) { result.push(String::from(key)); });
+    return result;
+  }
+  Array<V> values() const {
+    Array<V> result;
+    list([&](const K&, const V& value) { result.push(value); });
     return result;
   }
   Array<std::tuple<String, V>> entries() const {
     Array<std::tuple<String, V>> result;
-    for (const auto& entry : *this) result.push(std::make_tuple(String::from(entry.first), entry.second));
+    list([&](const K& key, const V& value) { result.push(std::make_tuple(String::from(key), value)); });
     return result;
   }
   /** `{ ...other }`: its entries are set here too */

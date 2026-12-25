@@ -179,11 +179,9 @@ private:
   template<typename R>
   std::string record(const R& held, int depth) {
     return object("", depth, [&](Entries& out) {
-      for (size_t i = 0; i < held.slots(); ++i) {
-        if (!held.live(i)) continue;
-        auto slot = held.slot(i);
-        field(out, String::from(slot.first).toUtf8().c_str(), slot.second, depth, Nothing::Undefined);
-      }
+      held.list([&](const auto& key, const auto& value) {
+        field(out, String::from(key).toUtf8().c_str(), value, depth, Nothing::Undefined);
+      });
     });
   }
 
