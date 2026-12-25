@@ -70,6 +70,15 @@ public:
   template<typename U>
     requires (!std::is_base_of_v<Base, std::decay_t<U>>)
   Union& operator=(U&& value) { return *this = Union(std::forward<U>(value)); }
+
+  /** `v === "a"`: whether it holds a value of that type, and that one */
+  template<typename U>
+    requires (exact<U> || (union_detail::is_number<U> && !std::is_void_v<Number>))
+  friend bool operator==(const Union& held, const U& value) {
+    using T = std::conditional_t<exact<U>, U, Number>;
+    const T* same = std::get_if<T>(static_cast<const Base*>(&held));
+    return same && *same == static_cast<T>(value);
+  }
 };
 
 template<typename T, typename... Ts>

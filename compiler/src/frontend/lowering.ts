@@ -2924,6 +2924,10 @@ export class IRLowering {
       // A property every member of a union has: read from whichever one it holds
       if (this.isVariantUnion(object.type) && !node.questionDotToken) {
         const type = this.inferType(node);
+        const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
+        if (owner.isUnion() && owner.types.every(t => !!recordValue(t))) {
+          return this.lookup('gs_readIn', object, expr.literal(property, types.string()), type);
+        }
         const callee = expr.variable('gs_field', 0, types.function([object.type], type));
         return expr.call(callee, [object, expr.literal(property, types.string())], type);
       }
@@ -3012,6 +3016,10 @@ export class IRLowering {
       let object = this.lowerExpr(node.expression, sourceFile);
       const index = this.lowerIndex(node, object, sourceFile);
       const type = this.inferType(node);
+      if (this.isVariantUnion(object.type)) {
+        const skips = object.type.types.some(isAbsentType) && ts.isOptionalChain(node);
+        return this.lookup(skips ? 'gs_findIn' : 'gs_readIn', object, index, type);
+      }
       // a?.[i] where TypeScript knows a is there, after a test, is a[i]
       const known = !!node.questionDotToken && !ts.isElementAccessExpression(node.expression) &&
         !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node.expression)) &&
@@ -3058,6 +3066,10 @@ export class IRLowering {
           first.kind === 'primitive' && second.kind === 'primitive' && first.type !== second.type) {
         type = types.union([first, second]);
       }
+      // c ? { kind: 'a' } : { kind: 'b', n: 1 }: each is made as the one of the wanted types that it is
+      const place = this.isVariantUnion(type) ? this.typeChecker.getContextualType(node) : undefined;
+      const wanted = place?.isUnion() ? this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(place)) : undefined;
+      if (wanted && this.isVariantUnion(wanted) && [whenTrue, whenFalse].every(side => !!this.alternativeOf(wanted, side.type))) type = wanted;
       return expr.conditional(condition, whenTrue, whenFalse, type);
     }
 
@@ -3921,9 +3933,22 @@ export class IRLowering {
     const index = this.lowerExpr(node.argumentExpression, sourceFile);
     const held = presentType(object.type);
     if (this.isVariantUnion(object.type)) {
-      this.unsupported(node, sourceFile, 'reading an element of a value of several types is not supported yet: find out which it is first');
+      if (isWritten(node)) {
+        this.unsupported(node, sourceFile, 'writing an element of a value of several types is not supported yet: find out which it is first');
+      }
+      if (this.elementsHeld(node) !== 'several') {
+        this.unsupported(node, sourceFile, 'reading an element of one of several types needs each to be an array, a record or a string');
+      }
+      return index;
     }
     return held.kind === 'map' ? this.asRecordKey(node, index, held, sourceFile) : index;
+  }
+
+  /** `v[k]` of a v that is one of several containers: with gs_findIn, nothing if there is no such element */
+  private lookup(name: 'gs_readIn' | 'gs_findIn', object: IRExpr, index: IRExpr, type: IRType): IRExpr {
+    const result = name === 'gs_findIn' ? optionalOf(type) : type;
+    const callee = { ...expr.variable(name, 0, types.function([object.type, index.type], result)), typeArgs: [type] };
+    return expr.call(callee as IRExpr, [object, index], result);
   }
 
   /** Object.hasOwn(o, k), o.hasOwnProperty(k) and Object.prototype.hasOwnProperty.call(o, k): the o and the k */
@@ -4071,17 +4096,19 @@ export class IRLowering {
     if (!held) return undefined;
     const object = this.lowerExpr(asked.expression, sourceFile);
     const index = this.lowerIndex(asked, object, sourceFile);
-    const callee = expr.variable(held === 'map' ? 'gs::missingKey' : 'gs::missingAt', 0,
+    const callee = expr.variable(held === 'several' ? 'gs::missingIn' : held === 'map' ? 'gs::missingKey' : 'gs::missingAt', 0,
       types.function([object.type, index.type], types.boolean()));
     const missing = expr.call(callee, [object, index], types.boolean());
     return unequal ? expr.unary(UnaryOp.Not, missing, types.boolean()) : missing;
   }
 
-  /** What an element access reads from: something read at a position, or a map read at a key */
-  private elementsHeld(node: ts.ElementAccessExpression): 'positions' | 'map' | undefined {
+  /** What an element access reads from: something read at a position, a map read at a key, or one of several such */
+  private elementsHeld(node: ts.ElementAccessExpression): 'positions' | 'map' | 'several' | undefined {
     if (this.isCharacterRead(node)) return 'positions';
     const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
     if (this.typeChecker.isArrayType(owner) || this.arrayLikeElement(owner)) return 'positions';
+    if (owner.isUnion() && this.isVariantUnion(this.convertTsTypeToIRType(owner)) &&
+        owner.types.every(t => this.typeChecker.isArrayType(t) || !!recordValue(t) || !!(t.flags & ts.TypeFlags.StringLike))) return 'several';
     return this.convertTsTypeToIRType(owner).kind === 'map' ? 'map' : undefined;
   }
 
@@ -4189,6 +4216,7 @@ export class IRLowering {
     if (!variant && !container && !isValueType(type) && !this.isReturnedMissing(node) && !(anyType && !(type.kind === 'union' && type.types.some(isAbsentType)))) return value;
     const object = this.lowerExpr(node.expression, sourceFile);
     const index = this.lowerIndex(node, object, sourceFile);
+    if (this.isVariantUnion(object.type)) return this.lookup('gs_findIn', object, index, type);
     const found = optionalOf(type);
     const callee = this.elementsHeld(node) === 'map'
       ? expr.fieldAccess(object, 'try_get', types.function([index.type], found), false)

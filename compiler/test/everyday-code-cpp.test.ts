@@ -267,6 +267,39 @@ class B { x = 1; } class C extends B { toString(): string { return 'I am C'; } }
 
   'errors and classes with a toString, as text': `
 class MyErr extends Error { code = 1; } class Sub extends MyErr { constructor(m: string) { super(m); this.name = 'Sub'; } } function f(e: MyErr): string { return \`\${e}\`; } console.log(f(new MyErr('m')), f(new Sub('s')), \`\${new Sub('t')}\`, String(new MyErr('u'))); class T { toString(): string { return 'T'; } } class U extends T { } class W extends U { toString(): string { return 'W' + super.toString(); } } const ts: T[] = [new T(), new U(), new W()]; console.log(ts.join(), \`\${ts[2]}\`); const n: T | null = ts.length > 5 ? ts[0] : null; console.log(\`\${n}\`); const o: object = ts[2]; console.log(\`\${o}\`);`,
+
+  'a key read of one of several records': `
+type R = Record<string, number> | Record<string, string>; function f(r: R, k: string): string { return String(r[k]); } const n: Record<string, number> = { a: 1 }; const s: Record<string, string> = { b: 'b' }; console.log(f(n, 'a'), f(s, 'b'));`,
+
+  'a key read of one of several records, tested and with ??': `
+type R = Record<string, number> | Record<string, string>; const n: Record<string, number> = { a: 1 }; const s: Record<string, string> = { b: 'b' }; const rs: R[] = [n, s]; for (const r of rs) { const v = r['a']; if (typeof v === 'number') console.log('num', v + 1); else console.log('other'); console.log(r['a'] === undefined, r['b'] !== undefined, r['b'] ?? 'none', r['zz'] ?? 0); }`,
+
+  'a key read of one of several records, printed and compared': `
+type R = Record<string, number> | Record<string, string>; function f(r: R, k: string): void { console.log(r[k]); console.log(\`\${r[k]}\`, JSON.stringify([r[k]]), r[k] === 'b', r[k] === 1); const v = r[k]; console.log(v, typeof v); } f({ a: 1 }, 'a'); f({ b: 'b' }, 'b');`,
+
+  'a key read of one of several records of objects': `
+class P { n = 1; } class Q { z = 'z'; } type R = Record<string, P> | Record<string, Q>; function f(r: R, k: string): string { const v = r[k]; if (v instanceof P) return \`P\${v.n}\`; return \`Q\${v.z}\`; } const p: Record<string, P> = { a: new P() }; const q: Record<string, Q> = { a: new Q() }; console.log(f(p, 'a'), f(q, 'a')); function g(r: R, k: string): boolean { return r[k] === undefined; } console.log(g(p, 'a'), g(q, 'b')); function same(r: Record<string, P> | Record<string, P | Q>, k: string): string { const v = r[k]; return v instanceof Q ? v.z : 'P'; } console.log(same({ 1: new P() }, '1'), same({ x: new Q() }, 'x')); const kept = p['a']; const u: R = p; const again = u['a']; kept.n = 7; console.log(again instanceof P ? again.n : 0);`,
+
+  'an element read of one of several arrays, strings or numbered records': `
+function f(v: number[] | string[], i: number): string { return \`\${v[i]} \${v[i] ?? 'none'} \${v[i] === undefined}\`; } console.log(f([1, 2], 1), f(['a'], 0), f(['a'], 3), f([1], -1), f([1], 0.5)); function g(v: number[] | string, i: number): string { return String(v[i]); } console.log(g([5], 0), g('hey', 1), g('hey', 9)); const five: Record<number, number> | Record<number, string> = { 5: 'v' }; console.log(five[5], five['5'], five[6] ?? 'no'); const ns: number[][] | string[][] = [['p']]; console.log(ns[0][0], ns.length);`,
+
+  'a key read of one of several records that a call or a field gives': `
+type R = Record<string, number> | Record<string, string[]>; function f(r: R, k: string): number { const v = r[k]; return typeof v === 'number' ? v : v.length; } console.log(f({ a: 4 }, 'a'), f({ a: ['x', 'y'] }, 'a')); let calls = 0; const mk = (): R => { calls++; return { q: 3 }; }; console.log(mk()['q'], calls); class H { r: R = { h: 1 }; get(k: string): number | string[] { return this.r[k]; } } console.log(new H().get('h')); type O = Record<string, number | null> | Record<string, string>; const o: O = { x: 4 }; const po = (o: O, k: string): string => String(o[k] ?? 'nil'); console.log(po(o, 'x'), po({ x: 'y' }, 'x'), po({ x: null }, 'x')); const { r } = new H(); console.log(r.h, Object.hasOwn(r, 'h') ? r['h'] : 0);`,
+
+  'a key read of one of several records whose values are of several types too': `
+type S = Record<string, number> | Record<string, number | string>; function g(s: S, k: string): string { let out = ''; const v = s[k]; if (typeof v === 'string') out = v; else out = String(v * 2); return out; } const a: Record<string, number> = { k: 2 }; const b: Record<string, number | string> = { k: 'w' }; console.log(g(a, 'k'), g(b, 'k'), a['k'] + 1); type T = { [k: string]: number } | { [k: string]: boolean }; function t(x: T, k: string, n: number): string { return x[k] ? 'yes' : 'no'; } console.log(t({ a: 0 }, 'a', 1), t({ a: true }, 'a', 1), t({ 5: 3 }, '5', 5)); function num(x: T, n: number): string { return String(x[n]); } console.log(num({ 5: 3 }, 5), num({ 5: true }, 5));`,
+
+  'a key read of one of several records that may be absent': `
+type R = Record<string, number> | Record<string, string>; function f(r: R | undefined, k: string): string { return \`\${r?.[k]} \${r?.[k] ?? 'none'}\`; } console.log(f(undefined, 'a'), f({ a: 1 }, 'a'), f({ a: 'x' }, 'b'));`,
+
+  'a key read of one of several records, kept, returned or missing': `
+type R = Record<string, number> | Record<string, string>; function f(r: R, k: string): string { const v = r[k]; if (v === undefined) return 'none'; const w = r[k] ?? 'dflt'; return \`\${v} \${w}\`; } console.log(f({ a: 0 }, 'a'), f({ a: 'x' }, 'zz')); function find(r: R, k: string): number | string | undefined { return r[k]; } console.log(find({ a: 1 }, 'b'), find({ a: '' }, 'a')); for (const k of ['a', 'q']) { const r: R = k === 'a' ? { a: 5 } : { q: 'qq' }; console.log(r[k], [r[k]], { v: r[k] }); if (r[k]) console.log('yes'); }`,
+
+  'an element of several types, compared with a value': `
+const a: (string | number)[] = ['b', 1]; const r: Record<string, string | number> = { x: 'b', y: 1 }; let i = 0; const next = (): number => i++; console.log(a[0] === 'b', a[1] === 1, a[1] !== 'b', r['x'] === 'b', r['y'] === 2, a[next()] === 'b', i);`,
+
+  'object literals of several types, given by a condition': `
+type Sh = { kind: 'c'; r: number; n?: string } | { kind: 's'; side: number }; const pick = (c: boolean): Sh => c ? { kind: 'c', r: 1 } : { kind: 's', side: 2 }; console.log(pick(true).kind, pick(false).kind); const q: Sh = i() ? { kind: 'c', r: 1 } : { kind: 's', side: 2 }; function i(): boolean { return true; } console.log(JSON.stringify(q));`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };

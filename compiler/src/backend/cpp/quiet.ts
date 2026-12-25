@@ -30,7 +30,7 @@ const PLAIN = new Set([
 const STATICS = new Set(['Math', 'Number', 'String', 'Date', 'console']);
 const FUNCTIONS = new Set(['Number', 'String', 'Boolean', 'BigInt', 'parseInt', 'parseFloat', 'isNaN', 'isFinite']);
 /** (what a value of several types is found to be) */
-const TESTS = new Set(['gs_is', 'gs_as', 'gs_narrow', 'gs_cast', 'gs_refine']);
+const TESTS = new Set(['gs_is', 'gs_as', 'gs_narrow', 'gs_cast', 'gs_refine', 'gs_readIn', 'gs_findIn', 'gs::missingIn']);
 const BUILT_IN = new Set(['Map', 'Set', 'Array', 'Date', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'RegExp']);
 const VALUES = new Set(['Date', 'Error', 'TypeError', 'RangeError', 'SyntaxError']);
 const READS: Record<string, Set<string>> = {

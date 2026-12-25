@@ -50,6 +50,7 @@
 #include "../shared/regexp.hpp"
 #include "../shared/bigint.hpp"
 #include "../shared/dynamic.hpp"  // `object`, which holds any of the above
+#include "../shared/lookup.hpp"
 
 #include <iostream>
 #include <sstream>
