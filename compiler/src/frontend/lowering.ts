@@ -2482,6 +2482,31 @@ export class IRLowering {
     return types.union([types.void(), types.promise(types.void())]);
   }
 
+  /**
+   * A function that lists its parameters, given where one of a rest parameter is wanted, which C++ calls with an
+   * array: `(x, y) => ...` for a `(...args: number[]) => void`
+   */
+  private fromRest(node: ts.Node, value: IRExpr, wanted: ts.Signature | undefined, given: readonly ts.ParameterDeclaration[]): IRExpr {
+    const fixed = this.restIndex(wanted);
+    if (fixed === undefined || value.type.kind !== 'function') return value;
+    const own = given.findIndex(p => !!p.dotDotDotToken);
+    if (own === fixed) return value;
+    if (own >= 0 && own < fixed) this.unsupported(node, node.getSourceFile(), 'a function whose rest parameter starts before that of the function wanted is not supported yet');
+    const params = wanted!.parameters.map(p => this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbolAtLocation(p, node)));
+    const type = types.function(params, value.type.returnType);
+    const adapter = `gs::fromRest<${fixed}, ${own >= 0 ? own : given.length}, ${own >= 0}>`;
+    return expr.call(expr.variable(adapter, 0, types.function([value.type], type)), [value], type);
+  }
+
+  /** Which parameter of a function of the program's is a rest parameter, of an array */
+  private restIndex(signature: ts.Signature | undefined): number | undefined {
+    const declaration = signature?.declaration;
+    const last = declaration?.parameters[declaration.parameters.length - 1];
+    if (!last || !ts.isParameter(last) || !last.dotDotDotToken || last.getSourceFile().isDeclarationFile) return undefined;
+    const symbol = signature!.parameters[declaration!.parameters.length - 1];
+    return symbol && this.typeChecker.isArrayType(this.typeChecker.getTypeOfSymbolAtLocation(symbol, last)) ? declaration!.parameters.length - 1 : undefined;
+  }
+
   /** A function that is kept somewhere, given where one of more parameters is wanted: it is called with those it has */
   private asCallback(node: ts.Expression, value: IRExpr): IRExpr {
     if (value.type.kind !== 'function' || !ts.isIdentifier(node) && !ts.isCallExpression(node) && !ts.isPropertyAccessExpression(node)) return value;
@@ -2490,8 +2515,11 @@ export class IRLowering {
     const wanted = context && this.typeChecker.getNonNullableType(context).getCallSignatures()[0];
     const [given] = this.typeChecker.getTypeAtLocation(node).getCallSignatures();
     // (what the runtime calls, it calls with as many as the function takes)
-    if (!wanted?.declaration || wanted.declaration.getSourceFile().isDeclarationFile || !given ||
-        given.declaration?.parameters.some(p => ts.isParameter(p) && !!p.dotDotDotToken)) return value;
+    if (!wanted?.declaration || wanted.declaration.getSourceFile().isDeclarationFile || !given) return value;
+    const params = given.declaration?.parameters.filter(ts.isParameter) ?? [];
+    const spread = params.length === given.parameters.length && this.restIndex(wanted) !== undefined;
+    if (spread) value = this.fromRest(node, value, wanted, params);
+    else if (params.some(p => !!p.dotDotDotToken)) return value;
     const type = this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(context!));
     // (one that only ever throws says that it gives nothing)
     const result = this.typeChecker.getReturnTypeOfSignature(wanted);
@@ -2503,7 +2531,7 @@ export class IRLowering {
     if (awaitable) {
       return expr.call({ ...expr.variable('gs_givingNothing', 0, types.function([value.type], type)), typeArgs: [awaitable] } as IRExpr, [value], type);
     }
-    if (given.parameters.length >= wanted.parameters.length) return value;
+    if (spread || given.parameters.length >= wanted.parameters.length) return value;
     return expr.call(expr.variable('gs::fewer', 0, types.function([value.type], type)), [value], type);
   }
 
@@ -3596,6 +3624,12 @@ export class IRLowering {
       if (wanted?.kind === 'union' && given.every(t =>
         isAbsentType(t) ? wanted.types.some(isAbsentType) : !!this.alternativeOf(wanted, t))) type = wanted;
       type = type.kind === 'union' && this.stepWanted(node) || type;
+      // (functions made to take a rest parameter are of the type that is wanted)
+      const context = this.typeChecker.getContextualType(node);
+      const wantedFunction = context && this.typeChecker.getNonNullableType(context);
+      if (type.kind === 'function' && this.restIndex(wantedFunction?.getCallSignatures()[0]) !== undefined) {
+        type = this.convertTsTypeToIRType(wantedFunction!);
+      }
       return expr.conditional(condition, whenTrue, whenFalse, type);
     }
 
@@ -4216,6 +4250,8 @@ export class IRLowering {
 
   private lowerArrowFunction(node: ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration, sourceFile: ts.SourceFile, contextualType?: ts.Type): IRExpr {
     // What the arrow is assigned to can give its parameters their types
+    // (what xs.push takes is an array of those)
+    if (contextualType && this.typeChecker.getNonNullableType(contextualType).getCallSignatures().length === 0) contextualType = undefined;
     contextualType ??= ts.isMethodDeclaration(node) ? undefined : this.typeChecker.getContextualType(node);
     // Extract parameters with type inference
     const unwritten = ts.isMethodDeclaration(node) ? [] : this.unwrittenParameters(node, contextualType);
@@ -4232,7 +4268,9 @@ export class IRLowering {
           const callSignatures = this.typeChecker.getNonNullableType(contextualType).getCallSignatures();
           if (callSignatures.length > 0) {
             const sig = callSignatures[0];
-            if (sig.parameters.length > paramIndex) {
+            if (paramIndex >= (this.restIndex(sig) ?? Infinity)) {
+              paramType = this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(p));
+            } else if (sig.parameters.length > paramIndex) {
               const lambdaParamSymbol = sig.parameters[paramIndex];
               const lambdaParamType = this.typeChecker.getTypeOfSymbolAtLocation(
                 lambdaParamSymbol, 
@@ -4348,7 +4386,7 @@ export class IRLowering {
       params, body, captures, functionType, node.type || saysType || thrown ? returnType : undefined, isAsync,
       byReference
     );
-    return {
+    const made = {
       ...lambda,
       ...(isGenerator && { generator: true }),
       ...(unwritten.length && {
@@ -4358,6 +4396,8 @@ export class IRLowering {
       ...(!byReference && usesThis(node) && { capturesThis: true }),
       ...(self && { selfName: self.name!.getText(sourceFile) }),
     } as IRExpr;
+    const wanted = contextualType && this.typeChecker.getNonNullableType(contextualType).getCallSignatures()[0];
+    return ts.isMethodDeclaration(node) || wanted?.declaration === node ? made : this.fromRest(node, made, wanted, [...node.parameters]);
   }
 
   /**

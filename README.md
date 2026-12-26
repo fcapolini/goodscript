@@ -106,7 +106,7 @@ Structural interfaces (no `extends`) are compiled as plain structs, so assigning
 * **No getters/setters** — Property accessors (`get`/`set`) are not yet compiled. Use explicit getter/setter methods instead.
 Destructuring (`const [a, b] = xs`, `const { x, y: why } = p`, nested patterns, `[a, b] = [b, a]`, loop variables such as `for (const [k, v] of map)`, and parameters) and spread (`[...a, 1]`, `f(...xs)` for a rest parameter, `xs.push(...ys)`, `Math.max(...xs)`, `{ ...p, y: 5 }`) are supported, with these limits: no default values or object rest elements in a pattern, no tuples, only arrays can be spread, and an object can be spread only from a variable or field.
 
-Rest parameters in your own functions, methods and constructors (`function f(...args: number[])`) are supported, and the arguments arrive as one array. Library calls with several arguments, such as `Math.max(a, b, c)` and `arr.push(a, b)`, work too.
+Rest parameters in your own functions, methods and constructors (`function f(...args: number[])`) are supported, and the arguments arrive as one array. A function that lists its parameters can be given where one of a rest parameter is wanted (`const f: (...n: number[]) => number = (a, b) => a + b`). Library calls with several arguments, such as `Math.max(a, b, c)` and `arr.push(a, b)`, work too.
 
 Template literals with embedded expressions and optional chaining (`a?.b`, `a?.f()`, `a?.f()?.g()`) are supported.
 

@@ -32,6 +32,8 @@ This is by design.
   `T | undefined` see that it was missing. Arithmetic
   (`xs[9] + 1` is `NaN` in JavaScript), an array or object built from it and the parameter of another
   function get the default.
+- The same goes for a function that lists its parameters where one of a rest parameter is wanted, and is
+  given fewer: after `const f: (...n: number[]) => string = (a, b) => ...`, `f(1)` has `0` for `b`.
 - `Array(n)`, `Array.from({ length: n })` and an array made longer by `xs.length = n` hold the default
   value of their type where JavaScript leaves `undefined`.
 - A group of a regular expression that did not take part in a match reads as `""`, not `undefined`.
