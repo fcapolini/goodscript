@@ -10,6 +10,7 @@ import { shownName, finiteRecordEdits, referenceObjectEdits, objectClassEdits, r
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import { declareAhead } from './declare-ahead.js';
+import { joinedLiterals, type Joined } from './joined-literals.js';
 import { ChangedObjects } from '../ir/changed-objects.js';
 import { nameTypeParamsApart } from './own-type-params.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
@@ -24,6 +25,14 @@ import { DeclaredOwnership } from './declared-ownership.js';
 function isAmbient(node: ts.Statement): boolean {
   return ts.canHaveModifiers(node) &&
     !!ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.DeclareKeyword);
+}
+
+/** { a: 1 } next to { a: 2, b: 3 }: TypeScript gives it a `b?: undefined`, which the literal has not */
+function isOnlyOfOthers(type: ts.Type, property: ts.Symbol): boolean {
+  if (!(type.symbol?.flags & ts.SymbolFlags.ObjectLiteral) || !(property.flags & ts.SymbolFlags.Optional)) return false;
+  const made = type.symbol.declarations ?? [];
+  return made.length === 1 && ts.isObjectLiteralExpression(made[0]) && !made[0].properties.some(ts.isSpreadAssignment) &&
+    !!property.declarations?.length && !property.declarations.some(d => d.parent === made[0]);
 }
 
 /** The types a std::optional holds: references can be null by themselves */
@@ -289,6 +298,8 @@ export class IRLowering {
   private builder = new IRBuilder();
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
+  /** Object literals made as one type, each with the others */
+  private joined = new Map<ts.Node, Joined>();
   /** The objects that are copied as ones of fewer properties */
   private copiedAsLess: Array<{ node: ts.Node; fields: Array<{ name: string }> }> = [];
   private localGenerics = new Map<IRTypeParam[], ts.Node>();
@@ -332,6 +343,7 @@ export class IRLowering {
     this.ownershipLookup = undefined;
     this.programClassNames = new Set();
     this.findNominalInterfaces(program);
+    this.joined = joinedLiterals(program);
     this.refuseSelfHolding(program);
     const modules: IRModule[] = [];
 
@@ -3425,6 +3437,9 @@ export class IRLowering {
    * inferred type, made optional or not as its declaration says
    */
   private asDeclared(name: ts.Node, inferred: IRType): IRType {
+    // (r.b of an r that is one of several literals: TypeScript may know which, and r is held as all of them are)
+    const field = this.joinedField(name);
+    if (field) return isOptionalType(field) === isOptionalType(inferred) ? inferred : isOptionalType(field) ? field : presentType(inferred);
     // (in { url }, url is the variable read, not the property made of it)
     const symbol = !this.strictNulls ? undefined
       : ts.isIdentifier(name) ? this.symbolOf(name) : this.typeChecker.getSymbolAtLocation(name);
@@ -3846,6 +3861,11 @@ export class IRLowering {
       const given = [whenTrue, whenFalse].flatMap(side => side.type.kind === 'union' ? side.type.types : [side.type]);
       if (wanted?.kind === 'union' && given.every(t =>
         isAbsentType(t) ? wanted.types.some(isAbsentType) : !!this.alternativeOf(wanted, t))) type = wanted;
+      // (where both are made as the object that is wanted, so is what is chosen)
+      const made = given.filter(t => !isAbsentType(t));
+      if (type.kind === 'union' && made.length > 0 && made.every(t => t.kind === 'struct' && JSON.stringify(t) === JSON.stringify(made[0]))) {
+        type = made.length === given.length ? made[0] : optionalOf(made[0]);
+      }
       type = type.kind === 'union' && this.stepWanted(node) || type;
       // (functions made to take a rest parameter are of the type that is wanted)
       const context = this.typeChecker.getContextualType(node);
@@ -4034,7 +4054,8 @@ export class IRLowering {
         const empty = ts.isArrayLiteralExpression(initializer) && initializer.elements.length === 0;
         const declared = empty && reference?.shape.getProperty(key);
         const field = declared ? this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbol(declared))
-          : empty && expectedType?.kind === 'struct' ? expectedType.fields.find(f => f.name === key)?.type : undefined;
+          : empty && expectedType?.kind === 'struct' ? expectedType.fields.find(f => f.name === key)?.type
+          : empty ? this.joinedValue(initializer) : undefined;
         const value = this.lowerExpr(initializer, sourceFile, field && presentType(field));
         put(key, value);
       }
@@ -5406,6 +5427,8 @@ export class IRLowering {
   private emptyOptional(node: ts.Expression): IRType | undefined {
     if (!this.strictNulls) return undefined;
     const expected = this.typeChecker.getContextualType(node);
+    const joined = this.joinedValue(node);
+    if (joined) return isOptionalType(joined) || this.isVariantUnion(joined) ? joined : undefined;
     // xs.push(null), where xs holds nothing but null and undefined
     const called = ts.isCallExpression(node.parent) && node.parent.expression !== node ? node.parent.expression : undefined;
     if (called && ts.isPropertyAccessExpression(called) && expected && isNothing(expected) &&
@@ -6840,6 +6863,9 @@ export class IRLowering {
       }
     }
     
+    const joined = this.joinedType(tsType, visited);
+    if (joined) return joined;
+
     // A union of several types: each alternative once ('a' | 'b' is a string, and so is string)
     if (tsType.isUnion() && !(tsType.flags & ts.TypeFlags.BooleanLike) && this.isPlainUnion(tsType)) {
       // (a union that contains itself, through some object, is cut where it comes round)
@@ -6868,6 +6894,60 @@ export class IRLowering {
     } finally {
       visited.delete(tsType);
     }
+  }
+
+  /** What a field of one of several literals that meet holds in all of them, where it is given its value */
+  private joinedValue(value: ts.Expression): IRType | undefined {
+    if (!ts.isPropertyAssignment(value.parent) || !this.joined.has(value.parent.parent)) return undefined;
+    const owner = this.joinedType(this.typeChecker.getTypeAtLocation(value.parent.parent), new Set());
+    const name = value.parent.name;
+    const key = ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : name.getText();
+    return owner?.kind === 'struct' ? owner.fields.find(f => f.name === key)?.type : undefined;
+  }
+
+  /** How a field is held of an object that is one of several literals */
+  private joinedField(name: ts.Node): IRType | undefined {
+    const access = ts.isPropertyAccessExpression(name) ? name : ts.isPropertyAccessExpression(name.parent) && name.parent.name === name ? name.parent : undefined;
+    if (!access || this.joined.size === 0) return undefined;
+    const owner = this.joinedType(this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(access.expression)), new Set());
+    return owner?.kind === 'struct' ? owner.fields.find(f => f.name === access.name.text)?.type : undefined;
+  }
+
+  /** The one type of the object literals that meet where a value of this type is made, or of one of them */
+  private joinedType(tsType: ts.Type, visited: Set<ts.Type>): IRType | undefined {
+    if (this.joined.size === 0) return undefined;
+    const literals = (tsType.isUnion() ? tsType.types : [tsType]).map(t => {
+      const [made, ...others] = t.symbol?.declarations ?? [];
+      return made && others.length === 0 && t.symbol.flags & ts.SymbolFlags.ObjectLiteral ? this.joined.get(made) : undefined;
+    });
+    const [group] = literals;
+    if (!group || !literals.every(l => l === group)) return undefined;
+
+    const shapes = group.map(l => this.typeChecker.getTypeAtLocation(l).getProperties());
+    // (in an order that is that of each, where there is one)
+    const names: string[] = [];
+    for (const shape of shapes) {
+      shape.forEach((property, i) => {
+        if (names.includes(property.name)) return;
+        const next = shape.slice(i + 1).find(p => names.includes(p.name));
+        names.splice(next ? names.indexOf(next.name) : names.length, 0, property.name);
+      });
+    }
+    return types.struct(names.map(name => {
+      const given = shapes.flatMap(shape => shape.filter(p => p.name === name));
+      const held = given.map(p => this.typeChecker.getTypeOfSymbol(p));
+      const optional = given.length < shapes.length || given.some(p => p.flags & ts.SymbolFlags.Optional);
+      const alternatives: IRType[] = [];
+      for (const type of held.flatMap(t => t.isUnion() && !(t.flags & ts.TypeFlags.Boolean) && !this.joinedType(t, visited) ? t.types : [t])) {
+        const converted = this.convertTsTypeToIRType(type, visited);
+        if (!alternatives.some(t => typeKey(t) === typeKey(converted))) alternatives.push(converted);
+      }
+      const present = alternatives.filter(t => !isAbsentType(t));
+      const one = present.length === 0 ? types.void() : present.length === 1 ? present[0] : types.union(present);
+      const absent = optional || present.length < alternatives.length;
+      const told = held.map(t => this.nothingField(t, optional).nothing).find(n => n);
+      return { name, type: absent && present.length > 0 ? optionalOf(one) : one, ...(optional && { optional: true }), ...(told && { nothing: told }) };
+    }));
   }
 
   /**
@@ -7026,7 +7106,7 @@ export class IRLowering {
     if (tsType.flags & ts.TypeFlags.Object) {
       try {
         // getProperties() can cause stack overflow on complex library types
-        const properties = tsType.getProperties();
+        const properties = tsType.getProperties().filter(p => !isOnlyOfOthers(tsType, p));
         
         // If there are too many properties, it's likely a complex library type we can't handle
         // Skip it and return void to avoid stack overflow in TypeScript's type checker
