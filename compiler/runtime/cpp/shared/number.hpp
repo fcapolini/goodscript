@@ -10,8 +10,12 @@
 #include <cstdlib>
 #include <string>
 #include <limits>
+#include <optional>
+#include <variant>
 
 namespace gs {
+
+template<typename... Ts> class Union;
 
 namespace detail {
 [[noreturn]] void throwDigits(const char* message);  // a RangeError
@@ -246,6 +250,18 @@ inline double toNumber(const gs::String& text) {
 }
 inline double toNumber(double value) { return value; }
 inline double toNumber(bool value) { return value ? 1 : 0; }
+/** Of one of several types, and of undefined, which is NaN */
+template<typename... Ts>
+double toNumber(const Union<Ts...>& value) {
+  return std::visit([](const auto& held) -> double { return toNumber(held); }, static_cast<const std::variant<Ts...>&>(value));
+}
+template<typename T>
+double toNumber(const std::optional<T>& value) {
+  return value ? toNumber(*value) : std::numeric_limits<double>::quiet_NaN();
+}
+/** Of null, which is 0 */
+template<typename T>
+double toNumberOrZero(const std::optional<T>& value) { return value ? toNumber(*value) : 0; }
 
 /** Boolean(x): false for 0, NaN, the empty text and nothing, true for any other value */
 template<typename T>

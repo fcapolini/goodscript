@@ -30,10 +30,11 @@ class AnyObject;  // any value at all: dynamic.hpp
  * so a moved-from Array still has storage.
  */
 namespace detail {
-/** A callback of map, filter and the like, given the element and, if it takes one, its index */
-template<typename Fn, typename T>
-decltype(auto) visitElement(Fn& callback, const T& element, std::size_t index) {
-  if constexpr (requires { callback(element, static_cast<int>(index)); }) return callback(element, static_cast<int>(index));
+/** A callback of map, filter and the like, given the element and, if it takes them, its index and the array */
+template<typename Fn, typename T, typename A>
+decltype(auto) visitElement(Fn& callback, const T& element, std::size_t index, const A& all) {
+  if constexpr (requires { callback(element, static_cast<int>(index), all); }) return callback(element, static_cast<int>(index), all);
+  else if constexpr (requires { callback(element, static_cast<int>(index)); }) return callback(element, static_cast<int>(index));
   else if constexpr (requires { callback(element); }) return callback(element);
   // () => x: as in JavaScript, what a callback does not name it is not given
   else return callback();
@@ -359,15 +360,15 @@ public:
    * Equivalent to TypeScript: arr.map(callback)
    */
   template<typename Fn>
-  auto map(Fn&& callback) const -> Array<std::remove_cvref_t<decltype(detail::visitElement(callback, std::declval<const T&>(), 0))>> {
+  auto map(Fn&& callback) const -> Array<std::remove_cvref_t<decltype(detail::visitElement(callback, std::declval<const T&>(), 0, *this))>> {
     const Array self = *this;
-    using ResultType = std::remove_cvref_t<decltype(detail::visitElement(callback, std::declval<const T&>(), 0))>;
+    using ResultType = std::remove_cvref_t<decltype(detail::visitElement(callback, std::declval<const T&>(), 0, *this))>;
     Array<ResultType> result;
     result.impl_->reserve(self.impl_->size());
     
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      result.impl_->push_back(detail::visitElement(callback, element, i));
+      result.impl_->push_back(detail::visitElement(callback, element, i, *this));
     }
     
     return result;
@@ -384,7 +385,7 @@ public:
     
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (truthy(detail::visitElement(callback, element, i))) {
+      if (truthy(detail::visitElement(callback, element, i, *this))) {
         result.impl_->push_back(element);
       }
     }
@@ -437,7 +438,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (!truthy(detail::visitElement(callback, element, i))) return false;
+      if (!truthy(detail::visitElement(callback, element, i, *this))) return false;
     }
     return true;
   }
@@ -451,7 +452,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (truthy(detail::visitElement(callback, element, i))) return true;
+      if (truthy(detail::visitElement(callback, element, i, *this))) return true;
     }
     return false;
   }
@@ -466,7 +467,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (truthy(detail::visitElement(callback, element, i))) return Found(element);
+      if (truthy(detail::visitElement(callback, element, i, *this))) return Found(element);
     }
     return Found();
   }
@@ -481,7 +482,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      if (truthy(detail::visitElement(callback, element, i))) return static_cast<int>(i);
+      if (truthy(detail::visitElement(callback, element, i, *this))) return static_cast<int>(i);
     }
     return -1;
   }
@@ -607,7 +608,7 @@ public:
     const Array self = *this;
     for (std::size_t i = 0, n = self.impl_->size(); i < n && i < self.impl_->size(); ++i) {
       const T element = (*self.impl_)[i];
-      detail::visitElement(callback, element, i);
+      detail::visitElement(callback, element, i, *this);
     }
   }
   
@@ -645,7 +646,7 @@ public:
     for (std::size_t i = self.impl_->size(); i > 0; --i) {
       if (i > self.impl_->size()) continue;
       const T element = (*self.impl_)[i - 1];
-      if (truthy(detail::visitElement(callback, element, i - 1))) return static_cast<int>(i - 1);
+      if (truthy(detail::visitElement(callback, element, i - 1, *this))) return static_cast<int>(i - 1);
     }
     return -1;
   }
@@ -704,11 +705,11 @@ public:
   /** xs.flatMap(f): what f gives for each element, one level flattened */
   template<typename Fn>
   auto flatMap(Fn&& callback) const {
-    using Inner = decltype(detail::visitElement(callback, std::declval<const T&>(), 0));
+    using Inner = decltype(detail::visitElement(callback, std::declval<const T&>(), 0, *this));
     Array<typename Inner::value_type> result;
     std::size_t index = 0;
     for (const auto& element : *impl_) {
-      auto inner = detail::visitElement(callback, element, index++);
+      auto inner = detail::visitElement(callback, element, index++, *this);
       for (int i = 0; i < static_cast<int>(inner.length()); i++) result.push(inner.get_or_default(i));
     }
     return result;

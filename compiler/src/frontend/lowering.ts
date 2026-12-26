@@ -16,6 +16,7 @@ import { nameTypeParamsApart } from './own-type-params.js';
 import { givenTypes, withGiven } from './given-types.js';
 import { untoldTypeEdits } from './untold-types.js';
 import { narrowerResultEdits } from './narrower-results.js';
+import { languageFunctionEdits } from './language-functions.js';
 import { overloadEdits } from './overloads.js';
 import { recordPatternEdits } from './record-patterns.js';
 import { patternParameterEdits } from './pattern-parameters.js';
@@ -370,6 +371,7 @@ export class IRLowering {
     this.segments = bundle.segments;
     let named = withLocalClassesRenamed(bundle.program);
     named = withEdits(named, overloadEdits(named));
+    named = withEdits(named, languageFunctionEdits(named));
     for (const find of [patternParameterEdits, recordPatternEdits]) {
       for (let edits = find(named); edits.size > 0; edits = find(named)) named = withEdits(named, edits);
     }
@@ -6357,7 +6359,10 @@ export class IRLowering {
       const value = this.lowerExpr(node.arguments[0], sourceFile);
       if (called.text === 'String') return this.convertToString(value);
       const result = called.text === 'Number' ? types.number() : types.boolean();
-      const convert = expr.variable(called.text === 'Number' ? 'gs::toNumber' : 'gs::toBoolean', 0, types.function([value.type], result));
+      const given = this.typeChecker.getTypeAtLocation(node.arguments[0]);
+      const isNull = given.isUnion() && given.types.some(t => t.flags & ts.TypeFlags.Null);
+      const toNumber = isNull && isOptionalType(value.type) ? 'gs::toNumberOrZero' : 'gs::toNumber';
+      const convert = expr.variable(called.text === 'Number' ? toNumber : 'gs::toBoolean', 0, types.function([value.type], result));
       return expr.call(convert, [value], result);
     }
     if (ts.isPropertyAccessExpression(called) && ts.isIdentifier(called.expression) && called.expression.text === 'Array' &&
