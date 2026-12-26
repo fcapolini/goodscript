@@ -44,6 +44,7 @@ describe('Expressions the compiler cannot translate', () => {
     ['a generic arrow held by a let', '{ let f = <T,>(x: T): T => x; console.log(f(1)); }', 'a generic function can only be declared with `function`'],
     ['a generic arrow given to a function', 'function one(f: (n: number) => number): number { return f(1); } console.log(one(<T,>(x: T): T => x));', 'a generic function can only be declared with `function`'],
     ['an object of more properties given to what changes it', 'function inc(c: { n: number }): void { c.n++; } const o = { n: 1, name: "x" }; inc(o); console.log(o.n);', 'an object of more properties is copied where { n } is wanted'],
+    ['a spread of one of several types', 'type S = { kind: "c"; r: number } | { kind: "s"; side: number }; function f(s: S) { return { ...s, on: 1 }; } console.log(f({ kind: "c", r: 1 }));', 'what is spread is one of several types with different fields'],
     ['Intl', 'const f = new Intl.NumberFormat("en-US");', 'there is no Intl'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

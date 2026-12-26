@@ -10,7 +10,7 @@ import { shownName, finiteRecordEdits, referenceObjectEdits, objectClassEdits, r
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import { declareAhead } from './declare-ahead.js';
-import { joinedLiterals, type Joined } from './joined-literals.js';
+import { isSpread, joinedLiterals, type Joined } from './joined-literals.js';
 import { ChangedObjects } from '../ir/changed-objects.js';
 import { nameTypeParamsApart } from './own-type-params.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
@@ -249,6 +249,24 @@ function isRepeatable(node: ts.Expression): boolean {
 /** The method that reads or writes a property declared with get or set */
 /** What *[Symbol.iterator]() is called in the program built */
 const ITERATOR = 'gs_iterator';
+
+/** `...(c && x)`: whatever is false spreads to nothing */
+function spreadIf(node: ts.Expression): ts.BinaryExpression | undefined {
+  if (ts.isParenthesizedExpression(node)) return spreadIf(node.expression);
+  return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? node : undefined;
+}
+
+/** Is it a value that can be worked out later, or not at all, without a difference? */
+function isSettled(value: IRExpr): boolean {
+  switch (value.kind) {
+    case 'literal': case 'variable': case 'lambda': return true;
+    case 'member': return isSettled(value.object);
+    case 'unary': return ![UnaryOp.PreIncrement, UnaryOp.PreDecrement, UnaryOp.PostIncrement, UnaryOp.PostDecrement].includes(value.op) && isSettled(value.operand);
+    case 'binary': return value.op !== BinaryOp.Assign && isSettled(value.left) && isSettled(value.right);
+    case 'conditional': return isSettled(value.condition) && isSettled(value.whenTrue) && isSettled(value.whenFalse);
+    default: return false;
+  }
+}
 
 function accessorName(isGet: boolean, property: string): string {
   return `${isGet ? 'get' : 'set'}_${property}`;
@@ -3061,7 +3079,7 @@ export class IRLowering {
 
   /** What the place an object literal goes to takes, leaving out null and, of an async return, the promise */
   private contextWanted(node: ts.ObjectLiteralExpression): ts.Type | undefined {
-    const contextual = this.typeChecker.getContextualType(node);
+    const contextual = isSpread(node) ? undefined : this.typeChecker.getContextualType(node);
     if (!contextual) return undefined;
     const wanted = this.typeChecker.getNonNullableType(contextual);
     if (!wanted.isUnion()) return wanted;
@@ -3092,7 +3110,9 @@ export class IRLowering {
     const type = this.convertTsTypeToIRType(wanted);
     if (type.kind !== 'struct' || type.settled) return undefined;
     const fields = new Set(type.fields.map(f => f.name));
-    return node.properties.every(p => p.name && fields.has(p.name.getText())) ? type : undefined;
+    const given = node.properties.some(ts.isSpreadAssignment) ? this.typeChecker.getTypeAtLocation(node).getProperties().map(p => p.name)
+      : node.properties.map(p => p.name?.getText() ?? '');
+    return given.every(name => fields.has(name)) ? type : undefined;
   }
 
   /** A MyError | null given where an Error | null is wanted, which is held by value: nothing is still nothing */
@@ -4003,6 +4023,16 @@ export class IRLowering {
       };
       // what a spread has to name first, when it is not a variable or a field
       const named: IRStatement[] = [];
+      const nameFirst = (value: IRExpr): IRExpr => {
+        const temporary = this.freshName();
+        this.declaredVariables.set(temporary, value.type);
+        named.push(stmts.variableDeclaration(temporary, value.type, this.convertExprToExpression(value), false));
+        return expr.variable(temporary, 0, value.type);
+      };
+      // (and with it what is written before the spread, which has to be worked out before)
+      const nameEach = (): void => {
+        for (const property of properties) if (!property.computed && !isSettled(property.value)) property.value = nameFirst(property.value);
+      };
       const reference = this.referenceWanted(node, expectedType);
       // the entries of spread records, each before the properties written after it
       const records: Array<{ record: IRExpr; before: number }> = [];
@@ -4013,21 +4043,19 @@ export class IRLowering {
           if (isRepeatable(prop.expression)) {
             from = this.lowerExpr(prop.expression, sourceFile);
           } else {
-            const value = this.lowerExpr(prop.expression, sourceFile);
-            const temporary = this.freshName();
-            this.declaredVariables.set(temporary, value.type);
-            named.push(stmts.variableDeclaration(temporary, value.type, this.convertExprToExpression(value), false));
-            from = expr.variable(temporary, 0, value.type);
+            const value = this.lowerSpread(prop.expression, sourceFile);
+            nameEach();
+            from = nameFirst(value);
           }
-          const spreadType = this.typeChecker.getTypeAtLocation(prop.expression);
+          const spreadType = this.spreadType(prop.expression);
           if (presentType(from.type).kind === 'map' && recordValue(spreadType)) {
             records.push({ record: from, before: properties.length });
             continue;
           }
-          for (const field of this.typeChecker.getPropertiesOfType(spreadType)) {
-            const fieldType = this.typeChecker.getTypeOfSymbolAtLocation(field, prop.expression);
-            if (fieldType.getCallSignatures().length > 0) continue; // methods stay where they are
-            put(field.name, expr.fieldAccess(from, field.name, this.convertTsTypeToIRType(fieldType), false));
+          for (const { name, value } of this.spreadFields(node, prop.expression, spreadType, from)) {
+            const before = properties.find(p => p.key === name && !p.computed);
+            if (before && !isSettled(before.value)) nameEach();
+            put(name, value(properties.find(p => p.key === name && !p.computed)?.value));
           }
           continue;
         }
@@ -4117,12 +4145,65 @@ export class IRLowering {
     return this.unsupported(node, sourceFile);
   }
 
+  /** What `...x` spreads: of `c && { a: 1 }` the object, or nothing */
+  private lowerSpread(node: ts.Expression, sourceFile: ts.SourceFile): IRExpr {
+    const chosen = spreadIf(node);
+    if (!chosen) return this.lowerExpr(node, sourceFile);
+    const value = this.lowerExpr(chosen.right, sourceFile);
+    const type = optionalOf(value.type);
+    return expr.conditional(this.lowerExpr(chosen.left, sourceFile), value, expr.literal(null, type), type);
+  }
+
+  private spreadType(node: ts.Expression): ts.Type {
+    return this.typeChecker.getTypeAtLocation(spreadIf(node)?.right ?? node);
+  }
+
+  /**
+   * The fields that a spread gives an object, each with its value by what the object had under that name:
+   * a field that may be left out, or one of an object that may not be there, leaves that as it was
+   */
+  private spreadFields(node: ts.ObjectLiteralExpression, spread: ts.Expression, type: ts.Type, from: IRExpr): Array<{ name: string; value: (before?: IRExpr) => IRExpr }> {
+    const nothing = expr.literal(null, types.void());
+    const isThere = (value: IRExpr) => expr.binary(BinaryOp.Ne, value, nothing, types.boolean());
+    const mayBeMissing = !!spreadIf(spread) || this.mayBeAbsent(type);
+    const owner = this.typeChecker.getNonNullableType(type);
+    if (owner.isUnion() && !this.joinedType(owner, new Set())) {
+      const names = owner.types.map(t => t.getProperties().map(p => p.name).sort().join());
+      if (new Set(names).size > 1) {
+        this.unsupported(spread, node.getSourceFile(), 'what is spread is one of several types with different fields: find out which it is first');
+      }
+    }
+    const joined = this.joinedType(owner, new Set());
+    const held = !mayBeMissing ? from : isOptionalType(from.type) ? this.unwrap(from) : { ...from, type: presentType(from.type) } as IRExpr;
+    const result = this.typeChecker.getTypeAtLocation(node);
+    const properties = joined?.kind === 'struct'
+      ? joined.fields.map(f => ({ name: f.name, type: f.type, optional: !!f.optional }))
+      : this.typeChecker.getPropertiesOfType(owner)
+        // (the methods and accessors of a class are not the object's own)
+        .filter(p => !(p.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Accessor) && p.declarations?.some(d => ts.isClassLike(d.parent))))
+        .filter(p => !(from.type.kind === 'class' && this.typeChecker.getTypeOfSymbol(p).getCallSignatures().length > 0))
+        .map(p => ({ name: p.name, type: this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbolAtLocation(p, spread)), optional: !!(p.flags & ts.SymbolFlags.Optional) }));
+    return properties.map(({ name, type, optional }) => ({
+      name,
+      value: before => {
+        const read = expr.fieldAccess(held, name, type, false);
+        if (!mayBeMissing && !(optional && before)) return read;
+        if (!before) return expr.conditional(isThere(from), read, expr.literal(null, optionalOf(type)), optionalOf(type));
+        const there = !optional ? isThere(from)
+          : mayBeMissing ? expr.binary(BinaryOp.And, isThere(from), isThere(read), types.boolean()) : isThere(read);
+        const declared = result.getProperty(name);
+        const wanted = declared ? this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbol(declared)) : before.type;
+        return expr.conditional(there, isOptionalType(type) && !isOptionalType(wanted) ? this.unwrap(read) : read, before, wanted);
+      },
+    }));
+  }
+
   /** The classes made of object types that hold themselves */
   private referenceObjects = new Set<string>();
 
   /** The class an object literal is to be an instance of, if it goes where such an object type does */
   private referenceWanted(node: ts.ObjectLiteralExpression, expected?: IRType): { type: IRType; shape: ts.Type } | undefined {
-    const contextual = this.typeChecker.getContextualType(node) ?? this.typeChecker.getTypeAtLocation(node);
+    const contextual = !isSpread(node) && this.typeChecker.getContextualType(node) || this.typeChecker.getTypeAtLocation(node);
     const wanted = this.typeChecker.getNonNullableType(contextual);
     const written = new Map(node.properties.map(p => [p.name?.getText(), p]));
     const spread = node.properties.some(ts.isSpreadAssignment);
@@ -6896,6 +6977,29 @@ export class IRLowering {
     }
   }
 
+  /**
+   * The properties of { ...p, x: 1 } in the order the object gets them, which is that of console.log and
+   * Object.keys: those of p, each where it was first, and then x. (TypeScript lists x first)
+   */
+  private inWrittenOrder(type: ts.Type, properties: readonly ts.Symbol[]): readonly ts.Symbol[] {
+    const made = type.symbol?.declarations?.[0];
+    if (made && ts.isBindingElement(made) && made.dotDotDotToken && ts.isObjectBindingPattern(made.parent)) {
+      // { a, ...rest }: what is left of an object is in the order of that object
+      const whole = this.typeChecker.getTypeAtLocation(made.parent);
+      const order = this.inWrittenOrder(whole, whole.getProperties()).map(p => p.name);
+      return [...properties].sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+    }
+    const literal = type.symbol?.flags & ts.SymbolFlags.ObjectLiteral ? made : undefined;
+    if (!literal || !ts.isObjectLiteralExpression(literal) || !literal.properties.some(ts.isSpreadAssignment)) return properties;
+    const names = new Set(literal.properties.flatMap(property => {
+      if (!ts.isSpreadAssignment(property)) return property.name ? [this.typeChecker.getSymbolAtLocation(property.name)?.name ?? property.name.getText()] : [];
+      const spread = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(property.expression));
+      return (spread.isUnion() ? spread.types : [spread]).flatMap(t => this.inWrittenOrder(t, t.getProperties()).map(p => p.name));
+    }));
+    const place = new Map([...names].map((name, i) => [name, i]));
+    return [...properties].sort((a, b) => (place.get(a.name) ?? names.size) - (place.get(b.name) ?? names.size));
+  }
+
   /** What a field of one of several literals that meet holds in all of them, where it is given its value */
   private joinedValue(value: ts.Expression): IRType | undefined {
     if (!ts.isPropertyAssignment(value.parent) || !this.joined.has(value.parent.parent)) return undefined;
@@ -6923,7 +7027,10 @@ export class IRLowering {
     const [group] = literals;
     if (!group || !literals.every(l => l === group)) return undefined;
 
-    const shapes = group.map(l => this.typeChecker.getTypeAtLocation(l).getProperties());
+    const shapes = group.map(l => {
+      const type = this.typeChecker.getTypeAtLocation(l);
+      return this.inWrittenOrder(type, type.getProperties());
+    });
     // (in an order that is that of each, where there is one)
     const names: string[] = [];
     for (const shape of shapes) {
@@ -7106,7 +7213,7 @@ export class IRLowering {
     if (tsType.flags & ts.TypeFlags.Object) {
       try {
         // getProperties() can cause stack overflow on complex library types
-        const properties = tsType.getProperties().filter(p => !isOnlyOfOthers(tsType, p));
+        const properties = this.inWrittenOrder(tsType, tsType.getProperties().filter(p => !isOnlyOfOthers(tsType, p)));
         
         // If there are too many properties, it's likely a complex library type we can't handle
         // Skip it and return void to avoid stack overflow in TypeScript's type checker

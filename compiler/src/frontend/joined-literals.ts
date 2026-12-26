@@ -20,7 +20,7 @@ export function joinedLiterals(program: ts.Program): Map<ts.Node, Joined> {
 
   /** Does nothing say what is wanted here? (the U of `map<U>` is what it will be given) */
   const isFree = (node: ts.Expression, given = literalsOf(node)): boolean => {
-    const wanted = checker.getContextualType(node);
+    const wanted = isSpread(node) ? undefined : checker.getContextualType(node);
     if (!wanted || wanted.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any) && !wanted.getConstraint()) return true;
     // (or has been found to be, from these literals)
     const types = wanted.isUnion() ? wanted.types : [wanted];
@@ -65,6 +65,16 @@ export function joinedLiterals(program: ts.Program): Map<ts.Node, Joined> {
   };
   for (const file of program.getSourceFiles()) if (!file.isDeclarationFile) visit(file);
   return joined;
+}
+
+/** Is it, or may it be, what `{ ...x }` spreads? (TypeScript takes the whole object to be wanted of it) */
+export function isSpread(node: ts.Expression): boolean {
+  const parent = node.parent;
+  if (ts.isSpreadAssignment(parent)) return true;
+  if (ts.isParenthesizedExpression(parent)) return isSpread(parent);
+  if (ts.isConditionalExpression(parent)) return parent.condition !== node && isSpread(parent);
+  return ts.isBinaryExpression(parent) && isSpread(parent) &&
+    (OR.has(parent.operatorToken.kind) || parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && parent.right === node);
 }
 
 const OR = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken]);

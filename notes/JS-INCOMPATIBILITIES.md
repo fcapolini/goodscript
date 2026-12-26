@@ -57,6 +57,10 @@ This is by design.
   only shows when it is kept twice as an `object` or `unknown`: the two are not `===`.
 - A property that is given to a plain object after it is made is printed where its type declares it, not
   last.
+- Plain objects with the same properties in another order are of one type, and are all printed in the order
+  of the first. One given where a declared type is wanted is printed in the order of that type.
+- `{ size: 10, ...o }` keeps the 10 where `o.size` may be left out and was given as `undefined` or `null`,
+  which are held as not being there. A property that is always there replaces what was before it.
 - `console.log` of objects that form a cycle writes them nested down to the usual depth, without
   Node's `<ref *1>` and `[Circular *1]`.
 - In ownership mode, objects that refer to each other in a cycle are never freed. Nor is what an
