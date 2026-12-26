@@ -30,10 +30,10 @@ This is by design.
 ## Missing elements
 
 - An element that is not there reads as the default of its type (`0`, `""`, `false`). `console.log`,
-  templates, `String(x)`, string `+`, `=== undefined`, `??` and `return` from a function typed
-  `T | undefined` see that it was missing. Arithmetic
-  (`xs[9] + 1` is `NaN` in JavaScript), an array or object built from it and the parameter of another
-  function get the default.
+  templates, `String(x)`, string `+`, `=== undefined`, `??` and conditions (`if (xs[9])`, `xs[9] || d`) see
+  that it was missing, and so does any place typed as one that may hold nothing: a variable, a field, an
+  element, a parameter or a result of `T | undefined`. Arithmetic (`xs[9] + 1` is `NaN` in JavaScript), and
+  a place of a plain `T`, get the default.
 - The same goes for a function that lists its parameters where one of a rest parameter is wanted, and is
   given fewer: after `const f: (...n: number[]) => string = (a, b) => ...`, `f(1)` has `0` for `b`.
 - `Array(n)`, `Array.from({ length: n })` and an array made longer by `xs.length = n` hold the default
@@ -42,6 +42,8 @@ This is by design.
   `undefined` at first if the program asks for that somewhere (`xs[i] === undefined`, `xs[i] ?? 0`, `!xs[i]`),
   and the default of its type if it never does. An array that nothing is put into is refused, as is a
   `number[]` filled with `undefined`.
+- `let x;`, `let x = null` and `const xs = []` get the type of all that the program gives them, or puts there. An
+  empty array that nothing says more of is one of numbers.
 - What `Array(n)` was not given yet is an element like any other: `map`, `forEach` and `filter` call their
   function for it too, where JavaScript passes over it, and it prints as what it holds, not as `<1 empty item>`.
 - A group of a regular expression that did not take part in a match reads as `""`, not `undefined`.

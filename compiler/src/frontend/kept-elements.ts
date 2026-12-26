@@ -50,6 +50,27 @@ function absenceTest(node: ts.BinaryExpression): ts.Identifier | undefined {
   return name && ts.isIdentifier(name) ? name : undefined;
 }
 
+/** Is an expression only asked whether it is true: `if (x)`, `!x`, `while (x && y)`? */
+export function isCondition(node: ts.Node): boolean {
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  const { parent } = node;
+  if (ts.isPrefixUnaryExpression(parent)) return parent.operator === ts.SyntaxKind.ExclamationToken;
+  if (ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isDoStatement(parent)) return parent.expression === node;
+  if (ts.isForStatement(parent) || ts.isConditionalExpression(parent)) return parent.condition === node;
+  return ts.isBinaryExpression(parent) && isCondition(parent) &&
+    [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(parent.operatorToken.kind);
+}
+
+/**
+ * Is what an element of the type reads as, where there is none, taken for one that is there? An empty string and 0
+ * are not true, and an instance of a class is null, but a pair, an array or a plain object is
+ */
+export function isTrueByDefault(type: ts.Type): boolean {
+  if (type.isUnion()) return type.types.some(isTrueByDefault);
+  if (type.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.NonPrimitive)) return true;
+  return !!(type.flags & ts.TypeFlags.Object) && !type.isClass() && !(type.symbol?.flags & ts.SymbolFlags.Class);
+}
+
 function isStringRaw(called: ts.Expression): boolean {
   return ts.isPropertyAccessExpression(called) && ts.isIdentifier(called.expression) &&
     called.expression.text === 'String' && called.name.text === 'raw';
@@ -106,6 +127,7 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
   const tests: Array<[ts.Identifier, ts.BinaryExpression]> = [];
   const chains: ts.BinaryExpression[] = [];
   const printed: ts.Identifier[] = [];
+  const conditions: ts.Identifier[] = [];
   const declarationOf = (name: ts.Identifier) => checker.getSymbolAtLocation(name)?.valueDeclaration;
   const ask = (name: ts.Identifier) => {
     const declaration = declarationOf(name);
@@ -116,6 +138,13 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
     if (ts.isIdentifier(node) && shownAs(node, checker)) {
       ask(node);
       printed.push(node);
+    }
+    // (x && f(x) as a value comes to x where it is not true)
+    const isLeft = ts.isIdentifier(node) && ts.isBinaryExpression(node.parent) && node.parent.left === node && !isCondition(node) &&
+      [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(node.parent.operatorToken.kind);
+    if (ts.isIdentifier(node) && (isLeft || isCondition(node)) && isTrueByDefault(checker.getTypeAtLocation(node))) {
+      ask(node);
+      (isLeft ? printed : conditions).push(node);
     }
     if (ts.isBinaryExpression(node)) {
       const tested = absenceTest(node);
@@ -244,6 +273,11 @@ function editsOf(file: ts.SourceFile, checker: ts.TypeChecker): Edit[] {
     if (!had) continue;
     const unequal = test.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken;
     edits.push([test.getStart(file), test.getEnd(), unequal ? had : `!${had}`]);
+  }
+
+  for (const name of conditions) {
+    const had = hadOf(name);
+    if (had) edits.push([name.getStart(file), name.getEnd(), `(${had} && ${name.text})`]);
   }
 
   for (const name of printed) {

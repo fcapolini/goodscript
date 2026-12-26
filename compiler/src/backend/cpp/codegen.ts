@@ -1958,11 +1958,11 @@ export class CppCodegen {
         const incrCode = stmt.increment ? this.calmly(stmt.increment, () => this.generateExpression(stmt.increment!)) : '';
         
         // Check for array reserve optimization opportunity (works in both GC and ownership modes)
-        const arrayReserve = this.detectArrayReserveOpportunity(stmt.body, stmt.condition);
+        const arrayReserve = this.detectArrayReserveOpportunity(stmt);
         
         if (arrayReserve) {
           // Emit reserve() before loop for better performance
-          this.emit(`${this.sanitizeIdentifier(arrayReserve.arrayName)}.reserve(${arrayReserve.reserveSize});`);
+          this.emit(`gs::expectUpTo(${this.generateExpression(arrayReserve.array)}, ${this.generateExpression(arrayReserve.bound)}${arrayReserve.mayEnd ? ', true' : ''});`);
         }
         
         this.emit(`for (${initCode}; ${condCode}; ${incrCode}) {`);
@@ -2160,37 +2160,25 @@ export class CppCodegen {
   /**
    * Detect if a loop body has array.push() pattern that can benefit from reserve()
    * Pattern: for (let i = 0; i < size; i++) { arr.push(x); }
-   * Returns: { arrayName, reserveSize } for reserve() optimization
+   * Returns: the array, and how many it may be given at most
    */
-  private detectArrayReserveOpportunity(body: IRStatement[], condition?: IRExpression): { arrayName: string; reserveSize: string } | null {
+  private detectArrayReserveOpportunity({ init, condition, body }: Extract<IRStatement, { kind: 'for' }>): { array: IRExpression; bound: IRExpression; mayEnd: boolean } | null {
+    if (condition?.kind !== 'binary' || condition.operator !== '<' && condition.operator !== '<=') return null;
+    const bound = condition.right;
+    const isNumber = bound.type.kind === 'primitive' && ([PrimitiveType.Number, PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(bound.type.type);
+    if (!isNumber || bound.kind !== 'identifier' && !(bound.kind === 'literal' && typeof bound.value === 'number')) return null;
+    // (what the loop declares is not there before it)
+    const declared = [...init?.kind === 'block' ? init.statements : init ? [init] : [], ...body];
+    const isOfLoop = (name: string): boolean => declared.some(s => 'name' in s && s.name === name);
+    if (bound.kind === 'identifier' && isOfLoop(bound.name)) return null;
     // Look for arr.push(x) in loop body
     for (const stmt of body) {
-      // Check for expression statement containing a method call
-      if (stmt.kind !== 'expressionStatement') continue;
-      const expr = stmt.expression;
-      
-      // Check for method call expression
-      if (expr.kind !== 'call') continue;
-      const call = expr as any;  // Call expression structure varies
-      if (!call.callee || call.callee.kind !== 'memberAccess') continue;
-      
-      const member = call.callee;
-      if (member.member !== 'push') continue;
-      if (member.object.kind !== 'identifier') continue;
-      
-      const arrayName = member.object.name;
-      
-      // Try to extract loop bound from condition: i < size
-      if (condition && condition.kind === 'binary') {
-        const binary = condition as any;
-        if (binary.operator !== '<' && binary.operator !== '<=') return null;
-        
-        const rightSide = binary.right;
-        if (rightSide.kind === 'identifier') {
-          return { arrayName, reserveSize: rightSide.name };
-        } else if (rightSide.kind === 'literal') {
-          return { arrayName, reserveSize: String(rightSide.value) };
-        }
+      if (stmt.kind !== 'expressionStatement' || stmt.expression.kind !== 'call') continue;
+      const { callee } = stmt.expression;
+      if (callee.kind !== 'memberAccess' || callee.member !== 'push' || callee.object.kind !== 'identifier') continue;
+      if (callee.object.type.kind === 'array' && !isOfLoop(callee.object.name)) {
+        const code = JSON.stringify(body, (key, value) => /type$/i.test(key) ? undefined : value);
+        return { array: callee.object, bound, mayEnd: /"kind":"(break|return|throw)"/.test(code) };
       }
     }
     return null;
@@ -2360,11 +2348,20 @@ export class CppCodegen {
     return type.kind === 'primitive' && type.type === PrimitiveType.Boolean;
   }
 
+  /** Is it an element, or the value of a key, that reads as something true where there is none: a pair, an array or a plain object? */
+  private readsPlace(expr: IRExpression): expr is Extract<IRExpression, { kind: 'indexAccess' }> {
+    if (expr.kind !== 'indexAccess') return false;
+    const { type } = expr.object;
+    const held = type.kind === 'array' ? type.element : type.kind === 'map' ? type.value : undefined;
+    return !!held && (held.kind === 'class' ? VALUE_CLASSES.has(held.name) : !['primitive', 'bigint', 'function'].includes(held.kind));
+  }
+
   /** An expression as a test: whether its value is true, as JavaScript has it */
   private condition(expr: IRExpression): string {
     if (expr.kind === 'binary' && (expr.operator === BinaryOp.And || expr.operator === BinaryOp.Or)) {
       return this.logical(expr);
     }
+    if (this.readsPlace(expr)) return `gs::truthyIn(${this.generateExpression(expr.object)}, ${this.generateExpression(expr.index)})`;
     const code = this.generateExpression(expr);
     const boolean = expr.kind === 'binary' && COMPARISONS.has(expr.operator) ||
       expr.kind === 'unary' && expr.operator === UnaryOp.Not ||
@@ -2402,6 +2399,13 @@ export class CppCodegen {
     const given = this.generateCppType(expr.type);
     const type = given === 'void' ? `std::decay_t<decltype(${right})>` : given;
     const [name, not] = [`gs_l${this.lockCount++}`, expr.operator === BinaryOp.Or ? '' : '!'];
+    if (this.readsPlace(expr.left) && !awaits(expr.right)) {
+      // (what holds it and where are worked out once, and then asked and read)
+      const { object, index } = expr.left;
+      const read = { ...expr.left, object: { kind: 'identifier', name: `${name}_in`, type: object.type }, index: { kind: 'identifier', name: `${name}_at`, type: index.type } } as IRExpression;
+      return `[${this.capture}]() -> ${type} { auto ${name}_in = ${this.generateExpression(object)}; auto ${name}_at = ${this.generateExpression(index)}; ` +
+        `if (${not}gs::truthyIn(${name}_in, ${name}_at)) return gs::operand<${type}>(${this.generateExpression(read)}); return gs::operand<${type}>(${right}); }()`;
+    }
     // (a lambda cannot await for the function around it: what is read twice has to be a name)
     if (awaits(expr.right) && this.referenceKey(expr.left) !== null) {
       return `(${not}gs::truthy(${left}) ? gs::operand<${type}>(${left}) : gs::operand<${type}>(${right}))`;

@@ -7,14 +7,14 @@
 import ts from 'typescript';
 import { bundleModules, type Segment } from './bundle.js';
 import { shownName, finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, recordValue, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
-import { keptElementEdits, shownAs } from './kept-elements.js';
+import { isCondition, keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import { declareAhead } from './declare-ahead.js';
 import { isSpread, joinedLiterals, type Joined } from './joined-literals.js';
 import { ChangedObjects } from '../ir/changed-objects.js';
 import { nameTypeParamsApart } from './own-type-params.js';
 import { givenTypes, withGiven } from './given-types.js';
-import { sizedArrayEdits } from './sized-arrays.js';
+import { untoldTypeEdits } from './untold-types.js';
 import { NothingFinder } from './which-nothing.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
@@ -353,7 +353,7 @@ export class IRLowering {
     const bundle = bundleModules(original);
     this.segments = bundle.segments;
     const named = withLocalClassesRenamed(bundle.program);
-    const unclashed = withEdits(named, sizedArrayEdits(named));
+    const unclashed = withEdits(named, untoldTypeEdits(named));
     // (in this order: what is found to be a record is then read as one)
     const keyed = withEdits(unclashed, finiteRecordEdits(unclashed));
     const references = referenceObjectEdits(keyed);
@@ -3058,13 +3058,14 @@ export class IRLowering {
     // (and so x?.y ?? z may come to z)
     if (ts.isPropertyAccessExpression(node) && node.questionDotToken && isBeforeCoalesce(node)) return value;
     // A variable written as T | undefined is an optional, which the type of a T cannot tell
-    if (this.strictNulls && isRead && ts.isIdentifier(node) && !isAssignedOrTested(node) && this.isGenericOptional(node) &&
+    if (this.strictNulls && isRead && ts.isIdentifier(node) && !isAssignedOrTested(node) && !isCondition(node) && this.isGenericOptional(node) &&
         !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
       return this.unwrap(value);
     }
     if (!this.strictNulls || !isRead || !isOptionalType(value.type)) return value;
     const here = this.typeChecker.getTypeAtLocation(node);
-    if (isAssignedOrTested(node) || isUnknown(here) || this.mayBeAbsent(here)) return value;
+    // (a condition asks whether there is one, whatever TypeScript has found out: it may have been given xs[9])
+    if (isAssignedOrTested(node) || isCondition(node) || isUnknown(here) || this.mayBeAbsent(here)) return value;
     return this.unwrap(value);
   }
 
@@ -5155,15 +5156,28 @@ export class IRLowering {
   }
 
   /**
-   * What the function says it gives, where this is returned as it is (by `return`, or as
-   * the body of an arrow) and that may be nothing
+   * The type of the place that a value goes to as it is, if that may hold nothing: what a function returns,
+   * a variable, a field, an element or a parameter
    */
   private returnedMissing(node: ts.Expression): ts.Type | undefined {
     let at: ts.Node = node;
     while (ts.isParenthesizedExpression(at.parent) || ts.isConditionalExpression(at.parent) && at.parent.condition !== at) at = at.parent;
-    const returned = ts.isReturnStatement(at.parent) || ts.isArrowFunction(at.parent) && at.parent.body === at;
-    const wanted = returned ? this.typeChecker.getContextualType(at as ts.Expression) : undefined;
+    const { parent } = at;
+    const goes = ts.isReturnStatement(parent) || ts.isArrowFunction(parent) && parent.body === at ||
+      ts.isBinaryExpression(parent) && parent.right === at && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+      ts.isVariableDeclaration(parent) && !!parent.type || ts.isPropertyDeclaration(parent) && !!parent.type ||
+      ts.isPropertyAssignment(parent) || ts.isArrayLiteralExpression(parent) ||
+      (ts.isCallExpression(parent) || ts.isNewExpression(parent)) && this.takesNothing(parent, at as ts.Expression);
+    const wanted = goes ? this.typeChecker.getContextualType(at as ts.Expression) : undefined;
     return wanted && this.mayBeAbsent(wanted) ? wanted : undefined;
+  }
+
+  /** May an argument be nothing for what is called? (What the runtime may be left without is another matter) */
+  private takesNothing(call: ts.CallExpression | ts.NewExpression, argument: ts.Expression): boolean {
+    const at = call.arguments?.indexOf(argument) ?? -1;
+    const declaration = this.typeChecker.getResolvedSignature(call)?.declaration;
+    if (at < 0 || !declaration || ts.isJSDocSignature(declaration)) return false;
+    return !declaration.getSourceFile().isDeclarationFile || !declaration.parameters[Math.min(at, declaration.parameters.length - 1)]?.questionToken;
   }
 
   /** A T | undefined, where converting the type leaves only the T: what a T is, is not known here */

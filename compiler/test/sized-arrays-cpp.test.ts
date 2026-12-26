@@ -1,6 +1,6 @@
 /**
  * Array(n) where nothing says what the array holds
- * What is put into it, and where it goes, says so: see frontend/sized-arrays.ts.
+ * What is put into it, and where it goes, says so: see frontend/untold-types.ts.
  */
 
 import { describe, it, expect, afterAll } from 'vitest';

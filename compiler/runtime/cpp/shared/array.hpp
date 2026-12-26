@@ -897,6 +897,12 @@ void addRawValue(std::vector<String>& values, const std::tuple<Ts...>& spread) {
 }
 }  // namespace detail
 
+/** Makes room before a loop that adds as many as n. One that may end early may never come to that: n can be 1e12 */
+template<typename T>
+void expectUpTo(const Array<T>& array, double n, bool mayEnd = false) {
+  if (n > 0) array.reserve(static_cast<size_t>(std::min(n, mayEnd ? 4096.0 : 16777216.0)));
+}
+
 /** String.raw(strings, ...values): a value between each two pieces; one with no place is left out */
 template<typename... Parts>
 String rawText(const Array<String>& raw, const Parts&... parts) {

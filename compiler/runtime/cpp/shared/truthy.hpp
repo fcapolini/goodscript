@@ -117,6 +117,15 @@ bool missingAt(const C& container, double index) {
   else return false;
 }
 
+/** `if (xs[i])` and `if (record[key])`: there is an element, or a value, and it is true */
+template<typename C, typename K>
+bool truthyIn(const C& container, const K& key) {
+  if constexpr (requires { container.get_or_default(0); }) {
+    int i = static_cast<int>(key);
+    return key >= 0 && i == key && i < static_cast<int>(container.length()) && truthy(container.get_or_default(i));
+  } else return container.has(key) && truthy(container.get(key));
+}
+
 /** `xs[i] ?? d`: the element or character at i, if there is one */
 /** A value, if there is one: what is printed as undefined otherwise */
 template<typename T>
