@@ -1182,7 +1182,7 @@ export class IRLowering {
   /** An Error, Date and the like, for which no C++ type can be written yet */
   private isBuiltInObject(node: ts.VariableDeclaration, type: IRType): boolean {
     if (type.kind !== 'struct' && type.kind !== 'class' && type.kind !== 'interface') return false;
-    if (type.kind === 'struct' && type.runtime) return false;  // (which has a name)
+    if (type.kind === 'struct' && type.runtime || type.kind === 'class' && type.name === 'Date') return false;  // (which has a name)
     const symbol = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node)).symbol;
     return !!symbol?.declarations?.some(d => d.getSourceFile().isDeclarationFile);
   }
@@ -4168,6 +4168,11 @@ export class IRLowering {
         args[0] = expr.call(callee as IRExpr, [args[0]], characters);
       }
       
+      // new Date(d) is another date, of the same time
+      if (className === 'Date' && args.length === 1 && args[0].type.kind !== 'primitive') {
+        return expr.call(expr.variable('gs::newDate', 0, types.function([args[0].type], type)), args, type);
+      }
+
       return expr.new(className, args, type);
     }
 

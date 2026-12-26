@@ -4,14 +4,17 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <optional>
 #include <string>
+#include <variant>
 
 #include "string.hpp"
 
 namespace gs {
 
 /**
- * A Date: a number of milliseconds since the Unix epoch, held as a value.
+ * A Date: a number of milliseconds since the Unix epoch. Like an array it is a handle: `const e = d`
+ * is the same date, and `e.setTime(0)` is seen through both.
  * As in JavaScript, getHours() and the like are in the time zone of the machine (TZ), getUTCHours()
  * and the like are not.
  */
@@ -23,11 +26,12 @@ public:
     return static_cast<double>(millis.count());
   }
 
-  Date() : ms_(now()) {}
-  explicit Date(double ms) : ms_(std::trunc(ms)) {}
+  Date() { put(now()); }
+  explicit Date(double ms) { put(std::trunc(ms)); }
   Date(double year, double month, double day = 1, double hours = 0, double minutes = 0,
-       double seconds = 0, double ms = 0)
-      : ms_(fromLocal(utc(year, month, day, hours, minutes, seconds, ms))) {}
+       double seconds = 0, double ms = 0) {
+    put(fromLocal(utc(year, month, day, hours, minutes, seconds, ms)));
+  }
 
   static double UTC(double year, double month, double day = 1, double hours = 0, double minutes = 0,
                     double seconds = 0, double ms = 0) {
@@ -35,7 +39,7 @@ public:
   }
 
   // A date as text: 2024-02-29, 2024-02-29T12:30:15.250Z, with or without the time, the fraction and the Z
-  explicit Date(const String& text) : ms_(parse(text)) {}
+  explicit Date(const String& text) { put(parse(text)); }
   static double parse(const String& text) {
     std::string s;
     for (size_t i = 0; i < text.length(); i++) s += (char)text.charCodeAt(i);
@@ -69,23 +73,53 @@ public:
     return local ? fromLocal(ms) : ms - offset;
   }
 
-  double setFullYear(double year) { return setLocal(year, getMonth(), getDate(), timeOf(local())); }
-  double setMonth(double month) { return setLocal(getFullYear(), month, getDate(), timeOf(local())); }
-  double setDate(double day) { return setLocal(getFullYear(), getMonth(), day, timeOf(local())); }
-  double setHours(double h) { return setLocalTime(h, getMinutes(), getSeconds(), getMilliseconds()); }
-  double setMinutes(double m) { return setLocalTime(getHours(), m, getSeconds(), getMilliseconds()); }
-  double setSeconds(double s) { return setLocalTime(getHours(), getMinutes(), s, getMilliseconds()); }
-  double setMilliseconds(double ms) { return setLocalTime(getHours(), getMinutes(), getSeconds(), ms); }
-  double setUTCFullYear(double v) { return setUTC(v, getUTCMonth(), getUTCDate(), timeOf(ms_)); }
-  double setUTCMonth(double v) { return setUTC(getUTCFullYear(), v, getUTCDate(), timeOf(ms_)); }
-  double setUTCDate(double v) { return setUTC(getUTCFullYear(), getUTCMonth(), v, timeOf(ms_)); }
-  double setUTCHours(double v) { return setUTCTime(v, getUTCMinutes(), getUTCSeconds(), getUTCMilliseconds()); }
-  double setUTCMinutes(double v) { return setUTCTime(getUTCHours(), v, getUTCSeconds(), getUTCMilliseconds()); }
-  double setUTCSeconds(double v) { return setUTCTime(getUTCHours(), getUTCMinutes(), v, getUTCMilliseconds()); }
-  double setUTCMilliseconds(double v) { return setUTCTime(getUTCHours(), getUTCMinutes(), getUTCSeconds(), v); }
+  // What a setter is not told of stays as it is
+  double setFullYear(double year, std::optional<double> month = {}, std::optional<double> day = {}) const {
+    return setLocal(year, month.value_or(getMonth()), day.value_or(getDate()), timeOf(local()));
+  }
+  double setMonth(double month, std::optional<double> day = {}) const {
+    return setLocal(getFullYear(), month, day.value_or(getDate()), timeOf(local()));
+  }
+  double setDate(double day) const { return setLocal(getFullYear(), getMonth(), day, timeOf(local())); }
+  double setHours(double h, std::optional<double> m = {}, std::optional<double> s = {}, std::optional<double> ms = {}) const {
+    return setLocalTime(h, m.value_or(getMinutes()), s.value_or(getSeconds()), ms.value_or(getMilliseconds()));
+  }
+  double setMinutes(double m, std::optional<double> s = {}, std::optional<double> ms = {}) const {
+    return setLocalTime(getHours(), m, s.value_or(getSeconds()), ms.value_or(getMilliseconds()));
+  }
+  double setSeconds(double s, std::optional<double> ms = {}) const {
+    return setLocalTime(getHours(), getMinutes(), s, ms.value_or(getMilliseconds()));
+  }
+  double setMilliseconds(double ms) const { return setLocalTime(getHours(), getMinutes(), getSeconds(), ms); }
+  double setUTCFullYear(double year, std::optional<double> month = {}, std::optional<double> day = {}) const {
+    return setUTC(year, month.value_or(getUTCMonth()), day.value_or(getUTCDate()), timeOf(millis()));
+  }
+  double setUTCMonth(double month, std::optional<double> day = {}) const {
+    return setUTC(getUTCFullYear(), month, day.value_or(getUTCDate()), timeOf(millis()));
+  }
+  double setUTCDate(double day) const { return setUTC(getUTCFullYear(), getUTCMonth(), day, timeOf(millis())); }
+  double setUTCHours(double h, std::optional<double> m = {}, std::optional<double> s = {}, std::optional<double> ms = {}) const {
+    return setUTCTime(h, m.value_or(getUTCMinutes()), s.value_or(getUTCSeconds()), ms.value_or(getUTCMilliseconds()));
+  }
+  double setUTCMinutes(double m, std::optional<double> s = {}, std::optional<double> ms = {}) const {
+    return setUTCTime(getUTCHours(), m, s.value_or(getUTCSeconds()), ms.value_or(getUTCMilliseconds()));
+  }
+  double setUTCSeconds(double s, std::optional<double> ms = {}) const {
+    return setUTCTime(getUTCHours(), getUTCMinutes(), s, ms.value_or(getUTCMilliseconds()));
+  }
+  double setUTCMilliseconds(double ms) const { return setUTCTime(getUTCHours(), getUTCMinutes(), getUTCSeconds(), ms); }
 
-  double getTime() const { return ms_; }
-  double valueOf() const { return ms_; }
+  /** The same date, not one of the same time */
+  bool operator==(const Date& other) const { return at_ == other.at_; }
+  const void* identity() const { return &*at_; }
+  /** `a < b` is of their times */
+  friend bool operator<(const Date& a, const Date& b) { return a.getTime() < b.getTime(); }
+  friend bool operator>(const Date& a, const Date& b) { return a.getTime() > b.getTime(); }
+  friend bool operator<=(const Date& a, const Date& b) { return a.getTime() <= b.getTime(); }
+  friend bool operator>=(const Date& a, const Date& b) { return a.getTime() >= b.getTime(); }
+
+  double getTime() const { return millis(); }
+  double valueOf() const { return millis(); }
   double getFullYear() const { return civil(local()).year; }
   double getMonth() const { return civil(local()).month - 1; }
   double getDate() const { return civil(local()).day; }
@@ -94,21 +128,21 @@ public:
   double getMinutes() const { return std::fmod(std::floor(timeOf(local()) / 60000.0), 60); }
   double getSeconds() const { return std::fmod(std::floor(timeOf(local()) / 1000.0), 60); }
   double getMilliseconds() const { return std::fmod(timeOf(local()), 1000); }
-  double getUTCFullYear() const { return civil(ms_).year; }
-  double getUTCMonth() const { return civil(ms_).month - 1; }
-  double getUTCDate() const { return civil(ms_).day; }
-  double getUTCDay() const { return weekday(ms_); }
-  double getUTCHours() const { return std::floor(timeOf(ms_) / 3600000.0); }
-  double getUTCMinutes() const { return std::fmod(std::floor(timeOf(ms_) / 60000.0), 60); }
-  double getUTCSeconds() const { return std::fmod(std::floor(timeOf(ms_) / 1000.0), 60); }
-  double getUTCMilliseconds() const { return std::fmod(timeOf(ms_), 1000); }
-  double getTimezoneOffset() const { return -offsetAt(ms_) / 60000.0; }
+  double getUTCFullYear() const { return civil(millis()).year; }
+  double getUTCMonth() const { return civil(millis()).month - 1; }
+  double getUTCDate() const { return civil(millis()).day; }
+  double getUTCDay() const { return weekday(millis()); }
+  double getUTCHours() const { return std::floor(timeOf(millis()) / 3600000.0); }
+  double getUTCMinutes() const { return std::fmod(std::floor(timeOf(millis()) / 60000.0), 60); }
+  double getUTCSeconds() const { return std::fmod(std::floor(timeOf(millis()) / 1000.0), 60); }
+  double getUTCMilliseconds() const { return std::fmod(timeOf(millis()), 1000); }
+  double getTimezoneOffset() const { return -offsetAt(millis()) / 60000.0; }
 
-  double setTime(double ms) { ms_ = std::trunc(ms); return ms_; }
+  double setTime(double ms) const { return put(std::trunc(ms)); }
 
   String toISOString() const {
-    Civil c = civil(ms_);
-    double t = timeOf(ms_);
+    Civil c = civil(millis());
+    double t = timeOf(millis());
     char buffer[48];
     std::snprintf(buffer, sizeof buffer, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", (int)c.year, (int)c.month,
                   (int)c.day, (int)(t / 3600000), (int)std::fmod(t / 60000, 60), (int)std::fmod(t / 1000, 60),
@@ -119,7 +153,12 @@ public:
   String toString() const { return toISOString(); }
 
 private:
-  double ms_;
+  struct Instant { double ms = 0; };
+  detail::ArrayMemory::Handle<Instant> at_;
+
+  /** The time of a new date, or a change to it */
+  double put(double ms) const { return at_->ms = ms; }
+  double millis() const { return at_->ms; }
 
   struct Civil { double year, month, day; };
 
@@ -146,24 +185,20 @@ private:
     double guess = wall - offsetAt(wall);
     return wall - offsetAt(guess);
   }
-  double local() const { return ms_ + offsetAt(ms_); }
+  double local() const { return millis() + offsetAt(millis()); }
 
-  double setLocal(double year, double month, double day, double time) {
-    ms_ = fromLocal(utc(year, month, day, 0, 0, 0, 0) + time);
-    return ms_;
+  double setLocal(double year, double month, double day, double time) const {
+    return put(fromLocal(utc(year, month, day, 0, 0, 0, 0) + time));
   }
-  double setUTC(double year, double month, double day, double time) {
-    ms_ = utc(year, month, day, 0, 0, 0, 0) + time;
-    return ms_;
+  double setUTC(double year, double month, double day, double time) const {
+    return put(utc(year, month, day, 0, 0, 0, 0) + time);
   }
-  double setLocalTime(double h, double m, double s, double ms) {
+  double setLocalTime(double h, double m, double s, double ms) const {
     double day = std::floor(local() / 86400000.0) * 86400000.0;
-    ms_ = fromLocal(day + h * 3600000.0 + m * 60000.0 + s * 1000.0 + ms);
-    return ms_;
+    return put(fromLocal(day + h * 3600000.0 + m * 60000.0 + s * 1000.0 + ms));
   }
-  double setUTCTime(double h, double m, double s, double ms) {
-    ms_ = std::floor(ms_ / 86400000.0) * 86400000.0 + h * 3600000.0 + m * 60000.0 + s * 1000.0 + ms;
-    return ms_;
+  double setUTCTime(double h, double m, double s, double ms) const {
+    return put(std::floor(millis() / 86400000.0) * 86400000.0 + h * 3600000.0 + m * 60000.0 + s * 1000.0 + ms);
   }
 
   static double timeOf(double ms) {
@@ -206,4 +241,20 @@ private:
 /** Number(date) is its time */
 inline double toNumber(const Date& date) { return date.getTime(); }
 
+template<typename... Ts> class Union;
+
+/** new Date(v) of what may be a date, which makes another of the same time */
+inline Date newDate(const Date& date) { return Date(date.getTime()); }
+inline Date newDate(double ms) { return Date(ms); }
+inline Date newDate(const String& text) { return Date(text); }
+template<typename... Ts>
+Date newDate(const Union<Ts...>& value) {
+  return std::visit([](const auto& held) { return newDate(held); }, static_cast<const std::variant<Ts...>&>(value));
+}
+
 } // namespace gs
+
+template<>
+struct std::hash<gs::Date> {
+  std::size_t operator()(const gs::Date& date) const { return std::hash<const void*>{}(date.identity()); }
+};
