@@ -16,6 +16,8 @@ import { nameTypeParamsApart } from './own-type-params.js';
 import { givenTypes, withGiven } from './given-types.js';
 import { untoldTypeEdits } from './untold-types.js';
 import { narrowerResultEdits } from './narrower-results.js';
+import { overloadEdits } from './overloads.js';
+import { recordPatternEdits } from './record-patterns.js';
 import { patternParameterEdits } from './pattern-parameters.js';
 import { NothingFinder } from './which-nothing.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
@@ -326,6 +328,11 @@ function makerType(parameter: string): IRType {
   return { kind: 'typeParam', name: `gs_${parameter}` };
 }
 
+function outside(node: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  return node;
+}
+
 export class IRLowering {
   private convertingUnions = new Set<ts.Type>();
   private builder = new IRBuilder();
@@ -362,8 +369,9 @@ export class IRLowering {
     const bundle = bundleModules(original);
     this.segments = bundle.segments;
     let named = withLocalClassesRenamed(bundle.program);
-    for (let edits = patternParameterEdits(named); edits.size > 0; edits = patternParameterEdits(named)) {
-      named = withEdits(named, edits);
+    named = withEdits(named, overloadEdits(named));
+    for (const find of [patternParameterEdits, recordPatternEdits]) {
+      for (let edits = find(named); edits.size > 0; edits = find(named)) named = withEdits(named, edits);
     }
     named = withEdits(named, narrowerResultEdits(named));
     const unclashed = withEdits(named, untoldTypeEdits(named));
@@ -3210,12 +3218,27 @@ export class IRLowering {
     return expr.call(expr.variable('gs::errorOrNothing', 0, types.function([value.type], type)), [value], type);
   }
 
+  /** What console.log is given goes by its type (see asShown), and so does either side of a condition there */
+  private isPrinted(node: ts.Expression): boolean {
+    for (let place = node; ; place = place.parent as ts.Expression) {
+      if (shownAs(place, this.typeChecker) === 'printed') return true;
+      const { parent } = place;
+      if (!(ts.isParenthesizedExpression(parent) || ts.isConditionalExpression(parent) && parent.condition !== place ||
+          ts.isBinaryExpression(parent) && parent.right === place && parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return false;
+    }
+  }
+
   /** Where anything is taken, null and undefined are told apart */
   private asUnknown(node: ts.Expression, value: IRExpr): IRExpr {
     if (value.type.kind === 'object') return value;
     const wanted = this.typeChecker.getContextualType(node);
-    if (!wanted || !(wanted.flags & ts.TypeFlags.Unknown)) return value;
+    if (!wanted || !(wanted.flags & ts.TypeFlags.Unknown) || this.isPrinted(node)) return value;
     const object: IRType = { kind: 'object' };
+    // (what is on the left of ?? is looked at first, as what it is, and of ...x only what is in it is taken)
+    const { parent } = outside(node);
+    if (ts.isBinaryExpression(parent) && outside(node) === parent.left || ts.isSpreadAssignment(parent) || ts.isSpreadElement(parent)) return value;
+    // (c ? undefined : 1 is an optional number, which says so itself)
+    if (ts.isIdentifier(node) && node.text === 'undefined' && ts.isConditionalExpression(outside(node).parent)) return value;
     if (ts.isIdentifier(node) && node.text === 'undefined') return expr.call(expr.variable('gs::AnyObject', 0, types.function([], object)), [], object);
     const type = this.typeChecker.getTypeAtLocation(node);
     const parts = type.isUnion() ? type.types : [type];
@@ -4651,6 +4674,11 @@ export class IRLowering {
       return this.variantCall('gs_as', value, type, type);
     }
     if (this.strictNulls && isOptionalType(value.type) && !isOptionalType(type) && this.isSaidThere(operand)) return this.unwrap(value);
+    // load() as Promise<string>, of a Promise<string | number>
+    if (value.type.kind === 'promise' && type.kind === 'promise' && typeKey(value.type.resultType) !== typeKey(type.resultType) &&
+        value.type.resultType.kind === 'union') {
+      return this.runtimeCall('gs::promiseAs', type.resultType, [value], type);
+    }
     // v as string, of a string | number
     if (value.type.kind === 'union' && type.kind !== 'union' && value.type.types.some(t => typeKey(t) === typeKey(type)) &&
         value.type.types.filter(t => !isAbsentType(t)).length > 1) {

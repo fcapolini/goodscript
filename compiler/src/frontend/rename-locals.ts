@@ -562,8 +562,8 @@ export function referenceObjectEdits(program: ts.Program): { edits: Map<string, 
       const isFree = !contextual || !isSpread(node) && (contextual.symbol?.declarations?.[0] === node ||
         !!(contextual.flags & ts.TypeFlags.TypeParameter) && !contextual.getConstraint());
       if (!isFree) {
-        // (the `any` of console.log says nothing)
-        const alike = contextual.flags & ts.TypeFlags.Any && !isSpread(node) ? beside(node) : undefined;
+        // (the `unknown` of console.log says nothing)
+        const alike = contextual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) && !isSpread(node) ? beside(node) : undefined;
         if (alike) say(written(alike));
         return;
       }

@@ -21,7 +21,7 @@ export function joinedLiterals(program: ts.Program): Map<ts.Node, Joined> {
   /** Does nothing say what is wanted here? (the U of `map<U>` is what it will be given) */
   const isFree = (node: ts.Expression, given = literalsOf(node)): boolean => {
     const wanted = isSpread(node) ? undefined : checker.getContextualType(node);
-    if (!wanted || wanted.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any) && !wanted.getConstraint()) return true;
+    if (!wanted || wanted.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Unknown) && !wanted.getConstraint()) return true;
     // (or has been found to be, from these literals)
     const types = wanted.isUnion() ? wanted.types : [wanted];
     return types.every(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined) ||

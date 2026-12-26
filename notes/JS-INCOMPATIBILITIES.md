@@ -34,7 +34,8 @@ This is by design.
   templates, `String(x)`, string `+`, `=== undefined`, `??` and conditions (`if (xs[9])`, `xs[9] || d`) see
   that it was missing, and so does any place typed as one that may hold nothing: a variable, a field, an
   element, a parameter or a result of `T | undefined`. Arithmetic (`xs[9] + 1` is `NaN` in JavaScript), and
-  a place of a plain `T`, get the default.
+  a place of a plain `T`, get the default. So does one side of a condition, as in `console.log(c ? xs[9] : 0)`,
+  and `console.log(xs[9] ?? null)` writes `undefined`.
 - The same goes for a function that lists its parameters where one of a rest parameter is wanted, and is
   given fewer: after `const f: (...n: number[]) => string = (a, b) => ...`, `f(1)` has `0` for `b`.
 - `xs.pop() as T` and `m.get(k) as T` say that there is a value, as `!` does: where there is none they give the

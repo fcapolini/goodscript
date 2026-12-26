@@ -80,6 +80,7 @@ struct PromiseState {
   std::optional<Stored<T>> value;
   std::exception_ptr reason;
   std::vector<std::function<void()>> waiting;
+  std::vector<std::function<void()>> twins; // the same promise, of what it is said to be: settled with it
   std::vector<std::any> held; // what has to live until this settles
   bool handled = false;
   bool locked = false; // resolved with another promise, which alone settles it now
@@ -121,6 +122,8 @@ private:
   void settled() {
     for (auto& reaction : waiting) EventLoop::queueMicrotask(std::move(reaction));
     waiting.clear();
+    for (auto& twin : twins) twin();
+    twins.clear();
     held.clear();
   }
 };
@@ -675,6 +678,24 @@ Promise<typename AwaitedOf<V>::type> settled(V value) {
 }
 
 } // namespace detail
+
+/** `load() as Promise<string>`, of a Promise<string | number>: it settles at the same moment, as what it is said to be */
+template<typename T, typename U>
+Promise<T> promiseAs(const Promise<U>& promise) {
+  Promise<T> made;
+  auto to = made.state();
+  auto from = promise.state();
+  // (a rejection is for the one that is used from here on to handle)
+  from->handled = true;
+  auto settle = [to](const detail::PromiseState<U>& as) {
+    if (as.status == detail::PromiseState<U>::Status::Rejected) return detail::PromiseState<T>::reject(to, as.reason);
+    try { to->fulfill(refine<T>(*as.value)); }
+    catch (...) { detail::PromiseState<T>::reject(to, std::current_exception()); }
+  };
+  if (from->status == detail::PromiseState<U>::Status::Pending) from->twins.push_back([settle, state = from.get()] { settle(*state); });
+  else settle(*from);
+  return made;
+}
 
 /** The statements of a module that awaits: an async function that main() calls */
 template<typename F>

@@ -2,10 +2,12 @@
  * Parameters that are patterns with a default value
  *
  * `function f({ a = 1 }: Options = {}) { ... }` is written as
- * `function f(given: Options = {}) { const { a = 1 } = given; ... }` before the program is compiled.
+ * `function f(given: Options = {}) { const { a = 1 } = given; ... }` before the program is compiled. So is a
+ * pattern that a record is given to, which is taken apart in the body (see record-patterns.ts).
  */
 
 import ts from 'typescript';
+import { recordPatterns } from './record-patterns.js';
 
 type Edit = [number, number, string];
 
@@ -46,7 +48,8 @@ export function patternParameterEdits(program: ts.Program): Map<string, Edit[]> 
 
     const rewrite = (owner: ts.FunctionLikeDeclaration): ts.Node[] => {
       const { body } = owner;
-      const taken = owner.parameters.filter(p => !ts.isIdentifier(p.name) && p.initializer && !p.dotDotDotToken);
+      const taken = owner.parameters.filter(p => !ts.isIdentifier(p.name) && !p.dotDotDotToken &&
+        (p.initializer || recordPatterns(p.name, checker).length > 0));
       if (!body || taken.length === 0) return [];
       const names = taken.flatMap(p => namesOf(p.name as ts.BindingPattern));
       // (a default value that needs what a pattern before it gives: that is only there in the body)

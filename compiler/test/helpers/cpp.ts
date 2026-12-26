@@ -54,9 +54,14 @@ export class CppHarness {
     }
     const input = path.join(out, typeof source === 'string' ? 'main-gs.ts' : 'main.ts');
     const options: ts.CompilerOptions = {
+      // (as gsc has them: console.log takes an `unknown` there, and an `any` in a browser)
       target: ts.ScriptTarget.ES2023,
       module: ts.ModuleKind.ES2022,
+      moduleResolution: ts.ModuleResolutionKind.Node10,
+      skipLibCheck: true,
       strictNullChecks: true,
+      lib: ['lib.es2023.d.ts'],
+      types: [],
     };
     const program = ts.createProgram([input, OWNERSHIP_TYPES, NATIVE_TYPES], options, packageHost(options));
     return { out, files: new CppCodegen().generate(new IRLowering().lower(program), mode) };
