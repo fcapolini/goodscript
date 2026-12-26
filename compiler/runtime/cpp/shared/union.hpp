@@ -191,6 +191,9 @@ R refine(const S& value) {
   else if constexpr (is_optional<R> && (std::is_pointer_v<S> || is_shared<S>)) return value ? R(refine<typename R::value_type>(value)) : R();
   else if constexpr (is_optional<R>) return R(refine<typename R::value_type>(value));
   else if constexpr (is_optional<S>) return value ? refine<R>(*value) : R();
+  else if constexpr ((std::is_pointer_v<R> || is_shared<R>) && requires { value.gs_exact(); }) {
+    return errorAs<std::remove_cvref_t<decltype(*std::declval<R>())>>(value);  // one of the program's own, of an Error
+  }
   else if constexpr (std::is_pointer_v<R> && std::is_pointer_v<S>) return dynamic_cast<R>(value);
   else if constexpr (is_shared<R> && is_shared<S>) return dynamic_pointer_cast<typename R::element_type>(value);
   else if constexpr (is_union<S> && is_union<R>) return narrow<R>(value);

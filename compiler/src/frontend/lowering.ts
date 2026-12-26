@@ -2522,7 +2522,7 @@ export class IRLowering {
     const guarded = this.asIterable(node,
       this.asArrayLike(node, this.asCallback(node, this.asShape(node, this.asGuarded(node, value))), sourceFile), sourceFile);
     // (an element past the end, returned where nothing may be, is nothing)
-    return this.asUnknown(node, this.asShown(node, this.returnedMissing(node) ? this.orMissing(node, guarded, sourceFile) : guarded, sourceFile));
+    return this.asUnknown(node, this.asErrorOrNothing(node, this.asShown(node, this.returnedMissing(node) ? this.orMissing(node, guarded, sourceFile) : guarded, sourceFile)));
   }
 
   /**
@@ -2928,6 +2928,17 @@ export class IRLowering {
         return { kind: 'cast', value: { ...value, type: held }, type: value.type } as IRExpr;
       }
     }
+    // An Error, or nothing, where TypeScript knows it is one of the program's own
+    if (isRead && !isAssignedOrTested(node) && !this.isHeldAsObject(node)) {
+      const symbol = ts.isPropertyAccessExpression(node) ? this.typeChecker.getSymbolAtLocation(node.name) : this.symbolOf(node as ts.Identifier);
+      const said = symbol && this.typeChecker.getNonNullableType(this.typeChecker.getTypeOfSymbol(symbol));
+      const here = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node));
+      if (said && ERROR_CLASSES.has(said.symbol?.name) && !this.programClassNames.has(said.symbol.name) && here.symbol !== said.symbol &&
+          here.symbol?.declarations?.some(d => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) {
+        const held = types.class(said.symbol.name, Ownership.Own);
+        return { kind: 'cast', value: { ...value, type: isOptionalType(value.type) ? optionalOf(held) : held }, type: this.convertTsTypeToIRType(here) } as IRExpr;
+      }
+    }
     // An `object` where TypeScript knows it is an instance of a class
     if (isRead && !isAssignedOrTested(node) && this.isHeldAsObject(node)) {
       const known = this.knownOf(node);
@@ -3046,6 +3057,17 @@ export class IRLowering {
     if (type.kind !== 'struct' || type.settled) return undefined;
     const fields = new Set(type.fields.map(f => f.name));
     return node.properties.every(p => p.name && fields.has(p.name.getText())) ? type : undefined;
+  }
+
+  /** A MyError | null given where an Error | null is wanted, which is held by value: nothing is still nothing */
+  private asErrorOrNothing(node: ts.Expression, value: IRExpr): IRExpr {
+    const own = presentType(value.type);
+    if (own.kind !== 'class' || !this.programClassNames.has(own.name) || !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) return value;
+    const context = this.typeChecker.getContextualType(node);
+    const wanted = context && this.typeChecker.getNonNullableType(context);
+    if (!wanted || !ERROR_CLASSES.has(wanted.symbol?.name) || this.programClassNames.has(wanted.symbol.name)) return value;
+    const type = optionalOf(types.class(wanted.symbol.name, Ownership.Own));
+    return expr.call(expr.variable('gs::errorOrNothing', 0, types.function([value.type], type)), [value], type);
   }
 
   /** Where anything is taken, null and undefined are told apart */

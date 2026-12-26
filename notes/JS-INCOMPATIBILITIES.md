@@ -121,9 +121,9 @@ This is by design.
 
 ## Async and errors
 
-- An `Error` is a value: kept as an `Error` (returned from a function typed so, assigned with
-  `as Error`, given to a `.catch` handler) it is a copy that is no longer of its subclass.
-  `catch (e)` itself, `throw e` and `e instanceof MyError` keep it.
+- An `Error` is a value: a `MyError` given where an `Error` is wanted is copied, and keeps the one it was
+  made from, which `instanceof`, `as MyError` and `throw` go by. A `message` changed in one of the two
+  does not change in the other, and two of them cannot be compared with `===`.
 - An async function that returns a promise settles one microtask sooner than in JavaScript, so the
   order of two chains running side by side can differ by a step.
 - What `reject` is given, or `throw`, arrives as an `Error`: a string becomes its message.

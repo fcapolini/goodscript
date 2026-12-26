@@ -130,7 +130,7 @@ inline Error asError(const std::exception_ptr& reason) {
   try {
     std::rethrow_exception(reason);
   } catch (const Error& error) {
-    return error;
+    return error.gs_held();
   } catch (const std::exception& error) {
     return Error(String(error.what()));
   }
@@ -142,7 +142,7 @@ void withError(const std::exception_ptr& reason, Fn&& fn) {
   try {
     std::rethrow_exception(reason);
   } catch (const Error& error) {
-    fn(error);
+    fn(error.gs_held());
   } catch (const std::exception& error) {
     fn(Error(String(error.what())));
   }
@@ -152,6 +152,12 @@ void withError(const std::exception_ptr& reason, Fn&& fn) {
 template<typename X>
 std::exception_ptr asReason(const X& given) {
   if constexpr (std::is_same_v<X, std::exception_ptr>) return given;
+  // (as the class it is of, however it is being held)
+  else if constexpr (requires { given.gs_raise(); }) {
+    try { given.gs_raise(); } catch (...) { return std::current_exception(); }
+  } else if constexpr (requires { given->gs_raise(); }) {
+    try { given->gs_raise(); } catch (...) { return std::current_exception(); }
+  }
   else if constexpr (std::is_base_of_v<std::exception, X>) return std::make_exception_ptr(given);
   else if constexpr (requires { *given; requires std::is_base_of_v<std::exception, std::remove_cvref_t<decltype(*given)>>; })
     return std::make_exception_ptr(*given);

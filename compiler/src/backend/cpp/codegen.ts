@@ -803,6 +803,7 @@ export class CppCodegen {
     this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.plain ? 'Object' : shownName(cls.name))}); }`);
     if (this.derivesFromError(cls.name)) {
       this.emit('[[noreturn]] void gs_raise() const override { throw *this; }');
+      this.emit('gs::ErrorHandle gs_clone() const override { return copyOf(*this); }');
       this.emit('std::size_t gs_size() const override { return sizeof(*this); }');
     }
 
@@ -1081,7 +1082,7 @@ export class CppCodegen {
     const target = this.objectName(to);
     // An Error caught as a gs::Error that is one of the program's own
     if (source && target && VALUE_CLASSES.has(source) && this.derivesFromError(target)) {
-      return `const_cast<${this.sanitizeIdentifier(target)}*>(dynamic_cast<const ${this.sanitizeIdentifier(target)}*>(&(${value})))`;
+      return `gs::errorAs<${this.sanitizeIdentifier(target)}>(${value})`;
     }
     if (!source || !target || source === target ||
         !this.hierarchy.isPolymorphic(source) || !this.hierarchy.isPolymorphic(target)) {
@@ -1699,7 +1700,11 @@ export class CppCodegen {
         }
         
         // A shared or borrowed local differs from what 'new' produces, so spell it out
-        const isSharedOrBorrowed = stmt.variableType.kind === 'class' &&
+        // (so does an Error from one of the program's own that it is made from)
+        const given = stmt.initializer?.type;
+        const isErrorOfOther = stmt.variableType.kind === 'class' && VALUE_CLASSES.has(stmt.variableType.name) &&
+          given?.kind === 'class' && given.name !== stmt.variableType.name;
+        const isSharedOrBorrowed = isErrorOfOther || stmt.variableType.kind === 'class' &&
           (stmt.variableType.ownership === Ownership.Share ||
            stmt.variableType.ownership === Ownership.Use);
 
@@ -1807,7 +1812,7 @@ export class CppCodegen {
           this.emit(`catch (const gs::Error&) { ${caught} = std::current_exception(); }`);
           this.emit(`if (${caught}) {`);
           this.indent++;
-          this.emit(`const gs::Error& ${this.sanitizeIdentifier(stmt.catchClause.variable)} = gs::errorIn(${caught});`);
+          this.emit(`gs::Error ${this.sanitizeIdentifier(stmt.catchClause.variable)} = gs::errorIn(${caught}).gs_held();`);
           this.generateStatements(stmt.catchClause.body);
           this.indent--;
           this.emit('}');
@@ -1815,10 +1820,11 @@ export class CppCodegen {
           this.emit('}');
         } else if (stmt.catchClause) {
           const catchVar = this.sanitizeIdentifier(stmt.catchClause.variable);
-          // In C++, catch exceptions by const reference, not by value or unique_ptr
-          // Always catch gs::Error& for GoodScript exceptions
-          this.emit(`catch (const gs::Error& ${catchVar}) {`);
+          // Always caught as a gs::Error&, whichever class it is of, and kept as a value that knows which
+          const thrown = `gs_thrown${this.lockCount++}`;
+          this.emit(`catch (const gs::Error& ${thrown}) {`);
           this.indent++;
+          this.emit(`gs::Error ${catchVar} = ${thrown}.gs_held();`);
           this.generateStatements(stmt.catchClause.body);
           this.indent--;
           this.emit('}');
@@ -2657,11 +2663,12 @@ export class CppCodegen {
             // a caught Error asked which of the built-in ones it is
             const builtIn = (name: string) => VALUE_CLASSES.has(name) && name !== 'Date';
             if (builtIn(target) && (builtIn(source) || this.derivesFromError(source))) {
-              if (target === 'Error' || source === target) return 'true';
-              return `(dynamic_cast<const gs::${target}*>(${builtIn(source) ? `&(${left})` : left}) != nullptr)`;
+              const mayBeAbsent = expr.left.type.kind === 'union';
+              if ((target === 'Error' || source === target) && !mayBeAbsent) return 'true';
+              return builtIn(source) ? `gs::isError<gs::${target}>(${left})` : `(dynamic_cast<const gs::${target}*>(${left}) != nullptr)`;
             }
             if (VALUE_CLASSES.has(source) && this.derivesFromError(target)) {
-              return `(dynamic_cast<const ${this.sanitizeIdentifier(target)}*>(&(${left})) != nullptr)`;
+              return `gs::isError<${this.sanitizeIdentifier(target)}>(${left})`;
             }
             if (VALUE_CLASSES.has(source)) return source === target ? 'true' : 'false';
             if (source === target) return `(${left} != nullptr)`;
@@ -3595,7 +3602,8 @@ export class CppCodegen {
     // (f?.(x) of a function that gives nothing: the else is the absent call)
     if (held === 'void' && whenFalse === 'nullptr') return `(${condition} ? (void)(${whenTrue}) : (void)0)`;
     // (two closures are of two types, whatever they take and give)
-    if (this.isOptionalText(held) || held.startsWith('gs::Union<') || held.startsWith('std::function<')) {
+    // (nor are errors of two classes, where an Error is wanted)
+    if (this.isOptionalText(held) || held === 'gs::Error' || held.startsWith('gs::Union<') || held.startsWith('std::function<')) {
       // (not every std::optional can be made from nullptr: the absent one is made from nothing)
       const made = (value: string) => value === 'nullptr' && this.isOptionalText(held) ? `${held}()` : `${held}(${value})`;
       return `(${condition} ? ${made(whenTrue)} : ${made(whenFalse)})`;

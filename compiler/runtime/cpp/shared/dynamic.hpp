@@ -402,6 +402,7 @@ String typeOfValue(const V& value) {
 template<typename T, typename V>
 auto cast(const V& value) {
   if constexpr (std::is_same_v<V, AnyObject>) return as<T>(value);
+  else if constexpr ((std::is_pointer_v<T> || object_detail::IsShared<T>::value) && std::is_base_of_v<Error, V>) return refine<T>(value);
   else return value;
 }
 
@@ -436,7 +437,10 @@ P as(const AnyObject& value) {
       else return makeCounted<C>(*thrown);
     } else return value.find<P>();
   } else if constexpr (std::is_base_of_v<Error, P>) {
-    if (const P* error = dynamic_cast<const P*>(value.error())) return *error;
+    if (const P* error = dynamic_cast<const P*>(value.error())) {
+      if constexpr (std::is_same_v<P, Error>) return error->gs_held();
+      else return *error;
+    }
     return value.get<P>();
   }
   // an array or a record of whatever it holds: a new one, where it is held as one of something else
