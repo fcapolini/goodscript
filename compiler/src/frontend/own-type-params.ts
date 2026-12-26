@@ -1,6 +1,7 @@
 /**
  * `class Result<T> { static ok<T>(v: T): Result<T> }`: the T of the method is another than that of
- * the class, whose name C++ does not let it take. It is given a name of its own.
+ * the class, whose name C++ does not let it take. It is given a name of its own. So is that of a
+ * generic function declared inside another that has a type parameter of the same name.
  */
 
 import type { IRProgram } from '../ir/types.js';
@@ -16,7 +17,28 @@ export function nameTypeParamsApart(program: IRProgram): IRProgram {
       });
     }
   }
+  for (const module of program.modules) closuresApart(module, new Set());
   return program;
+}
+
+/** Renames in place those of the closures inside a node, where `taken` are the names around it */
+function closuresApart(node: unknown, taken: ReadonlySet<string>): void {
+  if (!node || typeof node !== 'object') return;
+  const own = (node as { typeParams?: Array<{ name: string }> }).typeParams?.map(p => p.name) ?? [];
+  const around = own.length > 0 ? new Set([...taken, ...own]) : taken;
+  for (const [key, child] of Object.entries(node)) {
+    // (a type may come round to itself, and holds no closure)
+    if (['type', 'returnType', 'variableType', 'typeArgs', 'typeParams'].includes(key)) continue;
+    const { kind, typeParams } = (child ?? {}) as { kind?: string; typeParams?: Array<{ name: string }> };
+    let held = child;
+    if (kind === 'lambda' || kind === 'functionDecl') {
+      for (let clashing; (clashing = (held as { typeParams?: Array<{ name: string }> }).typeParams?.map(p => p.name).filter(n => around.has(n)) ?? []).length > 0 && typeParams;) {
+        held = renamed(held, new Set(clashing), new Map());
+      }
+      if (held !== child) (node as Record<string, unknown>)[key] = held;
+    }
+    closuresApart(held, around);
+  }
 }
 
 /** A copy, as a type may be shared with what is outside the method */

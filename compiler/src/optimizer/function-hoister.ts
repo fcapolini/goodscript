@@ -60,7 +60,8 @@ export class FunctionHoister {
     const parentScope = new Set<string>(func.params.map(p => p.name));
 
     for (const stmt of func.body.statements) {
-      if (stmt.kind === 'functionDecl') {
+      // (a generic one is a template where it is, and is called as one)
+      if (stmt.kind === 'functionDecl' && !stmt.typeParams) {
         const hoistResult = this.tryHoistNestedFunction(stmt, parentScope);
         
         if (hoistResult.shouldHoist) {

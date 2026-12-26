@@ -14,6 +14,10 @@
 
 namespace gs {
 
+/** Tells a generic closure one of its types: C++ has no other way to say it that a wrapper passes on */
+template<typename T>
+struct Type {};
+
 template<typename F>
 class Fewer {
 public:

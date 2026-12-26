@@ -38,7 +38,7 @@ function lift(declaration: IRDeclaration): IRDeclaration[] {
 
 function callingEachOther(statements: IRStatement[]): Set<string> {
   const nested = new Map<string, Nested>();
-  for (const stmt of statements) if (stmt.kind === 'functionDecl') nested.set(stmt.name, stmt);
+  for (const stmt of statements) if (stmt.kind === 'functionDecl' && !stmt.typeParams) nested.set(stmt.name, stmt);
   const uses = (name: string) => (nested.get(name)!.captures ?? []).map(c => c.name).filter(n => n !== name);
 
   const reached = (from: string) => {

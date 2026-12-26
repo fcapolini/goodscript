@@ -76,6 +76,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * destructuring with a computed property of an object that is not a map (a map, and a name that is known such as a `const`, do compile), and a tuple whose rest element is not the last
 * `t[k]` in a generic function (`T` and `K extends keyof T`): a field is read by a name only where the object's fields are known
 * a `[Symbol.iterator]` that is not a generator
+* a generic function declared inside another that is used as a value, or that calls another one which calls it back (at the top of the module they may call each other), and a generic arrow other than one a `const` names
 * `yield`, `await` and `return` in a `finally` block of an async generator (they work in any other function)
 * in ownership mode, two functions inside another that call each other and may outlive it (they are returned, stored, or `async`), or `const h = new H(() => h.id)`: each would keep the other for ever. GC mode compiles them
 * a class declared inside a function or a block that uses the variables of that function or block (its name may be that of another class)
@@ -614,7 +615,7 @@ pnpm dev
 **Phase 8: Language Coverage & Tooling** 🚧
 - [x] Rest parameters (functions, methods, constructors, `super(...)`), and several arguments in `push`, `unshift`, `concat`, `splice`, `Math.max`/`min`, `String.concat` and `fromCharCode`
 - [x] Default values for parameters (`function f(n = 5)`, in functions, methods, constructors and arrows), `typeof` as a value (also of a union and in `switch (typeof v)`), type predicates (`v is string`), and the truth of a union (`if (v)`, `!v`)
-- [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred
+- [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred, also those declared inside a function, a method or a block
 - [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
 - [x] Union types: `T | null` / `T | undefined` with `?.` and `??`
 - [x] Unions of several types (`string | number`, `Circle | Square`, `A | B | null`), held as `gs::Union` (a `std::variant`) and narrowed by `typeof`, `instanceof`, `"k" in v`, a literal `kind` (also in a `switch`) and `v === 'a'`; a field or method every member has works on the union itself; literal types (`'circle'`, `42`) are the string and number they stand for

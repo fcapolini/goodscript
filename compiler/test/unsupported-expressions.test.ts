@@ -39,6 +39,10 @@ describe('Expressions the compiler cannot translate', () => {
     ['a static member read from a value, where a derived class has its own', 'class A { static k = 1; } class B extends A { static k = 2; } function f(C: typeof A): number { return C.k; } console.log(f(B));', 'which k is meant is not known'],
     ['the prototype of a class held as a value', 'class A { } const o = { A }; console.log(o.A.prototype);', 'only the name and the static members of a class can be read'],
     ['a class of the language\'s as a value', 'const M = Map; const m = new M<string, number>(); console.log(m.size);', 'Map cannot be used as a value'],
+    ['a generic function of a block, as a value', '{ function id<T>(x: T): T { return x; } const f: (n: number) => number = id; console.log(f(1)); }', 'declared inside another can only be called'],
+    ['generic functions of a block that call each other', '{ function ev<T>(n: number, x: T): T { return n === 0 ? x : od(n - 1, x); } function od<T>(n: number, x: T): T { return n === 0 ? x : ev(n - 1, x); } console.log(ev(3, 1)); }', 'cannot call each other'],
+    ['a generic arrow held by a let', '{ let f = <T,>(x: T): T => x; console.log(f(1)); }', 'a generic function can only be declared with `function`'],
+    ['a generic arrow given to a function', 'function one(f: (n: number) => number): number { return f(1); } console.log(one(<T,>(x: T): T => x));', 'a generic function can only be declared with `function`'],
     ['Intl', 'const f = new Intl.NumberFormat("en-US");', 'there is no Intl'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

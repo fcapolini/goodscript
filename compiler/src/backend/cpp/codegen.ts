@@ -1988,7 +1988,8 @@ export class CppCodegen {
         // Nested function declaration
         const funcName = this.sanitizeIdentifier(stmt.name);
         
-        const params = this.generateDeclaredParams(stmt.params);
+        const params = this.generateDeclaredParams(stmt.params, stmt.typeParams);
+        const types = this.closureTypes(stmt.typeParams);
         const captures = stmt.byReference ? [] : stmt.captures ?? [];
         const returnType = this.generateCppType(stmt.returnType);
         
@@ -1998,9 +1999,9 @@ export class CppCodegen {
         const isGenerator = this.isGenerator(stmt);
         const [open, close] = isGenerator ? ['gs::generatorClosure(', ')'] : stmt.async ? ['gs::asyncClosure(', ')'] : ['', ''];
         this.emit(stmt.recursive
-          ? `auto ${funcName} = ${open}gs::Recursive([${capture}](const auto& ${funcName}` +
+          ? `auto ${funcName} = ${open}gs::Recursive([${capture}]${types}(const auto& ${funcName}` +
             `${params && ', '}${params}) -> ${returnType} {`
-          : `auto ${funcName} = ${open}[${capture}](${params}) -> ${returnType} {`);
+          : `auto ${funcName} = ${open}[${capture}]${types}(${params}) -> ${returnType} {`);
         
         this.indent++;
         const outerReturnType = this.currentFunctionReturnType;
@@ -2724,6 +2725,16 @@ export class CppCodegen {
           const callee = expr.callee;
           return this.optionalExpression(callee.object,
             object => ({ ...expr, callee: { ...callee, optional: false, object } }), expr.type);
+        }
+
+        // a generic function declared inside another is told its types by an argument for each
+        if (expr.callee.kind === 'identifier' && expr.callee.tagged && expr.callee.typeArgs) {
+          const { typeArgs, tagged: _, ...callee } = expr.callee;
+          const code = this.generateExpression({ ...expr, callee });
+          const open = `${this.generateExpression(callee)}(`;
+          if (!code.startsWith(open)) throw new Error(`Cannot compile the call of '${callee.name}': it is a generic function declared inside another`);
+          const tags = typeArgs.map(t => `gs::Type<${this.generateCppType(t)}>{}`).join(', ');
+          return `${open}${tags}${code[open.length] === ')' ? '' : ', '}${code.slice(open.length)}`;
         }
 
         // BigInt(x) makes a bigint, and Number(x) of a bigint a number
@@ -3672,7 +3683,8 @@ export class CppCodegen {
   private generateLambdaCode(
     lambda: Extract<IRExpr, { kind: 'lambda' }> | Extract<IRExpression, { kind: 'lambda' }>
   ): string {
-    const params = this.generateDeclaredParams(lambda.params);
+    const typeParams = (lambda as { typeParams?: IRTypeParam[] }).typeParams;
+    const params = this.generateDeclaredParams(lambda.params, typeParams);
     const copied = lambda.byReference ? [] : lambda.captures;
     // Counting a reference to the object keeps `this` valid for as long as
     // the closure is
@@ -3708,7 +3720,7 @@ export class CppCodegen {
     // One that calls itself is handed itself, under its own name
     const self = lambda.selfName
       ? [`const auto& ${this.sanitizeIdentifier(lambda.selfName)}`] : [];
-    const head = `[${captures}](${[...self, params].filter(Boolean).join(', ')})${result}`;
+    const head = `[${captures}]${this.closureTypes(typeParams)}(${[...self, params].filter(Boolean).join(', ')})${result}`;
     const code = lines.length === 1
       ? `${head} { ${lines[0]} }`
       : `${head} {\n${lines.map(line => '  ' + line).join('\n')}\n}`;
@@ -3942,11 +3954,20 @@ export class CppCodegen {
     }
   }
 
+  /** Does a type of a generic closure's parameter mention one of the types it is told? */
+  private toldTypes: ((type: IRType) => boolean) | undefined;
+
+  /** <typename T> of a generic closure */
+  private closureTypes(typeParams?: IRTypeParam[]): string {
+    return typeParams?.length ? `<${typeParams.map(p => `typename ${p.name}`).join(', ')}>` : '';
+  }
+
   private generateParam(param: IRParam): string {
     const name = this.sanitizeIdentifier(param.name);
     // A shared parameter is copied into its cell under its own name
     // (a lambda's parameter nothing is known of, such as `_` in Array.from({ length }, (_, i) => i))
-    const type = this.generateCppType(param.type);
+    const written = this.generateCppType(param.type);
+    const type = this.toldTypes?.(param.type) ? `std::type_identity_t<${written}>` : written;
     if (param.caught && !param.cell || !param.settled && this.quiet?.isBorrowed(param)) return `const ${type}& ${name}`;
     return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
   }
@@ -4005,7 +4026,20 @@ export class CppCodegen {
    * Parameters as a declaration lists them: trailing optional ones can be left
    * out of a call
    */
-  private generateDeclaredParams(params: IRParam[]): string {
+  private generateDeclaredParams(params: IRParam[], typeParams?: IRTypeParam[]): string {
+    if (typeParams?.length) {
+      // (its types are those it is told, whatever the arguments may look like)
+      const names = typeParams.map(p => p.name);
+      const mentions = (n: unknown): boolean => !!n && typeof n === 'object' &&
+        ((n as IRType).kind === 'typeParam' && names.includes((n as { name: string }).name) || Object.values(n).some(mentions));
+      const tags = names.map(name => `gs::Type<${name}>`);
+      this.toldTypes = mentions;
+      try {
+        return [...tags, this.generateDeclaredParams(params)].filter(Boolean).join(', ');
+      } finally {
+        this.toldTypes = undefined;
+      }
+    }
     const required = params.reduce(
       (count, p, i) => this.isUnionWithNull(p.type) || p.optional ? count : i + 1, 0
     );

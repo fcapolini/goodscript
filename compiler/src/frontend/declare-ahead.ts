@@ -11,7 +11,7 @@
  *   block shares it, as it does a variable that is reassigned
  */
 
-import type { IRCapture, IRExpression, IRProgram, IRStatement, IRType } from '../ir/types.js';
+import type { IRCapture, IRExpression, IRProgram, IRStatement, IRType, IRTypeParam } from '../ir/types.js';
 
 type Declaration = Extract<IRStatement, { kind: 'variableDeclaration' }>;
 type FunctionStatement = Extract<IRStatement, { kind: 'functionDecl' }>;
@@ -22,12 +22,15 @@ interface Capture { by: Lambda | FunctionStatement; capture: IRCapture }
 
 const NOT_CODE = new Set(['type', 'variableType', 'returnType', 'source', 'location', 'params', 'captures']);
 
-export function declareAhead(program: IRProgram): IRProgram {
+/** Says that a generic function cannot be declared ahead: C++ has no type for one without its value */
+type Refuse = (typeParams: IRTypeParam[]) => never;
+
+export function declareAhead(program: IRProgram, refuse: Refuse): IRProgram {
   const seen = new Set<unknown>();
   const visit = (node: unknown): void => {
     if (!node || typeof node !== 'object' || seen.has(node)) return;
     seen.add(node);
-    if (Array.isArray(node) && node.some(isDeclaration)) inOrder(node as IRStatement[]);
+    if (Array.isArray(node) && node.some(isDeclaration)) inOrder(node as IRStatement[], refuse);
     for (const [key, child] of Object.entries(node)) if (!NOT_CODE.has(key)) visit(child);
   };
   for (const module of program.modules) visit([module.declarations, module.initStatements]);
@@ -87,7 +90,7 @@ function usesOf(stmt: IRStatement): { names: Set<string>; captures: Capture[] } 
   return { names, captures };
 }
 
-function inOrder(list: IRStatement[]): void {
+function inOrder(list: IRStatement[], refuse: Refuse): void {
   const at = new Map<string, number>();
   list.forEach((stmt, i) => { if (isDeclaration(stmt)) at.set(stmt.name, i); });
   const uses = list.map(usesOf);
@@ -122,6 +125,8 @@ function inOrder(list: IRStatement[]): void {
     ahead.add(name);
     const captured = uses.flatMap(u => u.captures).filter(c => c.capture.name === name);
     const stmt = list[at.get(name)!] as Declaration | FunctionStatement;
+    const made = stmt.kind === 'functionDecl' ? stmt : stmt.initializer;
+    if (made && 'typeParams' in made && made.typeParams) refuse(made.typeParams);
     const cell = stmt.kind === 'variableDeclaration' && stmt.cell || captured.some(c => !c.by.byReference);
     for (const { capture } of captured) {
       if (cell) capture.cell = true;
@@ -205,9 +210,9 @@ function typeOf(stmt: Declaration | FunctionStatement): IRType {
 }
 
 function asLambda(stmt: FunctionStatement): Lambda {
-  const { name, params, body, captures, byReference, returnType, async, generator, recursive } = stmt;
+  const { name, typeParams, params, body, captures, byReference, returnType, async, generator, recursive } = stmt;
   return {
     kind: 'lambda', params, body, captures: captures ?? [], byReference, returnType, async, generator,
-    ...(recursive && { selfName: name }), type: typeOf(stmt),
+    ...(recursive && { selfName: name }), ...(typeParams && { typeParams }), type: typeOf(stmt),
   };
 }

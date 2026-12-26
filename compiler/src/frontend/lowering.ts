@@ -11,7 +11,7 @@ import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import { declareAhead } from './declare-ahead.js';
 import { nameTypeParamsApart } from './own-type-params.js';
-import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
+import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
 import {
@@ -288,6 +288,7 @@ export class IRLowering {
   private builder = new IRBuilder();
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
+  private localGenerics = new Map<IRTypeParam[], ts.Node>();
   private pendingStatics: Array<{ name: string; type: IRType; initializer?: IRExpression }> = [];
   private temporaries = 0; // numbers the variables destructuring makes up
   private expandingAliases = new Set<ts.TypeAliasDeclaration>(); // stops recursive aliases
@@ -338,7 +339,10 @@ export class IRLowering {
       }
     }
 
-    return nameTypeParamsApart(declareAhead(liftFunctionsCallingEachOther({ modules })));
+    return nameTypeParamsApart(declareAhead(liftFunctionsCallingEachOther({ modules }), typeParams => {
+      const node = this.localGenerics.get(typeParams)!;
+      this.unsupported(node, node.getSourceFile(), 'generic functions declared inside another cannot call each other: declare them at the top of the module');
+    }));
   }
 
   /** A Uint8Array of the language's, not a class of the program that has the name */
@@ -1216,8 +1220,15 @@ export class IRLowering {
     };
   }
 
-  private genericArrow(node: ts.Node) {
-    if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const) ||
+  /** The type parameters of a function declared inside another, by which it is found again if it has to be refused */
+  private localTypeParams(node: ts.Node, declared: ts.NodeArray<ts.TypeParameterDeclaration>): IRTypeParam[] {
+    const typeParams = declared.map(p => ({ name: p.name.text }));
+    this.localGenerics.set(typeParams, node);
+    return typeParams;
+  }
+
+  private genericArrow(node: ts.Node | undefined) {
+    if (!node || !ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const) ||
         node.declarationList.declarations.length !== 1) return undefined;
     const [{ name, initializer, type }] = node.declarationList.declarations;
     return ts.isIdentifier(name) && !type && initializer && initializer.kind === ts.SyntaxKind.ArrowFunction &&
@@ -1951,6 +1962,7 @@ export class IRLowering {
       );
       return {
         ...declaration, captures, usesOuter: outer, generator: !!node.asteriskToken,
+        ...(node.typeParameters?.length && { typeParams: this.localTypeParams(node, node.typeParameters) }),
         recursive: !!selfReference(node, this.typeChecker),
       } as IRStatement;
     }
@@ -2380,6 +2392,7 @@ export class IRLowering {
           name: ssaExpr.name,
           ...(ssaExpr.ofModule ? { ofModule: true } : {}),
           ...(ssaExpr.typeArgs ? { typeArgs: ssaExpr.typeArgs } : {}),
+          ...(ssaExpr.tagged ? { tagged: true } : {}),
           ...(ssaExpr.nothing ? { nothing: ssaExpr.nothing } : {}),
           type: ssaExpr.type,
         };
@@ -2491,6 +2504,7 @@ export class IRLowering {
           async: ssaExpr.async,
           generator: ssaExpr.generator,
           type: ssaExpr.type,
+          ...((ssaExpr as { typeParams?: IRTypeParam[] }).typeParams && { typeParams: (ssaExpr as { typeParams?: IRTypeParam[] }).typeParams }),
         };
       
       case 'methodCall':
@@ -3577,6 +3591,10 @@ export class IRLowering {
         }
       }
 
+      if (!(ts.isCallExpression(node.parent) && node.parent.expression === node) && this.localGeneric(node)) {
+        this.unsupported(node, sourceFile, 'a generic function declared inside another can only be called: declare it at the top of the module to use it as a value');
+      }
+
       // Look up type from declared variables first (handles custom types like integer)
       // Fall back to TypeScript type checker if not found
       // That table is keyed by name alone, so ownership comes from the symbol
@@ -4533,6 +4551,10 @@ export class IRLowering {
       };
     });
 
+    if (node.typeParameters?.length && this.genericArrow(node.parent.parent?.parent)?.arrow !== node) {
+      this.unsupported(node, sourceFile, 'a generic function can only be declared with `function`, or as an arrow that a const without a written type names');
+    }
+
     // Check if this is an async arrow function
     const isAsync = node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false;
     
@@ -4605,6 +4627,7 @@ export class IRLowering {
     const made = {
       ...lambda,
       ...(isGenerator && { generator: true }),
+      ...(node.typeParameters?.length && { typeParams: this.localTypeParams(node, node.typeParameters) }),
       ...(unwritten.length && {
         params: [...params, ...unwritten], type: types.function([...paramTypes, ...unwritten.map(p => p.type)], returnType),
       }),
@@ -5511,6 +5534,17 @@ export class IRLowering {
     ];
   }
 
+  /** Is it the name of a generic function that is declared inside another function, or in a block? */
+  private localGeneric(node: ts.Expression): boolean {
+    if (!ts.isIdentifier(node)) return false;
+    const declaration = this.symbolOf(node)?.valueDeclaration;
+    if (!declaration || declaration.getSourceFile().isDeclarationFile) return false;
+    const statement = ts.isFunctionDeclaration(declaration) ? declaration
+      : ts.isVariableDeclaration(declaration) && this.genericArrow(declaration.parent.parent) ? declaration.parent.parent : undefined;
+    return !!statement && !ts.isSourceFile(statement.parent) && !ts.isModuleBlock(statement.parent) &&
+      (!ts.isFunctionDeclaration(statement) || !!statement.typeParameters?.length);
+  }
+
   /** The types a call to a generic function declared in the program was given */
   private genericCallTypeArguments(node: ts.CallExpression): IRType[] | undefined {
     const signature = this.typeChecker.getResolvedSignature(node);
@@ -6148,7 +6182,7 @@ export class IRLowering {
     // A generic function is called with its types spelled out, as C++ would
     // otherwise deduce int where the program says number
     const typeArgs = this.genericCallTypeArguments(node);
-    if (typeArgs && callee.kind === 'variable') callee = { ...callee, typeArgs };
+    if (typeArgs && callee.kind === 'variable') callee = { ...callee, typeArgs, ...(this.localGeneric(node.expression) && { tagged: true }) } as IRExpr;
     
     // Get signature to extract contextual types for callback arguments
     const args = this.lowerCallArguments(node, sourceFile);

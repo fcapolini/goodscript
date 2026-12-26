@@ -349,6 +349,7 @@ export interface IRVariable {
   version: number; // SSA version
   type: IRType;
   typeArgs?: IRType[]; // for a generic function being called
+  tagged?: boolean; // that is declared inside another: it is told them by an argument for each
   nothing?: Nothing; // for gs::shown
   source?: SourceLocation;
 }
@@ -522,7 +523,8 @@ export enum UnaryOp {
  */
 export type IRExpression =
   | { kind: 'literal'; value: number | string | boolean | null; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'identifier'; name: string; ofModule?: boolean; typeArgs?: IRType[]; nothing?: Nothing; type: IRType; location?: { line: number; column: number } }
+  // (tagged: a generic function declared inside another, which is told its types by an argument for each)
+  | { kind: 'identifier'; name: string; ofModule?: boolean; typeArgs?: IRType[]; tagged?: boolean; nothing?: Nothing; type: IRType; location?: { line: number; column: number } }
   | { kind: 'binary'; operator: BinaryOp; left: IRExpression; right: IRExpression; ownWrites?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'unary'; operator: UnaryOp; operand: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'call'; callee: IRExpression; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
@@ -533,7 +535,7 @@ export type IRExpression =
   | { kind: 'objectLiteral'; properties: Array<{ key: string; value: IRExpression }>; type: IRType; location?: { line: number; column: number } }
   | { kind: 'newExpression'; className: string; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'conditional'; condition: IRExpression; thenExpr: IRExpression; elseExpr: IRExpression; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'lambda'; params: IRParam[]; body: IRFunctionBody; captures: IRCapture[]; byReference?: boolean; capturesThis?: boolean; selfName?: string; returnType?: IRType; async?: boolean; generator?: boolean; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'lambda'; typeParams?: IRTypeParam[]; params: IRParam[]; body: IRFunctionBody; captures: IRCapture[]; byReference?: boolean; capturesThis?: boolean; selfName?: string; returnType?: IRType; async?: boolean; generator?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'cast'; value: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'await'; expression: IRExpression; type: IRType; location?: { line: number; column: number } };
 
@@ -556,5 +558,5 @@ export type IRStatement =
   | { kind: 'try'; tryBlock: IRStatement[]; catchClause?: { variable: string; variableType: IRType; body: IRStatement[] }; finallyBlock?: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'throw'; expression: IRExpression; location?: { line: number; column: number } }
   | { kind: 'block'; statements: IRStatement[]; location?: { line: number; column: number } }
-  | { kind: 'functionDecl'; name: string; params: IRParam[]; returnType: IRType; body: IRFunctionBody; async?: boolean; generator?: boolean; byReference?: boolean; captures?: IRCapture[]; recursive?: boolean; usesOuter?: boolean; location?: { line: number; column: number } };
+  | { kind: 'functionDecl'; name: string; typeParams?: IRTypeParam[]; params: IRParam[]; returnType: IRType; body: IRFunctionBody; async?: boolean; generator?: boolean; byReference?: boolean; captures?: IRCapture[]; recursive?: boolean; usesOuter?: boolean; location?: { line: number; column: number } };
 
