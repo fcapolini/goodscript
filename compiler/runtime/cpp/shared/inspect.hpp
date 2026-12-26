@@ -39,6 +39,10 @@ struct Members {
   }
 };
 
+/** The address of this tells one class of the program's from another */
+template<typename C>
+inline const char classId = 0;
+
 class Inspector {
 public:
   using Entries = std::vector<std::string>;

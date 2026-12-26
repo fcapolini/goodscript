@@ -66,8 +66,8 @@ class AnyObject {
     virtual std::string console() const = 0;
     virtual bool truthy() const = 0;
     virtual const char* typeName() const = 0;
-    /** The pointer to an instance of a class, thrown: a catch takes it as any of its bases */
-    virtual void throwPointer() const {}
+    /** The instance of a class as the class of that classId, if it is of that or of one that extends it */
+    virtual const void* find(const void*) const { return nullptr; }
     virtual Counted<void> owner() const { return nullptr; }
     /** Where the instance of a class is, whichever of its bases it is held as */
     virtual const void* address() const { return nullptr; }
@@ -179,9 +179,9 @@ class AnyObject {
       else if constexpr (requires { std::hash<T>{}(value); }) return std::hash<T>{}(value);
       else return typeid(T).hash_code();
     }
-    void throwPointer() const override {
-      if constexpr (std::is_pointer_v<T>) throw value;
-      else if constexpr (object_detail::IsShared<T>::value) throw value.get();
+    const void* find(const void* id) const override {
+      if constexpr (requires { value->gs_find(id); }) return value->gs_find(id);
+      else return nullptr;
     }
     Counted<void> owner() const override {
       if constexpr (object_detail::IsShared<T>::value) return value;
@@ -350,15 +350,15 @@ public:
     if (const P* same = peek<P>()) return *same;
     // an instance of a class that extends the one asked for
     if constexpr (std::is_pointer_v<P> || object_detail::IsShared<P>::value) {
-      using C = std::remove_pointer_t<decltype(std::to_address(std::declval<P>()))>;
-      if constexpr (std::is_polymorphic_v<C>) {
-        try {
-          held_->throwPointer();
-        } catch (C* instance) {
-          if constexpr (std::is_pointer_v<P>) return instance;
-          else return P(held_->owner(), instance);
-        } catch (...) {
-        }
+      using C = std::remove_const_t<std::remove_pointer_t<decltype(std::to_address(std::declval<P>()))>>;
+      const C* instance = nullptr;
+      if constexpr (std::is_base_of_v<Error, C>) {
+        // (one that was thrown is not held by a pointer)
+        if (held_->address()) instance = dynamic_cast<const C*>(held_->error());
+      } else instance = static_cast<const C*>(held_->find(&classId<C>));
+      if (instance) {
+        if constexpr (std::is_pointer_v<P>) return const_cast<C*>(instance);
+        else return P(held_->owner(), const_cast<C*>(instance));
       }
     }
     return P{};

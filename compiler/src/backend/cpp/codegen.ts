@@ -799,6 +799,7 @@ export class CppCodegen {
       .map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.fieldName(f.name)}, ${!!(f.optional || cls.plain && f.isOptional)});`);
     for (const line of this.membersMember(listed, this.hierarchy.sharedMembers(cls), related)) this.emit(line);
     if (related) this.emit(TEXT_MEMBER);
+    if (related) this.emit(this.findMember(cls));
     this.emit(`${related ? 'virtual ' : ''}gs::String gs_class_name() const { return gs::String(${JSON.stringify(cls.plain ? 'Object' : shownName(cls.name))}); }`);
     if (this.derivesFromError(cls.name)) {
       this.emit('[[noreturn]] void gs_raise() const override { throw *this; }');
@@ -812,6 +813,13 @@ export class CppCodegen {
     if (cls.typeParams?.length) {
       this.templateDefinitions.push(() => { this.generateSourceClass(cls, true); });
     }
+  }
+
+  /** What tells whether an instance held as something else is of this class, and where it then is */
+  private findMember(cls: IRClassDecl | IRInterfaceDecl): string {
+    const name = this.sanitizeIdentifier(cls.name) + (cls.typeParams?.length ? `<${cls.typeParams.map(p => p.name).join(', ')}>` : '');
+    const inBases = this.hierarchy.bases(cls).map(base => `if (const void* found = ${this.baseSpelling(cls, base)}::gs_find(id)) return found; `);
+    return `virtual const void* gs_find(const void* id) const { if (id == &gs::classId<${name}>) return this; ${inBases.join('')}return nullptr; }`;
   }
 
   private generateHeaderInterface(iface: IRInterfaceDecl): void {
@@ -842,6 +850,7 @@ export class CppCodegen {
       const listed = fields.map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.fieldName(f.name)}, ${!!f.optional});`);
       for (const line of this.membersMember(listed, iface.methods.map(m => m.name), true)) this.emit(line);
       this.emit(TEXT_MEMBER);
+      this.emit(this.findMember(iface));
     }
 
     // Methods (pure virtual)
