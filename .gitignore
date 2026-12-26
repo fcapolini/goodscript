@@ -39,3 +39,6 @@ pnpm-debug.log*
 tmp/
 temp/
 *.tmp
+
+# Projects the equivalence tests compile, downloaded by test:equiv:real:fetch
+equivalence/real-programs/.projects/

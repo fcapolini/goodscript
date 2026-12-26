@@ -1,0 +1,16 @@
+import { parse, parseTree, stripComments, getLocation, findNodeAtLocation, getNodeValue, format, modify, applyEdits, createScanner, visit, printParseErrorCode, type ParseError } from './main';
+const text = '{ // name\n "a": [1, 2.5e3, null, true], "b": { "c": "x\\u0041\\n" }, /* no */ "d": -4 }';
+const errors: ParseError[] = [];
+console.log(JSON.stringify(parse(text, errors)), errors.length);
+console.log(JSON.stringify(parse('[1, 2,, 3', errors)), errors.map(e => printParseErrorCode(e.error)).join());
+console.log(stripComments(text));
+const scanner = createScanner(text, true);
+let count = 0; while (scanner.scan() !== 17) count++;
+console.log(count);
+const tree = parseTree(text)!;
+const node = findNodeAtLocation(tree, ['b', 'c'])!;
+console.log(node.type, getNodeValue(node), node.offset, node.length);
+console.log(getLocation(text, 20).path);
+console.log(applyEdits('{"a":1,"b":[1,2]}', format('{"a":1,"b":[1,2]}', undefined, { insertSpaces: true, tabSize: 2, eol: '\n' })));
+console.log(applyEdits('{"a":1}', modify('{"a":1}', ['b'], 5, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } })));
+visit(text, { onObjectProperty: (name: string) => console.log('prop', name) });

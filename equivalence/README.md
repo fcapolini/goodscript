@@ -50,6 +50,7 @@ equivalence/
 │   ├── json.test.ts            # JSON.stringify (6 tests)
 │   ├── array-methods.test.ts   # Array methods (10 tests)
 │   └── array-advanced.test.ts  # Advanced array operations (10 tests) ✨ NEW
+├── real-programs/          # Programs of open-source projects (see below)
 └── integration/            # Complex integration scenarios (4 suites, ~49 tests) ✨ NEW
     ├── async-await.test.ts     # Promise<T> and async/await (15 tests) ✨ NEW
     ├── recursion.test.ts       # Recursive functions (12 tests) ✨ NEW
@@ -58,6 +59,28 @@ equivalence/
 ```
 
 **Total: 30 test suites, ~256 tests, 768 total executions (3 modes each)**
+
+## Real programs
+
+`real-programs/` compiles code nobody wrote for GoodScript: seven open-source TypeScript projects, among them
+TheAlgorithms/TypeScript and chess.js. Each of their test files is turned into a program that prints what it
+tests, and has to print the same in Node and in both C++ modes.
+
+```bash
+npm run test:equiv:real          # download the projects if need be, and run only these
+npm run test:equiv               # runs them with the rest, once they are downloaded
+npm run test:equiv:real:update   # write expected.json again
+```
+
+- **The projects** are listed in `projects.ts`, each at a fixed commit, and downloaded into `.projects/`, which
+  git ignores. Until they are, `test:equiv` says that these tests were not run.
+- **`expected.json`** says how each program fares in each mode: `same` as Node, `differs`, `crash`, `refused` by
+  gsc with a message, or `c++` where the C++ it generates does not compile. A program that fares otherwise fails
+  the test, also when it fares better: the list is then written again, and the difference is there to review.
+- **The code is adapted** in `convert.ts`, for Node too: `==` becomes `===`, `for (k in o)` goes over
+  `Object.keys(o)`, and `Math.random()` gives the same numbers everywhere. gsc is run with `--gsSkipValidation`,
+  as these projects do not follow GoodScript's rules of style.
+- **`drivers/`** has the programs of the projects whose own tests do not convert.
 **New: +9 test suites, +95 tests added! 🎉**
 
 ## Running Tests
