@@ -9,6 +9,7 @@ import { shownName } from '../../frontend/rename-locals.js';
 import { UseGuards } from '../../analysis/use-guards.js';
 import { Hierarchy, constructorOf } from './hierarchy.js';
 import { Quiet, assignedNames, isCounted } from './quiet.js';
+import { markWholeNumbers } from './whole-numbers.js';
 import * as path from 'path';
 import type {
   IRProgram,
@@ -451,6 +452,7 @@ export class CppCodegen {
         .map(d => this.hierarchy.rootClass(d).name)
     );
     this.assigned = assignedNames(program.modules.map(m => [m.declarations, m.initStatements]));
+    markWholeNumbers(program);
     this.quiet = mode === 'ownership' ? new Quiet(program, this.hierarchy) : null;
     const files = new Map<string, string>();
 
@@ -2194,6 +2196,13 @@ export class CppCodegen {
     return null;
   }
 
+  /** What a for loop counts in: `auto i = 0` is an int */
+  private counterType({ variableType, isWhole, initializer }: Extract<IRStatement, { kind: 'variableDeclaration' }>): string {
+    if (variableType.kind !== 'primitive' || initializer?.type.kind !== 'primitive') return 'auto';
+    if (variableType.type === PrimitiveType.Integer53) return 'int64_t';
+    return variableType.type === PrimitiveType.Number && !isWhole ? 'double' : 'auto';
+  }
+
   /**
    * Generate inline C++ code from a statement (for use in for loop init, etc.)
    * Returns code without trailing semicolon
@@ -2201,7 +2210,8 @@ export class CppCodegen {
   private generateStatementInline(stmt: IRStatement): string {
     switch (stmt.kind) {
       case 'variableDeclaration':
-        return `auto ${this.sanitizeIdentifier(stmt.name)} = ${stmt.initializer ? this.generateExpression(stmt.initializer) : 'nullptr'}`;
+        const start = stmt.initializer ? this.generateExpression(stmt.initializer) : 'nullptr';
+        return `${this.counterType(stmt)} ${this.sanitizeIdentifier(stmt.name)} = ${stmt.atLimit ? `gs::unfolded(${start})` : start}`;
       
       case 'assignment':
         return `${this.spelled(stmt.target, stmt.ofModule)} = ${this.generateExpression(stmt.value)}`;
@@ -2754,7 +2764,7 @@ export class CppCodegen {
           return `(static_cast<double>(${left}) / static_cast<double>(${right}))`;
         }
         
-        return `(${left} ${expr.operator} ${right})`;
+        return `(${expr.inDouble ? `static_cast<double>(${left})` : left} ${expr.operator} ${right})`;
       }
       
       case 'unary': {
@@ -2766,7 +2776,7 @@ export class CppCodegen {
         if (expr.operator === 'yield') return this.isVoidType(expr.type) ? `(co_yield ${operand})`
           : `(co_yield ${operand}).${this.generatorEnds && this.yieldOfStatement !== expr ? 'within' : 'get'}()`;
         if (expr.operator === UnaryOp.Not) return `!${this.condition(expr.operand)}`;
-        return `(${this.applyUnary(expr.operator, operand)})`;
+        return `(${this.applyUnary(expr.operator, expr.inDouble ? `static_cast<double>(${operand})` : operand)})`;
       }
       
       case 'await': {
@@ -3248,6 +3258,7 @@ export class CppCodegen {
             ? 'std::monostate{}'
             : arrayType.kind === 'tuple' && arrayType.elements[i]?.kind === 'union'
               ? `${this.generateCppType(arrayType.elements[i])}(${this.generateExpression(el)})`
+              : expr.integers?.has(i) ? `static_cast<double>(${this.generateExpression(el)})`
               : this.generateExpression(el)).join(', ');
         // Infer element type from the array type
         if (arrayType.kind === 'tuple') {
@@ -3508,13 +3519,14 @@ export class CppCodegen {
           }
         }
         
-        return `(${left} ${expr.op} ${right})`;
+        return `(${expr.inDouble ? `static_cast<double>(${left})` : left} ${expr.op} ${right})`;
       }
       case 'unary':
         if (expr.op === 'typeof') {
           return this.generateTypeof(expr.operand);
         }
-        return this.applyUnary(expr.op, this.generateExpr(expr.operand));
+        const operand = this.generateExpr(expr.operand);
+        return this.applyUnary(expr.op, expr.inDouble ? `static_cast<double>(${operand})` : operand);
       case 'cast':
         return this.generateAssertion(this.generateExpr(expr.value), expr.value.type, expr.type);
       case 'conditional':

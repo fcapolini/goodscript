@@ -360,6 +360,7 @@ export interface IRBinary {
   left: IRExpr;
   right: IRExpr;
   ownWrites?: boolean; // Of an assignment: to a variable no function but its own writes
+  inDouble?: boolean; // Of integers, but worked out as doubles
   type: IRType;
   source?: SourceLocation;
 }
@@ -368,6 +369,7 @@ export interface IRUnary {
   kind: 'unary';
   op: UnaryOp;
   operand: IRExpr;
+  inDouble?: boolean; // Of an integer, but worked out as a double
   type: IRType;
   source?: SourceLocation;
 }
@@ -525,13 +527,13 @@ export type IRExpression =
   | { kind: 'literal'; value: number | string | boolean | null; type: IRType; location?: { line: number; column: number } }
   // (tagged: a generic function declared inside another, which is told its types by an argument for each)
   | { kind: 'identifier'; name: string; ofModule?: boolean; typeArgs?: IRType[]; tagged?: boolean; nothing?: Nothing; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'binary'; operator: BinaryOp; left: IRExpression; right: IRExpression; ownWrites?: boolean; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'unary'; operator: UnaryOp; operand: IRExpression; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'binary'; operator: BinaryOp; left: IRExpression; right: IRExpression; ownWrites?: boolean; inDouble?: boolean; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'unary'; operator: UnaryOp; operand: IRExpression; inDouble?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'call'; callee: IRExpression; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'memberAccess'; field?: boolean; object: IRExpression; member: string; optional?: boolean; typeArgs?: IRType[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'indexAccess'; object: IRExpression; index: IRExpression; type: IRType; location?: { line: number; column: number } }
   | { kind: 'assignment'; left: IRExpression; right: IRExpression; type: IRType; location?: { line: number; column: number } }
-  | { kind: 'arrayLiteral'; elements: IRExpression[]; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'arrayLiteral'; elements: IRExpression[]; integers?: ReadonlySet<number>; type: IRType; location?: { line: number; column: number } }
   | { kind: 'objectLiteral'; properties: Array<{ key: string; value: IRExpression }>; type: IRType; location?: { line: number; column: number } }
   | { kind: 'newExpression'; className: string; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
   | { kind: 'conditional'; condition: IRExpression; thenExpr: IRExpression; elseExpr: IRExpression; type: IRType; location?: { line: number; column: number } }
@@ -543,7 +545,7 @@ export type IRExpression =
  * AST-level statements (before lowering to SSA)
  */
 export type IRStatement =
-  | { kind: 'variableDeclaration'; name: string; variableType: IRType; mutable?: boolean; cell?: boolean; holdsItself?: boolean; initializer?: IRExpression; location?: { line: number; column: number } }
+  | { kind: 'variableDeclaration'; name: string; variableType: IRType; mutable?: boolean; cell?: boolean; holdsItself?: boolean; isWhole?: boolean; atLimit?: boolean; initializer?: IRExpression; location?: { line: number; column: number } }
   | { kind: 'assignment'; target: string; ofModule?: boolean; value: IRExpression; ownWrites?: boolean; location?: { line: number; column: number } }
   | { kind: 'expressionStatement'; expression: IRExpression; location?: { line: number; column: number } }
   | { kind: 'return'; value?: IRExpression; location?: { line: number; column: number } }

@@ -34,6 +34,12 @@ inline double remainder(double a, double b) {
   return std::fmod(a, b);
 }
 
+/** The same number, which the C++ compiler does not take for a constant: see endsAtLimit in whole-numbers.ts */
+inline double unfolded(double value) {
+  volatile double held = value;
+  return held;
+}
+
 /**
  * Math - Mathematical functions and constants
  * Provides TypeScript-compatible Math API
