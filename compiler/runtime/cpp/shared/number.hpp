@@ -6,13 +6,16 @@
 // String comes from the runtime of the memory mode
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <limits>
-#include <sstream>
-#include <iomanip>
 
 namespace gs {
+
+namespace detail {
+[[noreturn]] void throwDigits(const char* message);  // a RangeError
+}
 
 /**
  * Number - Number-related utilities
@@ -119,29 +122,112 @@ public:
     return gs::String(sign + whole + (fraction.empty() ? "" : "." + fraction));
   }
 
+  /** With so many digits after the point. A number just between two is rounded away from zero, as in JavaScript */
   static gs::String toFixed(double value, int digits = 0) {
-    std::ostringstream out;
-    out << std::fixed << std::setprecision(digits) << value;
-    return gs::String(out.str());
-  }
-  
-  /** e-04 is e-4 in JavaScript */
-  static std::string shortExponent(std::string text) {
-    size_t e = text.find('e');
-    while (e != std::string::npos && e + 3 < text.size() && text[e + 2] == '0') text.erase(e + 2, 1);
-    return text;
+    if (digits < 0 || digits > 100) detail::throwDigits("toFixed() digits argument must be between 0 and 100");
+    const double size = std::fabs(value);
+    if (!(size < 1e21)) return gs::String::from(value);
+    std::string text;
+    if (isWhole(std::ldexp(size, digits + 1))) {
+      // it has no more than one digit too many, so that a 5 there is all there is
+      text = printed("%.*f", digits + 1, size);
+      if (text.back() == '5') {
+        text.pop_back();
+        if (text.back() == '.') text.pop_back();
+        roundUp(text);
+      } else text = printed("%.*f", digits, size);
+    } else text = printed("%.*f", digits, size);
+    return gs::String(value < 0 ? "-" + text : text);
   }
 
-  static gs::String toExponential(double value, int digits = 0) {
-    std::ostringstream out;
-    out << std::scientific << std::setprecision(digits) << value;
-    return gs::String(shortExponent(out.str()));
+  static gs::String toExponential(double value) {
+    if (!std::isfinite(value)) return gs::String::from(value);
+    // the fewest digits that read back as the number
+    int count = 1;
+    while (count < 17 && std::strtod(printed("%.*e", count - 1, std::fabs(value)).c_str(), nullptr) != std::fabs(value)) count++;
+    return toExponential(value, count - 1);
   }
-  
+  static gs::String toExponential(double value, int digits) {
+    if (!std::isfinite(value)) return gs::String::from(value);
+    if (digits < 0 || digits > 100) detail::throwDigits("toExponential() argument must be between 0 and 100");
+    const Digits of = significant(std::fabs(value), digits + 1);
+    return gs::String((value < 0 ? "-" : "") + scientific(of));
+  }
+
+  static gs::String toPrecision(double value) { return gs::String::from(value); }
   static gs::String toPrecision(double value, int precision) {
-    std::ostringstream out;
-    out << std::setprecision(precision) << value;
-    return gs::String(shortExponent(out.str()));
+    if (!std::isfinite(value)) return gs::String::from(value);
+    if (precision < 1 || precision > 100) detail::throwDigits("toPrecision() argument must be between 1 and 100");
+    const Digits of = significant(std::fabs(value), precision);
+    std::string text = of.digits;
+    if (of.exponent < -6 || of.exponent >= precision) text = scientific(of);
+    else if (of.exponent < 0) text.insert(0, "0." + std::string(-of.exponent - 1, '0'));
+    else if (of.exponent + 1 < precision) text.insert(of.exponent + 1, 1, '.');
+    return gs::String(value < 0 ? "-" + text : text);
+  }
+
+private:
+  static bool isWhole(double value) { return std::floor(value) == value; }
+
+  static std::string printed(const char* format, int digits, double value) {
+    char text[512];
+    const int length = std::snprintf(text, sizeof text, format, digits, value);
+    return std::string(text, static_cast<std::size_t>(length));
+  }
+
+  /** One more in the last place of a number that is written out */
+  static void roundUp(std::string& text) {
+    for (std::size_t i = text.size(); i > 0; i--) {
+      if (text[i - 1] == '.') continue;
+      if (text[i - 1] != '9') {
+        text[i - 1]++;
+        return;
+      }
+      text[i - 1] = '0';
+    }
+    text.insert(0, 1, '1');
+  }
+
+  struct Digits {
+    std::string digits;
+    int exponent;  // of the first of them
+  };
+
+  /** The first digits of a number, the last of them rounded up where it is just between two */
+  static Digits significant(double size, int count) {
+    auto read = [&](int count) {
+      std::string text = printed("%.*e", count - 1, size);
+      const std::size_t e = text.find('e');
+      Digits of{text.substr(0, e), std::atoi(text.c_str() + e + 1)};
+      if (count > 1) of.digits.erase(1, 1);
+      return of;
+    };
+    if (size == 0) return {std::string(static_cast<std::size_t>(count), '0'), 0};
+    Digits more = read(count + 1);
+    if (more.digits.back() != '5' || !endsAt(size, count - more.exponent)) return read(count);
+    more.digits.pop_back();
+    roundUp(more.digits);
+    if (static_cast<int>(more.digits.size()) > count) {
+      more.digits.pop_back();
+      more.exponent++;
+    }
+    return more;
+  }
+
+  /** Has a number no digits after so many places? (before the point, where that is less than none) */
+  static bool endsAt(double size, int places) {
+    if (places >= 0) return isWhole(std::ldexp(size, places));
+    // (a double has no more factors of five than that)
+    if (places < -22) return false;
+    double unit = 1;
+    for (int i = places; i < 0; i++) unit *= 10;
+    return std::fmod(size, unit) == 0;
+  }
+
+  static std::string scientific(const Digits& of) {
+    std::string text = of.digits;
+    if (text.size() > 1) text.insert(1, 1, '.');
+    return text + (of.exponent < 0 ? "e-" : "e+") + std::to_string(std::abs(of.exponent));
   }
 };
 
