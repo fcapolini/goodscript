@@ -195,6 +195,7 @@ R refine(const S& value) {
   else if constexpr (is_shared<R> && is_shared<S>) return dynamic_pointer_cast<typename R::element_type>(value);
   else if constexpr (is_union<S> && is_union<R>) return narrow<R>(value);
   else if constexpr (is_union<S>) return as<R>(value);
+  else if constexpr (requires { value.gs_typeof(); }) return as<R>(value);  // an `unknown`
   else return R(value);
 }
 

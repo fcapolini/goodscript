@@ -55,6 +55,8 @@ bool isNothing(const T& value) {
   if constexpr (std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, std::monostate>) return true;
   else if constexpr (std::is_pointer_v<T>) return value == nullptr;
   else if constexpr (requires { value.has_value(); }) return !value.has_value() || isNothing(*value);
+  // an `object` or an `unknown`
+  else if constexpr (requires { value.isEmpty(); value.gs_typeof(); }) return value.isEmpty();
   // (what can be made of a C string, as a string or a bigint can, would take nullptr for one)
   else if constexpr (std::is_arithmetic_v<T> || std::is_constructible_v<T, const char*>) return false;
   // a function, a counted or weak reference
@@ -65,6 +67,7 @@ bool isNothing(const T& value) {
 /** Can a T be nothing by itself, as isNothing asks it: a pointer, a reference, a function or an optional? */
 template<typename T>
 constexpr bool holdsNothing = std::is_pointer_v<T> || std::is_same_v<T, std::monostate> || requires(const T& value) { value.has_value(); } ||
+  requires(const T& value) { value.isEmpty(); value.gs_typeof(); } ||
   (!std::is_arithmetic_v<T> && !std::is_constructible_v<T, const char*> && requires(const T& value) { value == nullptr; });
 
 /** What to write for nothing, which null and undefined are held as alike. (An optional field that holds it is left out) */

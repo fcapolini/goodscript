@@ -200,6 +200,14 @@ public:
   // A Map is a handle: copying one shares the entries, as in TypeScript. No
   // move is declared, so a moved-from Map still has storage
   Map(const Map& other) = default;
+  // Given where a map of anything is wanted: a new one, of the same entries
+  template<typename U>
+    requires (std::is_same_v<V, AnyObject> && !std::is_same_v<U, AnyObject>)
+  Map(const Map<K, U>& other) : Map() {
+    for (std::size_t i = 0; i < other.slots(); ++i) {
+      if (other.live(i)) set(other.slot(i).first, V::of(other.slot(i).second));
+    }
+  }
   Map& operator=(const Map& other) = default;
   
   // TypeScript/JavaScript Map API
@@ -541,6 +549,9 @@ public:
   using Map<K, V>::Map;
   Record() = default;
   Record(const Map<K, V>& map) : Map<K, V>(map) {}
+  template<typename U>
+    requires (std::is_same_v<V, AnyObject> && !std::is_same_v<U, AnyObject>)
+  Record(const Record<K, U>& other) : Map<K, V>(static_cast<const Map<K, U>&>(other)) {}
   /**
    * Its entries as JavaScript lists an object's: those under a whole number first, smallest first,
    * then the others as they were added. (`take` is not to change the record)

@@ -16,6 +16,8 @@
 
 namespace gs {
 
+class AnyObject;  // any value at all: dynamic.hpp
+
 
 /**
  * GoodScript Array class - TypeScript-compatible array wrapper
@@ -120,6 +122,14 @@ public:
   explicit Array(int size) { impl_->resize(static_cast<size_t>(size)); }
   Array(int size, const T& value) { impl_->resize(static_cast<size_t>(size), value); }
   Array(const std::vector<T>& vec) { impl_->insert(impl_->end(), vec.begin(), vec.end()); }
+
+  // Given where an array of anything is wanted: a new one, of the same elements
+  template<typename U>
+    requires (std::is_same_v<T, AnyObject> && !std::is_same_v<U, AnyObject>)
+  Array(const Array<U>& other) {
+    impl_->reserve(other.length());
+    for (int i = 0; i < other.length(); ++i) impl_->push_back(T::of(other.get_or_default(i)));
+  }
 
   // Copying and assigning share the storage
   Array(const Array& other) = default;

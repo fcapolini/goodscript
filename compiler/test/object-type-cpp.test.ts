@@ -141,6 +141,13 @@ let m: Q = mk(); m = { q: null }; m.q = new P(); m.q = null; console.log(m);
 class H { q: Q = { q: null }; } console.log(new H());
 console.log({ e: null }, [{ e: null }]);
 `, ['[ { q: null }, { q: P { n: 2 } }, { q: null } ] { q: null }', '{ a: null, b: 1 }', '{ z: null, w: 1 } true', '{ q: null }', 'H { q: { q: null } }', '{ e: null } [ { e: null } ]']],
+  ['say what is an array, and read what in found', `
+function f(o: object): string { if ('a' in o) return typeof o.a + ' ' + o.a; return 'none'; }
+console.log(f({ a: 1 }), f({ a: 'x' }), f({ b: 1 }), f([1]));
+const list: object[] = [[1, 2], { a: 1 }, new Map<string, number>()]; console.log(list.map(o => Array.isArray(o)));
+function len(o: object): number { return Array.isArray(o) ? o.length : -1; } console.log(len([1, 2, 3]), len({}), len(new Set([1])));
+let n: object | null = null; console.log(n); n = { q: 1 }; console.log(n); let u: object | undefined; console.log(u, u === undefined);
+`, ['number 1 string x none none', '[ true, false, false ]', '3 -1 -1', 'null', '{ q: 1 }', 'undefined true']],
 ];
 
 describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('The type object (%s)', mode => {
@@ -150,11 +157,4 @@ describe.skipIf(!hasCompiler()).each<Mode>(['gc', 'ownership'])('The type object
   it.each(programs)('should %s', (_, source, expected) => {
     expect(cpp.run(source, mode)).toEqual(expected);
   }, 120000);
-
-  it.each([
-    ['reading a property', "if ('a' in o) console.log(o.a);", /cannot be read by property name/],
-    ['Array.isArray', 'console.log(Array.isArray(o));', /Array.isArray cannot ask an object/],
-  ])('should refuse %s of an object', (_, use, message) => {
-    expect(() => cpp.generate(`const o: object = [1]; ${use}`, mode)).toThrow(message);
-  });
 });

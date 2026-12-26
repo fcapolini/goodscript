@@ -98,6 +98,11 @@ public:
   template<typename S = Unsaid, typename T>
   void field(Entries& out, const char* name, const T& v, int depth, Nothing nothing = Nothing::Omit) {
     if (isNothing(v)) {
+      // (an `unknown` says itself what it holds nothing as)
+      if constexpr (requires { v.gs_typeof(); v.gs_inspect(*this, depth); }) {
+        if (nothing != Nothing::Omit || v.isNull()) out.push_back(key(name) + ": " + v.gs_inspect(*this, depth));
+        return;
+      }
       // (a field that holds nothing was never given one, unless its type says it has to be there)
       if (nothing != Nothing::Omit) out.push_back(key(name) + ": " + (nothing == Nothing::Null ? "null" : "undefined"));
       return;

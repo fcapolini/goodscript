@@ -224,6 +224,7 @@ export interface IRParam {
   type: IRType;
   cell?: boolean; // Shared with a closure that may escape
   optional?: boolean; // The caller may leave it out (`p?: T`, or `p = value`)
+  caught?: boolean; // The reason a promise was rejected: an Error, which may be of any class derived from it
   settled?: boolean; // It is written to, so that it cannot be a reference to what the caller has
 }
 

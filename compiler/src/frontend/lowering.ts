@@ -2373,7 +2373,7 @@ export class IRLowering {
     const guarded = this.asIterable(node,
       this.asArrayLike(node, this.asCallback(node, this.asShape(node, this.asGuarded(node, value))), sourceFile), sourceFile);
     // (an element past the end, returned where nothing may be, is nothing)
-    return this.asShown(node, this.returnedMissing(node) ? this.orMissing(node, guarded, sourceFile) : guarded, sourceFile);
+    return this.asUnknown(node, this.asShown(node, this.returnedMissing(node) ? this.orMissing(node, guarded, sourceFile) : guarded, sourceFile));
   }
 
   /**
@@ -2475,6 +2475,8 @@ export class IRLowering {
 
   /** `void | Promise<void>`, which has a value in C++ */
   private nothingOrPromise(type: ts.Type): IRType | undefined {
+    // (an unknown may be nothing too, and has a value)
+    if (type.flags & ts.TypeFlags.Unknown) return { kind: 'object' };
     if (!type.isUnion() || !type.types.some(t => t.flags & ts.TypeFlags.Void) ||
         !type.types.some(t => t.symbol?.name === 'Promise')) return undefined;
     return types.union([types.void(), types.promise(types.void())]);
@@ -2740,16 +2742,17 @@ export class IRLowering {
       // (what a catch clause holds is an Error, which may be one of the program's own)
       const held: IRType | undefined = caught ? types.class('Error', Ownership.Own)
         : declared && this.convertTsTypeToIRType(this.typeChecker.getNonNullableType(declared));
-      if (held?.kind === 'class' && held.name !== value.type.name && !isAssignedOrTested(node)) {
+      // (the parameter of a handler has the type of that Error, whatever is known of it here)
+      const known = caught && value.type.name === 'Error' ? this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(node)) : value.type;
+      if (known.kind === 'class' && held?.kind === 'class' && held.name !== known.name && !isAssignedOrTested(node)) {
+        if (known !== value.type) return { kind: 'cast', value, type: known } as IRExpr;
         return { kind: 'cast', value: { ...value, type: held }, type: value.type } as IRExpr;
       }
     }
     // An `object` where TypeScript knows it is an instance of a class
     if (isRead && !isAssignedOrTested(node) && this.isHeldAsObject(node)) {
-      const here = this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(node));
-      if (here.kind === 'class') {
-        return this.variantCall('gs_as', { ...value, type: { kind: 'object' } } as IRExpr, here, here);
-      }
+      const known = this.knownOf(node);
+      if (known) return this.variantCall('gs_as', { ...value, type: { kind: 'object' } } as IRExpr, known, known);
     }
     // A value of a union of several types, where TypeScript knows which one it is
     if (isRead && !isAssignedOrTested(node)) {
@@ -2866,11 +2869,36 @@ export class IRLowering {
     return node.properties.every(p => p.name && fields.has(p.name.getText())) ? type : undefined;
   }
 
+  /** Where anything is taken, null and undefined are told apart */
+  private asUnknown(node: ts.Expression, value: IRExpr): IRExpr {
+    if (value.type.kind === 'object') return value;
+    const wanted = this.typeChecker.getContextualType(node);
+    if (!wanted || !(wanted.flags & ts.TypeFlags.Unknown)) return value;
+    const object: IRType = { kind: 'object' };
+    if (ts.isIdentifier(node) && node.text === 'undefined') return expr.call(expr.variable('gs::AnyObject', 0, types.function([], object)), [], object);
+    const type = this.typeChecker.getTypeAtLocation(node);
+    const parts = type.isUnion() ? type.types : [type];
+    if (node.kind === ts.SyntaxKind.NullKeyword || !parts.some(t => t.flags & ts.TypeFlags.Null) || parts.some(t => t.flags & ts.TypeFlags.Undefined)) return value;
+    return expr.call(expr.variable('gs::AnyObject::orNull', 0, types.function([value.type], object)), [value], object);
+  }
+
+  /** What TypeScript knows an `object` or an `unknown` to be, after the checks that are around it */
+  private knownOf(node: ts.Expression): IRType | undefined {
+    const known = this.typeChecker.getTypeAtLocation(node);
+    // (Array.isArray says nothing of what the array holds)
+    if (this.typeChecker.isArrayType(known) && this.involvesAny(known)) return types.array({ kind: 'object' });
+    const here = this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(known));
+    if (here.kind === 'class') return here;
+    const anything = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Never;
+    if (known.flags & anything || this.involvesAny(known) || isAbsentType(here) || here.kind === 'struct' && here.fields.length === 0) return undefined;
+    return ['primitive', 'array', 'struct', 'map', 'set', 'bigint'].includes(here.kind) ? here : undefined;
+  }
+
   /** Is it an `object` of which nothing more is known here, so that only itself can say what it has? */
   private isUnknownObject(node: ts.Expression): boolean {
     const here = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node));
     return !!(here.flags & ts.TypeFlags.NonPrimitive) ||
-      this.isHeldAsObject(node) && this.convertTsTypeToIRType(here).kind !== 'class';
+      this.isHeldAsObject(node) && !this.knownOf(node);
   }
 
   private askObject(node: ts.Expression, method: 'has' | 'hasOwn' | 'keys' | 'values' | 'entries', args: IRExpr[], result: IRType,
@@ -2880,13 +2908,32 @@ export class IRLowering {
     return expr.call(callee, args, result);
   }
 
-  /** Is it a variable or property declared as `object`, which holds any of them? */
+  /** `const kept = e`, of what a catch clause holds: a variable that may be of any class of errors */
+  private keepsCaught(declaration: ts.Declaration | undefined): boolean {
+    if (!declaration || !ts.isVariableDeclaration(declaration) || declaration.type || !declaration.initializer || !ts.isIdentifier(declaration.initializer)) return false;
+    return isUnknown(this.typeChecker.getTypeAtLocation(declaration.initializer)) &&
+      this.isCaught(this.typeChecker.getSymbolAtLocation(declaration.initializer)?.valueDeclaration);
+  }
+
+  /** Is it an `unknown`, or was it before the checks that are around it? */
+  private isOfUnknown(node: ts.Expression): boolean {
+    if (this.typeChecker.getTypeAtLocation(node).flags & ts.TypeFlags.Unknown) {
+      return !ts.isIdentifier(node) || !this.isCaught(this.symbolOf(node)?.valueDeclaration);
+    }
+    if (!this.isHeldAsObject(node)) return false;
+    const symbol = this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node)!;
+    return !!(this.typeChecker.getTypeOfSymbol(symbol).flags & ts.TypeFlags.Unknown);
+  }
+
+  /** Is it a variable or property declared as `object` or `unknown`, which holds any of them? */
   private isHeldAsObject(node: ts.Expression): boolean {
     if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return false;
     const symbol = this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
     if (!symbol) return false;
-    const declared = this.typeChecker.getNonNullableType(this.typeChecker.getTypeOfSymbol(symbol));
-    return !!(declared.flags & ts.TypeFlags.NonPrimitive);
+    const written = this.typeChecker.getTypeOfSymbol(symbol);
+    if (this.keepsCaught(symbol.valueDeclaration)) return true;
+    const declared = written.flags & ts.TypeFlags.Unknown ? written : this.typeChecker.getNonNullableType(written);
+    return !!(declared.flags & (ts.TypeFlags.NonPrimitive | ts.TypeFlags.Unknown)) && !this.isCaught(symbol.valueDeclaration);
   }
 
   /**
@@ -2990,6 +3037,12 @@ export class IRLowering {
     return made.types.some(isAbsentType) ? [] : left;
   }
 
+  /** Is what an `object` or an `unknown` holds an array, a map, ...? */
+  private isA(value: IRExpr, name: string): IRExpr {
+    const callee = expr.fieldAccess(value, 'isA', types.function([], types.boolean()), false);
+    return expr.call(callee, [expr.literal(name, types.string())], types.boolean());
+  }
+
   /** gs_is<T>(v) tells whether the union holds a T, and gs_as<T>(v) is that T */
   private variantCall(name: 'gs_is' | 'gs_as' | 'gs_narrow' | 'gs_cast' | 'gs_refine' | 'gs_refineAll', value: IRExpr, alternative: IRType, result: IRType): IRExpr {
     const callee = { ...expr.variable(name, 0, types.function([value.type], result)), typeArgs: [alternative] };
@@ -3015,6 +3068,16 @@ export class IRLowering {
     const toIR = (type: ts.Type) => this.convertTsTypeToIRType(type);
 
     if (equal || unequal) {
+      // u === null and u === undefined, of an unknown, which tells one from the other
+      for (const [side, other] of [[node.left, node.right], [node.right, node.left]]) {
+        const asked = other.kind === ts.SyntaxKind.NullKeyword ? 'isNull' : ts.isIdentifier(other) && other.text === 'undefined' ? 'isUndefined' : undefined;
+        if (!asked || !this.isOfUnknown(side)) continue;
+        const value = this.lowerValue(side, sourceFile);
+        if (value.type.kind !== 'object' && !this.isHeldAsObject(side)) continue;
+        const callee = expr.fieldAccess({ ...value, type: { kind: 'object' } } as IRExpr, asked, types.function([], types.boolean()), false);
+        const test = expr.call(callee, [], types.boolean());
+        return unequal ? negate(test) : test;
+      }
       // m.groups === undefined: a match has groups when the pattern names any
       const isGroups = (n: ts.Expression): n is ts.PropertyAccessExpression => {
         while (ts.isNonNullExpression(n) || ts.isParenthesizedExpression(n)) n = n.expression;
@@ -3037,6 +3100,12 @@ export class IRLowering {
       const typeofSide = ts.isTypeOfExpression(first) ? first : ts.isTypeOfExpression(second) ? second : undefined;
       const wordSide = typeofSide === first ? second : first;
       if (typeofSide && ts.isStringLiteralLike(wordSide)) {
+        if (this.isHeldAsObject(typeofSide.expression)) {
+          const held = { ...this.lowerValue(typeofSide.expression, sourceFile), type: { kind: 'object' } } as IRExpr;
+          const word = expr.literal(wordSide.text, types.string());
+          const test = expr.call(expr.variable('gs_isTypeof', 0, types.function([held.type, word.type], types.boolean())), [held, word], types.boolean());
+          return unequal ? negate(test) : test;
+        }
         const value = this.asUnion(typeofSide.expression, sourceFile);
         if (!value || !this.isVariantUnion(value.type)) return undefined;
         const test = OF_TYPEOF[wordSide.text];
@@ -3078,6 +3147,11 @@ export class IRLowering {
     // o instanceof C, where o is an `object`: ask what it holds
     if (kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.right) && this.isHeldAsObject(node.left)) {
       const instance = this.typeChecker.getTypeAtLocation(node.right).getConstructSignatures()[0]?.getReturnType();
+      const builtIns = ['Array', 'Map', 'Set', 'RegExp', 'Promise'];
+      if (builtIns.includes(node.right.text) && this.symbolOf(node.right)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+        const held = { ...this.lowerValue(node.left, sourceFile), type: { kind: 'object' } } as IRExpr;
+        return this.isA(held, node.right.text);
+      }
       const target = instance && this.convertTsTypeToIRType(instance);
       if (target?.kind !== 'class') this.unsupported(node, sourceFile, 'instanceof on an object asks about a class of the program');
       const value = { ...this.lowerValue(node.left, sourceFile), type: { kind: 'object' } } as IRExpr;
@@ -3221,7 +3295,7 @@ export class IRLowering {
       const type = operand === known ? this.typeChecker.getTypeAtLocation(node.expression) : this.declaredTypeOf(node.expression);
       // (what was read from an object may be anything, which it says itself)
       const said = this.typeChecker.getTypeAtLocation(node.expression).flags;
-      if (said & (ts.TypeFlags.Any | ts.TypeFlags.NonPrimitive)) {
+      if (said & (ts.TypeFlags.Any | ts.TypeFlags.NonPrimitive | ts.TypeFlags.Unknown) || this.isHeldAsObject(node.expression)) {
         const callee = expr.variable('gs::typeOfValue', 0, types.function([operand.type], types.string()));
         return expr.call(callee, [operand], types.string());
       }
@@ -3304,6 +3378,11 @@ export class IRLowering {
       // (after `'a' in o` TypeScript lets o.a be read, but what an object holds under a name is not kept)
       if (this.isHeldAsObject(node.expression) && this.isUnknownObject(node.expression) &&
           !['toString', 'valueOf', 'constructor'].includes(node.name.text)) {
+        if (this.typeChecker.getTypeAtLocation(node).flags & ts.TypeFlags.Unknown || this.typeChecker.getTypeOfSymbol(this.typeChecker.getSymbolAtLocation(node.name)!).flags & ts.TypeFlags.Unknown) {
+          const read = expr.fieldAccess({ ...this.lowerValue(node.expression, sourceFile), type: { kind: 'object' } } as IRExpr,
+            'property', types.function([types.string()], { kind: 'object' }), false);
+          return expr.call(read, [expr.literal(node.name.text, types.string())], { kind: 'object' });
+        }
         this.unsupported(node, sourceFile, 'an object cannot be read by property name yet: test it with instanceof, or assert its type with as');
       }
       // m.groups.year, m.groups!.year and m.groups?.year: a group by the name the pattern gave it
@@ -4050,7 +4129,7 @@ export class IRLowering {
       return this.variantCall('gs_cast', value, type, type);
     }
     // `o as C`, where o is an `object`: what it holds, taken as that
-    if (value.type.kind === 'object' && ['class', 'struct', 'array', 'map', 'set', 'tuple'].includes(type.kind)) {
+    if (value.type.kind === 'object' && ['class', 'struct', 'array', 'map', 'set', 'tuple', 'primitive', 'bigint', 'typeParam', 'union'].includes(type.kind) && !isAbsentType(type)) {
       return this.variantCall('gs_as', value, type, type);
     }
     const alternatives = type.kind === 'union' ? type.types : [type];
@@ -4193,6 +4272,8 @@ export class IRLowering {
       return {
         name: ts.isIdentifier(p.name) ? p.name.text : `_param${paramIndex}`,
         type: paramType,
+        // (an async handler keeps it for longer than the promise may)
+        ...(this.isRejectionReason(p) && !node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) && { caught: true }),
         ...(p.questionToken && { optional: true }),
         ...(this.cells.has(p) && { cell: true }),
       };
@@ -5596,7 +5677,7 @@ export class IRLowering {
       const method = called.name.text;
       if (method === 'isArray' && node.arguments.length === 1) {
         if (this.isHeldAsObject(node.arguments[0])) {
-          this.unsupported(node, sourceFile, 'Array.isArray cannot ask an object what it is yet: use a union, such as string | number[]');
+          return this.isA({ ...this.lowerValue(node.arguments[0], sourceFile), type: { kind: 'object' } } as IRExpr, 'Array');
         }
         const union = this.asUnion(node.arguments[0], sourceFile);
         if (union && this.isVariantUnion(union.type)) {
@@ -5924,6 +6005,9 @@ export class IRLowering {
         return types.void();
       case ts.SyntaxKind.ObjectKeyword:
         return { kind: 'object' };
+      case ts.SyntaxKind.UnknownKeyword:
+        // (what a handler of a rejected promise is given is an Error)
+        return ts.isParameter(typeNode.parent) && this.isRejectionReason(typeNode.parent) ? types.void() : { kind: 'object' };
     }
 
     if (ts.isParenthesizedTypeNode(typeNode)) {
@@ -6067,6 +6151,10 @@ export class IRLowering {
           ...types.class(name, Ownership.Own),
           typeArgs: typeNode.typeArguments.map(a => this.lowerTypeNode(a, sourceFile)),
         } as IRType;
+      }
+      // (class Box<T = string>, written as Box: what T then is)
+      if (named?.declarations?.some(d => ts.isClassDeclaration(d) && !!d.typeParameters?.length && !d.getSourceFile().isDeclarationFile)) {
+        return this.convertTsTypeToIRType(this.typeChecker.getTypeFromTypeNode(typeNode));
       }
       return types.class(name, Ownership.Own);
     }
@@ -6258,6 +6346,8 @@ export class IRLowering {
         }
       }
       
+      if (this.keepsCaught(decl)) return { kind: 'object' };
+
       // Use type checker for complex expressions
       const inferred = this.inferType(decl.initializer);
       // A number, string or boolean read through ?. may be absent
@@ -6290,6 +6380,8 @@ export class IRLowering {
       const made = this.madeType(node);
       if (made) return made;
     }
+    // (what a catch clause holds is an Error, whatever its type says)
+    if (tsType.flags & ts.TypeFlags.Unknown && ts.isIdentifier(node) && this.isCaught(this.symbolOf(node)?.valueDeclaration)) return types.void();
     // Create a fresh visited set for each top-level type conversion
     const inferred = this.convertTsTypeToIRType(tsType, new Set());
     // The checker erases own<>, share<> and use<>: take them from declarations
@@ -6390,7 +6482,7 @@ export class IRLowering {
       };
     }
 
-    if (tsType.flags & ts.TypeFlags.NonPrimitive) return { kind: 'object' };
+    if (tsType.flags & (ts.TypeFlags.NonPrimitive | ts.TypeFlags.Unknown)) return { kind: 'object' };
 
     // Check primitive types AFTER custom types
     if (tsType.flags & (ts.TypeFlags.Number | ts.TypeFlags.NumberLiteral)) {

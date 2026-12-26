@@ -136,6 +136,18 @@ inline Error asError(const std::exception_ptr& reason) {
   }
 }
 
+/** Has fn look at it as the error it is, of whichever class */
+template<typename Fn>
+void withError(const std::exception_ptr& reason, Fn&& fn) {
+  try {
+    std::rethrow_exception(reason);
+  } catch (const Error& error) {
+    fn(error);
+  } catch (const std::exception& error) {
+    fn(Error(String(error.what())));
+  }
+}
+
 /** What reject() was given, as something to throw */
 template<typename X>
 std::exception_ptr asReason(const X& given) {
@@ -215,8 +227,9 @@ public:
     using R = detail::Reaction<F, Value>;
     return chain<R>([onFulfilled, onRejected](const auto& from, const auto& to) mutable {
       if (from->status == State::Status::Rejected) {
-        Error error = detail::asError(from->reason);
-        Promise<R>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
+        detail::withError(from->reason, [&](const Error& error) {
+          Promise<R>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
+        });
       } else {
         Promise<R>::settle(to, [&]() -> decltype(auto) { return detail::react(onFulfilled, *from->value); });
       }
@@ -227,8 +240,9 @@ public:
   Promise<T> catch_(G onRejected) const {
     return chain<T>([onRejected](const auto& from, const auto& to) mutable {
       if (from->status == State::Status::Fulfilled) return to->fulfill(*from->value);
-      Error error = detail::asError(from->reason);
-      Promise<T>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
+      detail::withError(from->reason, [&](const Error& error) {
+        Promise<T>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
+      });
     });
   }
 

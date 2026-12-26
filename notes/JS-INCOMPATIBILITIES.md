@@ -68,6 +68,16 @@ This is by design.
   properties get their first values again each time. In JavaScript every time makes a class of its own, with
   statics of its own, and an object of one is not an `instanceof` the next.
 
+## `unknown`
+
+- `x as T` of an `unknown` (or an `object`) that holds something else ends the program with an error, where
+  JavaScript carries on. A plain object has to have just the properties of T, and an array just its elements:
+  check with `typeof`, `in` and `Array.isArray` where that is not known.
+- An array or a record of another type given where an `unknown[]` or a `Record<string, unknown>` is wanted is
+  copied, as is one that `Array.isArray(x)` or `x as Record<string, unknown>` makes known: what is then added
+  to it is not added to the first. The elements are the same ones.
+- `x instanceof Map` (or `Set`) answers, but does not let `x` be read as one: write `x as Map<string, number>`.
+
 ## Modules
 
 - A module cannot be used as a value (`console.log(ns)`, `Object.keys(ns)`): name what is needed

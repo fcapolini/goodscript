@@ -1686,7 +1686,7 @@ export class CppCodegen {
             initValue = this.generateExpression(stmt.initializer);
           }
         } else {
-          initValue = isOptionalType ? this.absentOf(stmt.variableType) : (needsExplicitType ? '0' : 'nullptr');
+          initValue = isOptionalType ? this.absentOf(stmt.variableType) : stmt.variableType.kind === 'object' ? 'gs::AnyObject()' : (needsExplicitType ? '0' : 'nullptr');
         }
         
         // A shared or borrowed local differs from what 'new' produces, so spell it out
@@ -2724,6 +2724,10 @@ export class CppCodegen {
         if (expr.callee.kind === 'identifier' && ['gs_readIn', 'gs_findIn', 'gs_throwing', 'gs_givingNothing'].includes(expr.callee.name)) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
           return `gs::${expr.callee.name.slice(3)}<${element}>(${expr.arguments.map(a => this.generateExpression(a)).join(', ')})`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_isTypeof') {
+          const [held, word] = expr.arguments;
+          return `${this.generateExpression(held)}.isTypeof(${JSON.stringify((word as IRLiteral).value)})`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_never') {
           return `(${this.generateExpression(expr.arguments[0])}, gs::never<${this.generateCppType(expr.callee.typeArgs![0])}>())`;
@@ -3917,7 +3921,7 @@ export class CppCodegen {
     // A shared parameter is copied into its cell under its own name
     // (a lambda's parameter nothing is known of, such as `_` in Array.from({ length }, (_, i) => i))
     const type = this.generateCppType(param.type);
-    if (!param.settled && this.quiet?.isBorrowed(param)) return `const ${type}& ${name}`;
+    if (param.caught && !param.cell || !param.settled && this.quiet?.isBorrowed(param)) return `const ${type}& ${name}`;
     return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
   }
 
@@ -4145,6 +4149,9 @@ export class CppCodegen {
         if (stmt.initializer) {
           this.preScanExpression(stmt.initializer);
         }
+        break;
+      case 'assignment':
+        this.preScanExpression(stmt.value);
         break;
       case 'expressionStatement':
       case 'throw':
