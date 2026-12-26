@@ -6,6 +6,8 @@
  */
 
 import ts from 'typescript';
+import { givenByFields } from './given-types.js';
+import { isSpread } from './joined-literals.js';
 
 /** A name made to tell two apart, which `shownName` takes back to the one written */
 export const renamedTo = (name: string, n: number): string => `${name}__gs${n}`;
@@ -352,6 +354,40 @@ function mentionsThis(member: ts.Node): boolean {
   return found;
 }
 
+/** What a literal could be instead of where it is: the other items of its list, the other side of `c ? a : b`, what else is returned */
+function alternativesAround(node: ts.Expression, checker: ts.TypeChecker): ts.Type[] {
+  const found: ts.Type[] = [];
+  const add = (type: ts.Type | undefined): void => {
+    if (type) found.push(...(type.isUnion() ? type.types : [type]));
+  };
+  // (what is held at the same place of a list is reached through the types of the lists around it)
+  let depth = 0;
+  const inside = (type: ts.Type | undefined): ts.Type[] => {
+    let types = type ? [type] : [];
+    for (let i = 0; i < depth; i++) {
+      types = types.flatMap(t => (t.isUnion() ? t.types : [t]).filter(u => checker.isArrayType(u))
+        .flatMap(u => [...checker.getTypeArguments(u as ts.TypeReference)]));
+    }
+    return types;
+  };
+  for (let at: ts.Node = node; ; at = at.parent) {
+    const parent = at.parent;
+    if (ts.isArrayLiteralExpression(parent)) {
+      depth++;
+      inside(checker.getTypeAtLocation(parent)).forEach(add);
+    } else if (ts.isConditionalExpression(parent) && at !== parent.condition ||
+        ts.isBinaryExpression(parent) && (parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+      inside(checker.getTypeAtLocation(parent)).forEach(add);
+    } else if (ts.isReturnStatement(parent) || ts.isArrowFunction(parent) && parent.body === at) {
+      const around = ts.findAncestor(parent, ts.isFunctionLike);
+      const signature = around && checker.getSignatureFromDeclaration(around);
+      const given = signature?.getReturnType();
+      inside(given && (checker.getAwaitedType(given) ?? given)).forEach(add);
+      return found;
+    } else if (!ts.isParenthesizedExpression(parent)) return found;
+  }
+}
+
 /**
  * A plain object is a value, so one of a type that holds itself (a tree, a list of links) would
  * have no size. Such a type is held by reference instead, as JavaScript holds every object:
@@ -428,6 +464,12 @@ export function referenceObjectEdits(program: ts.Program): { edits: Map<string, 
 
   // the object types made classes of, for the literals that nothing names one for
   const shapes: ts.Type[] = [];
+  const genericShapes: Array<{ name: string; type: ts.Type; params: ts.Type[] }> = [];
+  const isShape = (node: ts.InterfaceDeclaration | ts.TypeAliasDeclaration): void => {
+    const type = checker.getTypeAtLocation(node.name);
+    if (!node.typeParameters) shapes.push(type);
+    else genericShapes.push({ name: node.name.text, type, params: node.typeParameters.map(p => checker.getTypeAtLocation(p)) });
+  };
   let made = 0;
   for (const file of files) {
     const found: Array<[number, number, string]> = [];
@@ -440,7 +482,7 @@ export function referenceObjectEdits(program: ts.Program): { edits: Map<string, 
           if (body) {
             replace(node, `${exported(node)}class ${node.name.text}${parameters(node.typeParameters)} ${body}`);
             names.add(node.name.text);
-            if (!node.typeParameters) shapes.push(checker.getTypeAtLocation(node.name));
+            isShape(node);
           }
         }
       } else if (ts.isTypeAliasDeclaration(node) && holdsItself(checker.getTypeAtLocation(node.name))) {
@@ -450,7 +492,7 @@ export function referenceObjectEdits(program: ts.Program): { edits: Map<string, 
           if (body) {
             replace(node, `${exported(node)}class ${node.name.text}${parameters(node.typeParameters)} ${body}`);
             names.add(node.name.text);
-            if (!node.typeParameters) shapes.push(checker.getTypeAtLocation(node.name));
+            isShape(node);
           }
         } else if (ts.isUnionTypeNode(written) && !node.typeParameters) {
           // type Expr = { kind: 'num'; v: number } | { kind: 'add'; l: Expr; r: Expr }
@@ -486,24 +528,49 @@ export function referenceObjectEdits(program: ts.Program): { edits: Map<string, 
       }
     };
     files.forEach(uses);
+    // [n, { v: 2, next: n }]: the one beside it says which it is, and which of a generic type
+    const beside = (node: ts.ObjectLiteralExpression): ts.Type | undefined => {
+      const literal = checker.getTypeAtLocation(node);
+      const properties = literal.getProperties();
+      return alternativesAround(node, checker).find(type =>
+        !!type.symbol && names.has(type.aliasSymbol?.name ?? type.symbol.name) &&
+        properties.every(p => !!type.getProperty(p.name)) && checker.isTypeAssignableTo(literal, type));
+    };
     const copies = (node: ts.Node): void => {
       ts.forEachChild(node, copies);
-      if (!ts.isObjectLiteralExpression(node) || checker.getContextualType(node)) return;
-      const made = checker.getTypeAtLocation(node).getProperties();
+      if (!ts.isObjectLiteralExpression(node)) return;
+      const say = (type: string): void => {
+        found.push([node.getStart(), node.getStart(), '('], [node.getEnd(), node.getEnd(), ` as ${type})`]);
+      };
+      const written = (type: ts.Type): string => checker.typeToString(type, node, ts.TypeFormatFlags.NoTruncation);
+      const contextual = checker.getContextualType(node);
+      // (the U of `map<U>` is what it will be given: this literal, or it has been found to be)
+      const isFree = !contextual || !isSpread(node) && (contextual.symbol?.declarations?.[0] === node ||
+        !!(contextual.flags & ts.TypeFlags.TypeParameter) && !contextual.getConstraint());
+      if (!isFree) {
+        // (the `any` of console.log says nothing)
+        const alike = contextual.flags & ts.TypeFlags.Any && !isSpread(node) ? beside(node) : undefined;
+        if (alike) say(written(alike));
+        return;
+      }
+      const literal = checker.getTypeAtLocation(node);
+      const made = literal.getProperties();
       const spread = node.properties.filter(ts.isSpreadAssignment)
         .map(p => checker.getNonNullableType(checker.getTypeAtLocation(p.expression)))
         .find(t => t.symbol?.declarations?.some(d => ts.isInterfaceDeclaration(d) || ts.isTypeLiteralNode(d)) &&
           names.has(t.aliasSymbol?.name ?? t.symbol.name) && made.every(p => !!t.getProperty(p.name)));
-      const from = spread ?? kept.get(node) ?? shapes.find(shape => {
-        const literal = checker.getTypeAtLocation(node);
-        return made.every(p => !!shape.getProperty(p.name)) &&
-          shape.getProperties().every(p => p.flags & ts.SymbolFlags.Optional || made.some(m => m.name === p.name)) &&
-          made.some(p => held(checker.getTypeOfSymbol(shape.getProperty(p.name)!)).length > 0) &&
-          checker.isTypeAssignableTo(literal, shape);
-      });
-      if (!from) return;
-      const written = checker.typeToString(from, node, ts.TypeFormatFlags.NoTruncation);
-      found.push([node.getStart(), node.getStart(), '('], [node.getEnd(), node.getEnd(), ` as ${written})`]);
+      const alike = (shape: ts.Type): boolean => made.every(p => !!shape.getProperty(p.name)) &&
+        shape.getProperties().every(p => p.flags & ts.SymbolFlags.Optional || made.some(m => m.name === p.name)) &&
+        made.some(p => held(checker.getTypeOfSymbol(shape.getProperty(p.name)!)).length > 0);
+      const from = spread ?? kept.get(node) ?? beside(node) ??
+        shapes.find(shape => alike(shape) && checker.isTypeAssignableTo(literal, shape));
+      if (from) return say(written(from));
+      // (`tail: undefined` is printed, which a tail that may be left out is not)
+      if (made.some(p => checker.getTypeOfSymbol(p).flags & ts.TypeFlags.Undefined)) return;
+      for (const { name, type, params } of genericShapes) {
+        const given = alike(type) ? givenByFields(type, params, literal, node, checker) : undefined;
+        if (given) return say(`${name}<${given.map(written).join(', ')}>`);
+      }
     };
     copies(file);
     // (the classes of a union's members go before it, all at one place)
