@@ -12,12 +12,23 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <typeinfo>
+#include <variant>
 
 namespace gs {
 
 namespace object_detail {
+/** Can two of them be compared? (C++ says so of any tuple, and fails when what one holds cannot be) */
+template<typename T>
+struct Comparable : std::bool_constant<requires(const T& a) { { a == a } -> std::convertible_to<bool>; }> {};
+template<typename... Ts> struct Comparable<std::tuple<Ts...>> : std::bool_constant<(Comparable<Ts>::value && ...)> {};
+template<typename... Ts> struct Comparable<std::variant<Ts...>> : std::bool_constant<(Comparable<Ts>::value && ...)> {};
+template<typename... Ts> struct Comparable<Union<Ts...>> : Comparable<std::variant<Ts...>> {};
+template<typename T> struct Comparable<std::optional<T>> : Comparable<T> {};
+template<typename T> constexpr bool comparable = Comparable<T>::value;
+
 template<typename T> struct IsOptional : std::false_type {};
 template<typename T> struct IsOptional<std::optional<T>> : std::true_type {};
 template<typename T> struct IsShared : std::false_type {};
@@ -171,7 +182,7 @@ class AnyObject {
       if (other.type != &tag<T>) return false;
       const auto* box = static_cast<const Box*>(&other);
       // a handle says whether it is the same one; a plain struct is the one that was put in
-      if constexpr (requires(const T& a) { { a == a } -> std::convertible_to<bool>; }) return value == box->value;
+      if constexpr (object_detail::comparable<T>) return value == box->value;
       else return this == box;
     }
     std::size_t hash() const override {
