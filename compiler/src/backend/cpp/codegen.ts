@@ -845,8 +845,9 @@ export class CppCodegen {
     }
     for (const field of cls.fields) {
       if (inherited.has(field.name)) continue;
-      // A constructor body may assign a readonly field, which rules out const
-      const constMod = field.isReadonly && !related && !this.hasStatementBody(cls) ? 'const ' : '';
+      // A constructor body may assign a readonly field, which rules out const. And what a readonly field
+      // refers to can change (`const Job* next` would be of a Job that cannot)
+      const constMod = field.isReadonly && field.type.kind === 'primitive' && !related && !this.hasStatementBody(cls) ? 'const ' : '';
       // Without a value of its own, a field must still not start as garbage
       const init = related || field.isOptional || this.isNullableReference(field.type) ? '{}' : '';
       this.emit(`${constMod}${this.generateCppType(field.type)} ${this.fieldName(field.name)}${init};`);
