@@ -65,15 +65,6 @@
 
 namespace gs {
 
-// Global functions (parseInt and parseFloat are in shared/number.hpp)
-inline bool isNaN(double value) {
-  return std::isnan(value);
-}
-
-inline bool isFinite(double value) {
-  return std::isfinite(value);
-}
-
 // Type name helpers for runtime typeof checks
 template<typename T>
 inline String type_name(const T& value) {

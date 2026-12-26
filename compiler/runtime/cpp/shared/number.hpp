@@ -251,6 +251,10 @@ inline double toNumber(bool value) { return value ? 1 : 0; }
 template<typename T>
 inline bool toBoolean(const T& value) { return truthy(value); }
 
+/** The global functions, which are given numbers: TypeScript takes nothing else */
+inline bool isNaN(double value) { return std::isnan(value); }
+inline bool isFinite(double value) { return std::isfinite(value); }
+
 /** parseInt as JavaScript has it: leading space and a sign, then digits for as long as they last; NaN if none */
 inline double parseInt(const String& text, int radix = 0) {
   std::string s = text.toUtf8();

@@ -150,6 +150,17 @@ private:
     return plain ? name : quoted(name);
   }
 
+  /** Is it a number or a bigint, whatever else its type allows? A list of nothing but those lines up on the right */
+  template<typename T>
+  static bool isNumber(const T& value) {
+    if constexpr (std::is_arithmetic_v<T>) return !std::is_same_v<T, bool>;
+    else if constexpr (std::is_same_v<T, BigInt>) return true;
+    else if constexpr (requires { value.isTypeof("number"); }) return value.isTypeof("number") || value.isTypeof("bigint");
+    else if constexpr (requires { value.has_value(); *value; }) return value.has_value() && isNumber(*value);
+    else if constexpr (requires { value.valueless_by_exception(); value.index(); }) return std::visit([](const auto& held) { return isNumber(held); }, value);
+    else return false;
+  }
+
   template<typename S, typename A>
   std::string list(const A& array, int depth) {
     int length = static_cast<int>(array.length());
@@ -162,7 +173,7 @@ private:
     bool numbers = true;
     for (int i = 0; i < length && i < 100; ++i) {
       auto element = array.get_or_default(i);
-      numbers = numbers && std::is_arithmetic_v<decltype(element)> && !std::is_same_v<decltype(element), bool>;
+      numbers = numbers && isNumber(element);
       indent_ += 2;
       out.push_back(value<HeldBy<0, S>>(element, depth + 1));
       indent_ -= 2;

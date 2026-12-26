@@ -28,7 +28,7 @@ const PLAIN = new Set([
 
 /** Functions and classes of the runtime that call nothing, given numbers, strings and booleans */
 const STATICS = new Set(['Math', 'Number', 'String', 'Date', 'console']);
-const FUNCTIONS = new Set(['Number', 'String', 'Boolean', 'BigInt', 'parseInt', 'parseFloat', 'isNaN', 'isFinite']);
+const FUNCTIONS = new Set(['Number', 'String', 'Boolean', 'BigInt', 'gs::parseInt', 'gs::parseFloat', 'gs::isNaN', 'gs::isFinite']);
 /** (what a value of several types is found to be) */
 const TESTS = new Set(['gs_is', 'gs_as', 'gs_narrow', 'gs_cast', 'gs_refine', 'gs_readIn', 'gs_findIn', 'gs::missingIn',
   'gs::shown', 'gs::absentIn', 'gs::keysOf', 'gs::valuesOf', 'gs::entriesOf']);

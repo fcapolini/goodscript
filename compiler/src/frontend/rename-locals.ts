@@ -138,6 +138,20 @@ export function localClassRenames(program: ts.Program): Map<string, Array<[numbe
     visit(file);
   }
 
+  // count[k]! += 1 and count[k]!++ write where they would without the !, which is only for TypeScript
+  for (const file of files) {
+    const visit = (node: ts.Node): void => {
+      const target = ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          node.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? node.left
+        : (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+          (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) ? node.operand : undefined;
+      if (target && ts.isNonNullExpression(target) && ts.isElementAccessExpression(target.expression)) {
+        edits.set(file.fileName, [...edits.get(file.fileName) ?? [], [target.expression.getEnd(), target.getEnd(), '']]);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+  }
   // A private name (#x) is a name like any other once the # is gone
   for (const file of files) {
     const visit = (node: ts.Node): void => {

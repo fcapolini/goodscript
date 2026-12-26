@@ -14,6 +14,8 @@ import { isSpread, joinedLiterals, type Joined } from './joined-literals.js';
 import { ChangedObjects } from '../ir/changed-objects.js';
 import { nameTypeParamsApart } from './own-type-params.js';
 import { givenTypes, withGiven } from './given-types.js';
+import { sizedArrayEdits } from './sized-arrays.js';
+import { NothingFinder } from './which-nothing.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
@@ -120,6 +122,9 @@ function optionalOf(type: IRType): IRType {
 function defaultedName(name: string): string {
   return `${name}_given`;
 }
+
+/** Functions of the runtime that C++ finds only by their full name, given a number or as a value */
+const GLOBAL_FUNCTIONS = new Set(['isNaN', 'isFinite', 'parseInt', 'parseFloat']);
 
 /** A type the checker could not work out, which says nothing about absence */
 /** The types of which `typeof` gives each word */
@@ -332,6 +337,7 @@ export class IRLowering {
   private currentFunctionIsAsync = false;
   private ownershipLookup: DeclaredOwnership | undefined;
   private nominalInterfaces = new Set<ts.InterfaceDeclaration>();
+  private nothingFinder!: NothingFinder;
   /** Names of the program's classes (a browser type may share one) */
   private programClassNames = new Set<string>();
 
@@ -346,7 +352,8 @@ export class IRLowering {
     // Several files are joined into one module, which the passes below then take as they find it
     const bundle = bundleModules(original);
     this.segments = bundle.segments;
-    const unclashed = withLocalClassesRenamed(bundle.program);
+    const named = withLocalClassesRenamed(bundle.program);
+    const unclashed = withEdits(named, sizedArrayEdits(named));
     // (in this order: what is found to be a record is then read as one)
     const keyed = withEdits(unclashed, finiteRecordEdits(unclashed));
     const references = referenceObjectEdits(keyed);
@@ -360,6 +367,7 @@ export class IRLowering {
     const options = program.getCompilerOptions();
     this.strictNulls = options.strictNullChecks ?? options.strict ?? false;
     this.ownershipLookup = undefined;
+    this.nothingFinder = new NothingFinder(this.typeChecker, declared => this.classesBelow(declared));
     this.programClassNames = new Set();
     this.findNominalInterfaces(program);
     this.joined = joinedLiterals(program);
@@ -2784,12 +2792,6 @@ export class IRLowering {
     return isOptionalType(type) || type.kind === 'union' && this.isVariantUnion(type) && type.types.some(isAbsentType);
   }
 
-  /** Is an absent value here null, by its type, and never undefined? */
-  private isAbsentAsNull(type: ts.Type): boolean {
-    const has = (flag: ts.TypeFlags) => (type.isUnion() ? type.types : [type]).some(t => t.flags & flag);
-    return has(ts.TypeFlags.Null) && !has(ts.TypeFlags.Undefined);
-  }
-
   /** What nothing is written as in a value of the type, and in what it holds */
   private nothingOf(type: ts.Type, depth = 0): Nothing | undefined {
     if (depth > 4 || type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
@@ -2811,6 +2813,15 @@ export class IRLowering {
     return own || of ? { ...(own && { own }), ...(of && { of }) } : undefined;
   }
 
+  /** The same of an expression, whose function may say what a type that allows both does not */
+  private nothingAt(node: ts.Expression, type: ts.Type): Nothing | undefined {
+    const nothing = this.nothingOf(type);
+    if (nothing?.own || !type.isUnion()) return nothing;
+    const has = (flag: ts.TypeFlags) => type.types.some(t => t.flags & flag);
+    const own = has(ts.TypeFlags.Null) && has(ts.TypeFlags.Undefined) ? this.nothingFinder.find(node) : undefined;
+    return own ? { ...nothing, own } : nothing;
+  }
+
   /** The same for a field: only where it is not what a field says anyway */
   private nothingField(type: ts.Type, optional: boolean): { nothing?: Nothing } {
     const nothing = this.nothingOf(type);
@@ -2824,7 +2835,7 @@ export class IRLowering {
     if (listed) value = listed.value;
     // (r.value, where next() gave r, is undefined at the end. Whether it is done is always there)
     const step = this.stepHeld(node);
-    const nothing = listed?.nothing ?? this.nothingOf(type) ??
+    const nothing = listed?.nothing ?? this.nothingAt(node, type) ??
       (step && step.kind !== 'primitive' ? { own: 'undefined' as const } : undefined);
     // (a null written out says so by itself)
     if (!nothing || value.kind === 'literal' && (value.value !== null || nothing.own === 'null')) return value;
@@ -2851,7 +2862,7 @@ export class IRLowering {
     const { element } = value.type;
     if (!isOptionalType(element) || node.elements.some(e => ts.isSpreadElement(e) || ts.isOmittedExpression(e))) return undefined;
     const of = node.elements.map(e => {
-      const nothing = this.nothingOf(this.typeChecker.getTypeAtLocation(e));
+      const nothing = this.nothingAt(e, this.typeChecker.getTypeAtLocation(e));
       // (an element that is read may not be there at all)
       return ts.isElementAccessExpression(e) && nothing?.own === 'null' ? undefined : nothing;
     });
@@ -2933,7 +2944,7 @@ export class IRLowering {
       }
     }
 
-    const own = this.nothingOf(type)?.own;
+    const own = this.nothingAt(node, type)?.own;
     if (own === 'null' && this.isOptionalValue(value.type) && isSimple(value.type)) return call('gs::orNull', [value]);
     // An object or a container made into text
     if (asText && own && !isSimple(value.type) && this.hasText(value.type) && !isAbsentType(value.type)) {
@@ -3568,7 +3579,7 @@ export class IRLowering {
         return expr.call(callee, [operand], types.string());
       }
       // (null is an object, which a value that is not there cannot tell from undefined)
-      if (this.isOptionalValue(operand.type) && this.isAbsentAsNull(type)) {
+      if (this.isOptionalValue(operand.type) && this.nothingAt(node.expression, type)?.own === 'null') {
         const callee = expr.variable('gs::typeOfOrNull', 0, types.function([operand.type], types.string()));
         return expr.call(callee, [operand], types.string());
       }
@@ -3641,6 +3652,10 @@ export class IRLowering {
 
       const generic = this.genericValue(node, sourceFile);
       if (generic) return generic;
+
+      if (GLOBAL_FUNCTIONS.has(name) && this.symbolOf(node)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+        return expr.variable(`gs::${name}`, 0, this.inferType(node));
+      }
 
       // Look up type from declared variables first (handles custom types like integer)
       // Fall back to TypeScript type checker if not found
@@ -3865,6 +3880,13 @@ export class IRLowering {
       if (this.isCharacterRead(node)) {
         const charAt = expr.fieldAccess(object, 'charAt', types.function([index.type], types.string()), false);
         return expr.call(charAt, [index], types.string());
+      }
+      // An element that may be nothing, where TypeScript knows that it is there: if (xs[i] !== undefined) f(xs[i])
+      const held = object.type.kind === 'array' ? object.type.element : undefined;
+      if (this.strictNulls && held && isOptionalType(held) && !isOptionalType(type) && !isWritten(node) && !isAssignedOrTested(node)) {
+        const here = this.typeChecker.getTypeAtLocation(node);
+        const element = expr.index(object, index, held);
+        return isUnknown(here) || this.mayBeAbsent(here) || here.flags & ts.TypeFlags.Never ? element : this.unwrap(element);
       }
       return expr.index(object, index, type);
     }
@@ -4287,17 +4309,24 @@ export class IRLowering {
     const name = this.freshName();
     this.declaredVariables.set(name, indexValue.type);
     const index = expr.variable(name, 0, indexValue.type);
-    const elementType = this.inferType(target);
+    const elementType = presentType(this.inferType(target));
     const element = expr.index(object, index, elementType);
+    const read = this.readWritten(element);
     const right = value ?? this.lowerExpr((node as ts.BinaryExpression).right, sourceFile);
-    const updated = expr.binary(op!, element, right, elementType);
+    const updated = expr.binary(op!, read, right, elementType);
     return {
       pre: stmts.variableDeclaration(name, indexValue.type, this.convertExprToExpression(indexValue), false),
-      element,
+      element: read,
       elementType,
       postfix,
       assign: stmts.expressionStatement(this.convertExprToExpression(expr.binary(BinaryOp.Assign, element, updated, elementType))),
     };
+  }
+
+  /** What is read from the target of `+=`: there is a number, or a string, where the array may hold nothing as well */
+  private readWritten(target: IRExpr): IRExpr {
+    const held = target.kind === 'index' && target.object.type.kind === 'array' ? target.object.type.element : undefined;
+    return this.strictNulls && held && isOptionalType(held) ? this.unwrap({ ...target, type: held } as IRExpr) : target;
   }
 
   /** As statements */
@@ -5189,7 +5218,7 @@ export class IRLowering {
       }
       const target = this.lowerExpr(node.left, sourceFile);
       const value = expr.binary(
-        compound, target, this.lowerExpr(node.right, sourceFile), target.type
+        compound, this.readWritten(target), this.lowerExpr(node.right, sourceFile), target.type
       );
       return expr.binary(BinaryOp.Assign, target, value, target.type);
     }
@@ -5232,7 +5261,12 @@ export class IRLowering {
       this.checkHeldAlike(node, left.object.type, right.type, sourceFile);
     }
 
-    return expr.binary(op, left, right, type);
+    const result = expr.binary(op, left, right, type);
+    if (op !== BinaryOp.Assign || !this.strictNulls || isNull || !this.isValueWanted(node)) return result;
+    // (x = 5 is 5, also where x may hold nothing)
+    const held = left.kind === 'index' && left.object.type.kind === 'array' ? left.object.type.element : left.type;
+    return isOptionalType(held) && !isOptionalType(right.type) && !isAbsentType(right.type)
+      ? this.unwrap({ ...result, type: held } as IRExpr) : result;
   }
 
   /**
@@ -5251,6 +5285,18 @@ export class IRLowering {
     if (!containers.types.every(c => isAbsentType(c) || holds(c))) {
       this.unsupported(node, sourceFile, 'the value written has to be of the same type in each of the types this may be: find out which it is first');
     }
+  }
+
+  /** Is something made of the value of an expression, rather than only what it does? */
+  private isValueWanted(node: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+    const { parent } = node;
+    if (ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)) return false;
+    if (ts.isForStatement(parent)) return parent.condition === node;
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.CommaToken) return parent.right === node && this.isValueWanted(parent);
+    // (() => (x = 5) may be given where nothing is wanted back)
+    const wanted = ts.isArrowFunction(parent) && parent.body === node ? this.typeChecker.getContextualType(parent)?.getCallSignatures()[0] : undefined;
+    return !wanted || !(wanted.getReturnType().flags & ts.TypeFlags.Void);
   }
 
   private lowerUnaryExpr(node: ts.PrefixUnaryExpression, sourceFile: ts.SourceFile): IRExpr {
@@ -5961,7 +6007,12 @@ export class IRLowering {
     length: ts.Expression, type: IRType, sourceFile: ts.SourceFile, made?: ts.Expression
   ): IRExpr {
     if (type.kind !== 'array' || (type.element.kind === 'primitive' && type.element.type === PrimitiveType.Void)) {
-      this.unsupported(made ?? length, sourceFile, 'say what the array holds: new Array<number>(n), or fill() it');
+      const filled = made && ts.isPropertyAccessExpression(made.parent) && made.parent.name.text === 'fill' && ts.isCallExpression(made.parent.parent)
+        ? made.parent.parent.arguments[0] : undefined;
+      const nothing = filled && isAbsentType(this.inferType(filled)) ? filled.getText(sourceFile) : undefined;
+      this.unsupported(made ?? length, sourceFile, nothing
+        ? `an array filled with ${nothing} has to be declared as one that may hold it: (number | ${nothing})[]`
+        : 'say what the array holds: new Array<number>(n), or fill() it');
     }
     const count = this.lowerExpr(length, sourceFile);
     const callee = { ...expr.variable('gs_newArray', 0, types.function([count.type], type)), typeArgs: [type.element] };

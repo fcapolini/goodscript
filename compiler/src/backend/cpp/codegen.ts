@@ -2638,7 +2638,8 @@ export class CppCodegen {
           }
           if (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type)) {
             // A std::optional. b is only evaluated when it is needed
-            // where b may be absent too, a is kept as it is held
+            // where b may be absent too, a is kept as it is held, and is all there is to it if b always is
+            if (expr.right.kind === 'literal' && expr.right.value === null) return left;
             const optional = this.isOptionalField(expr.right) || this.isUnionWithNull(expr.right.type);
             const maybe = !!expr.left.type && this.generateCppType(expr.left.type).startsWith('gs::Maybe<');
             const simple = !optional && !maybe && (expr.right.kind === 'literal' || expr.right.kind === 'identifier');

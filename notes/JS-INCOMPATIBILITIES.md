@@ -17,7 +17,9 @@ This is by design.
 - What nothing is printed as is taken from its type: `null` for a `T | null`, `undefined` for a
   `T | undefined`. So it can be the other one than in Node where the type does not say:
   - a type that allows both (`T | null | undefined`), also in an array: `const xs = [null, undefined]`
-    prints the same for each. `console.log([f(), g()])` goes by the type of each element;
+    prints the same for each. `console.log([f(), g()])` goes by the type of each element. Of a function
+    of the program's own the `return` statements are read: one that only ever gives `null` prints as that,
+    but one that may give either, or is called through an interface, prints `undefined` for both;
   - one shape of object used in a program both with a `T | null` and with a `T | undefined` field;
   - values TypeScript calls `any`, such as those `Object.values` lists of some objects;
   - a value typed `T | null` that in fact holds `undefined`, such as an element past the end that was
@@ -36,6 +38,12 @@ This is by design.
   given fewer: after `const f: (...n: number[]) => string = (a, b) => ...`, `f(1)` has `0` for `b`.
 - `Array(n)`, `Array.from({ length: n })` and an array made longer by `xs.length = n` hold the default
   value of their type where JavaScript leaves `undefined`.
+- Where nothing says what `Array(n)` holds, it is worked out from what the program puts there. It then holds
+  `undefined` at first if the program asks for that somewhere (`xs[i] === undefined`, `xs[i] ?? 0`, `!xs[i]`),
+  and the default of its type if it never does. An array that nothing is put into is refused, as is a
+  `number[]` filled with `undefined`.
+- What `Array(n)` was not given yet is an element like any other: `map`, `forEach` and `filter` call their
+  function for it too, where JavaScript passes over it, and it prints as what it holds, not as `<1 empty item>`.
 - A group of a regular expression that did not take part in a match reads as `""`, not `undefined`.
 - After `if (x !== null)`, TypeScript takes `x` to be there even past a call that sets it to `null`
   again. `x?.n` then reads as `0` (or `""`), where Node gives `undefined`. (`x?.n ?? other` does
