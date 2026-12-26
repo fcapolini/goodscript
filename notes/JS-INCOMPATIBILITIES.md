@@ -72,8 +72,6 @@ This is by design.
 - A class held as a value (`{ P }`, `new () => Shape`) has its name and its static members, and no
   `prototype`. `console.log` writes it as `[class P]`, without the static properties Node lists after that,
   and as text it is `class P { }`, not its source.
-- An error cannot be made from a variable that holds its class: `new E('x')`, with an `E` of type
-  `new (m: string) => Error`, does not compile. `e instanceof E` and `E.name` do.
 
 ## `unknown`
 

@@ -834,12 +834,6 @@ export class IRLowering {
     return type.kind === 'function' ? { ...type, makes: true } : undefined;
   }
 
-  /** Does it make an error of the language's, or an error of whichever class? */
-  private makesError(type: IRType & { kind: 'function' }): boolean {
-    const made = type.returnType;
-    return made.kind === 'class' && ERROR_CLASSES.has(made.name) && !this.programClassNames.has(made.name);
-  }
-
   private makerParameters(signature: ts.Signature): ts.Symbol[] {
     return signature.declaration?.getSourceFile().isDeclarationFile ? signature.getParameters().slice(0, 1) : signature.getParameters();
   }
@@ -887,8 +881,7 @@ export class IRLowering {
       declaration ? expr.literal(shownName(base ?? ''), types.string()) : expr.literal(null, types.void()),
     ];
     const callee = { ...expr.variable('gs_class', 0, types.function([], type)), typeArgs: [type, instance] } as IRExpr;
-    // (nor is one of an error made, which is held by value: it would be cut down to what is wanted)
-    if (declaration?.modifiers?.some(m => m.kind === ts.SyntaxKind.AbstractKeyword) || this.makesError(type)) return expr.call(callee, named, type);
+    if (declaration?.modifiers?.some(m => m.kind === ts.SyntaxKind.AbstractKeyword)) return expr.call(callee, named, type);
 
     // (a) => new A(a), with the parameters that are given
     const given = this.makerParameters(signature);
@@ -900,6 +893,7 @@ export class IRLowering {
     const taken = (i: number): IRType => {
       const said = this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbolAtLocation(given[i], node));
       if (signature.typeParameters?.length) return type.params[i];
+      if (!declaration) return wanted && spread === undefined ? type.params[i] : optionalOf(types.string());
       return written[i].questionToken || written[i].initializer ? optionalOf(said) : said;
     };
     const params: IRParam[] = [];
@@ -910,7 +904,12 @@ export class IRLowering {
       return expr.variable(name, 0, type);
     };
     for (let i = 0; i < fixed; i++) {
-      if (spread !== undefined || i < count) args.push(take(taken(i)));
+      if (spread !== undefined || i < count) {
+        const arg = take(taken(i));
+        // (the message of an error of the language's is '' where there is none)
+        args.push(declaration || !isOptionalType(arg.type) ? arg
+          : expr.call(expr.fieldAccess(arg, 'value_or', types.function([types.string()], types.string()), false), [expr.literal('', types.string())], types.string()));
+      }
       else if (restAt >= 0) args.push(expr.variable('{}', 0, types.void()));
     }
     if (restAt >= 0) {
@@ -3857,7 +3856,6 @@ export class IRLowering {
         const holder = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
         const makes = this.makesType(holder);
         if (makes) {
-          if (this.makesError(makes)) this.unsupported(node, sourceFile, 'an error cannot be made from a variable that holds its class yet: write the name of the class');
           const callee = this.lowerExpr(node.expression, sourceFile);
           const args = this.lowerCallArguments(node, sourceFile);
           const type = this.inferType(node);
