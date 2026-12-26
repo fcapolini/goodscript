@@ -6,7 +6,7 @@
 
 import ts from 'typescript';
 import { bundleModules, type Segment } from './bundle.js';
-import { finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, recordValue, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
+import { shownName, finiteRecordEdits, referenceObjectEdits, objectClassEdits, recordReadEdits, recordSpreadEdits, recordValue, saysWhatItIs, withEdits, withLocalClassesRenamed } from './rename-locals.js';
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import { declareAhead } from './declare-ahead.js';
@@ -776,6 +776,28 @@ export class IRLowering {
       initStatements: initStatements.length > 0 ? initStatements : undefined,
       globals: globals.length > 0 ? globals : undefined,
     };
+  }
+
+  /** The class whose name `A.name` is, unless that is a static property of its own */
+  private classNamed(node: ts.PropertyAccessExpression, sourceFile: ts.SourceFile): string | undefined {
+    const property = this.typeChecker.getSymbolAtLocation(node.name);
+    if (!property?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) return undefined;
+    if (node.expression.kind === ts.SyntaxKind.ThisKeyword) {
+      const cls = this.typeChecker.getTypeAtLocation(node.expression).symbol;
+      const isStatic = this.typeChecker.getTypeAtLocation(node.expression).getConstructSignatures().length > 0;
+      if (!isStatic || !cls) return undefined;
+      // (in a static method, `this` is the class it is called on, which may be one derived from this)
+      const derives = (n: ts.Node): boolean => ts.isHeritageClause(n) && n.token === ts.SyntaxKind.ExtendsKeyword &&
+        n.types.some(t => this.typeChecker.getSymbolAtLocation(t.expression) === cls) || !!ts.forEachChild(n, derives);
+      if (derives(sourceFile)) this.unsupported(node, sourceFile, 'which class `this` is in a static method is not known where others extend it: write the name of the class');
+      return cls.name;
+    }
+    const written = this.namespaceMember(node.expression) ?? node.expression;
+    if (!ts.isIdentifier(written)) return undefined;
+    const symbol = this.symbolOf(written);
+    const isClass = symbol?.declarations?.some(d => ts.isClassDeclaration(d) ||
+      d.getSourceFile().isDeclarationFile && this.typeChecker.getTypeAtLocation(written).getConstructSignatures().length > 0);
+    return isClass ? written.text : undefined;
   }
 
   /** Classes declared inside functions, which the module declares */
@@ -3287,6 +3309,9 @@ export class IRLowering {
       // m.groups.year, m.groups!.year and m.groups?.year: a group by the name the pattern gave it
       const named = this.matchGroup(node, node.name.text, sourceFile);
       if (named) return named;
+      // A.name: what the program calls the class (unless it has a static property of the name)
+      const className = node.name.text === 'name' ? this.classNamed(node, sourceFile) : undefined;
+      if (className) return expr.literal(shownName(className), types.string());
       // x.constructor.name: the name of the class x was made from
       if (node.name.text === 'name' && ts.isPropertyAccessExpression(node.expression) &&
           node.expression.name.text === 'constructor' &&
@@ -3552,7 +3577,9 @@ export class IRLowering {
         }
       } else {
         const contextualType = this.typeChecker.getContextualType(node);
-        type = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
+        // (where anything will do, as in console.log, it is what it is)
+        type = contextualType && !(contextualType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive))
+          ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
       }
       
       if ((type.kind === 'class' || type.kind === 'interface') && type.name !== className) {

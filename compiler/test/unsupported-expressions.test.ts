@@ -19,6 +19,7 @@ describe('Expressions the compiler cannot translate', () => {
     ['what next() sends, with no type for it', 'function* g(): Generator<number> { yield 1; } const it = g(); it.next(5);', 'say what next() sends the generator'],
     ['next() of an async generator', 'async function* g(): AsyncGenerator<number> { yield 1; } g().next();', 'read it with for await'],
     ['next() of what a map gives', 'const m = new Map([[1, 2]]); m.keys().next();', 'read this with for...of'],
+    ['this.name in a static method of a class that others extend', 'class A { static own(): string { return this.name; } } class B extends A {} console.log(B.own());', 'write the name of the class'],
     ['a class that uses a variable of the block it is in', '{ const k = 2; class A { m(): number { return k; } } console.log(new A().m()); }', 'a class in a block cannot use the variables or functions of that block'],
     ['await in a finally block of an async generator', 'async function* g(): AsyncGenerator<number> { try { yield 1; } finally { await Promise.resolve(); } }', 'await in a finally block of an async generator'],
     ['yield in a finally block of an async generator', 'async function* g(): AsyncGenerator<number> { try { yield 1; } finally { yield 2; } }', 'yield in a finally block of an async generator'],
