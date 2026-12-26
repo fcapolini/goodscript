@@ -245,12 +245,30 @@ public:
     });
   }
 
-  template<typename G>
-  Promise<T> catch_(G onRejected) const {
-    return chain<T>([onRejected](const auto& from, const auto& to) mutable {
-      if (from->status == State::Status::Fulfilled) return to->fulfill(*from->value);
+  /** W is what either side gives: `load().catch(() => null)` of a Promise<number> is one of number | null */
+  template<typename W = T, typename G>
+  Promise<W> catch_(G onRejected) const {
+    return chain<W>([onRejected](const auto& from, const auto& to) mutable {
+      if (from->status == State::Status::Fulfilled) {
+        if constexpr (std::is_same_v<W, T> || std::is_void_v<W>) return to->fulfill(*from->value);
+        else if constexpr (std::is_void_v<T>) return to->fulfill(W{});
+        else return to->fulfill(W(*from->value));
+      }
       detail::withError(from->reason, [&](const Error& error) {
-        Promise<T>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
+        Promise<W>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
+      });
+    });
+  }
+
+  /** then(f, g) where f and g give different types, W being either */
+  template<typename W, typename F, typename G>
+  Promise<W> thenEither(F onFulfilled, G onRejected) const {
+    return chain<W>([onFulfilled, onRejected](const auto& from, const auto& to) mutable {
+      if (from->status == State::Status::Fulfilled) {
+        return Promise<W>::settle(to, [&]() -> decltype(auto) { return detail::react(onFulfilled, *from->value); });
+      }
+      detail::withError(from->reason, [&](const Error& error) {
+        Promise<W>::settle(to, [&]() -> decltype(auto) { return detail::react(onRejected, error); });
       });
     });
   }
@@ -293,6 +311,10 @@ public:
       } else if constexpr (std::is_void_v<T>) {
         produce();
         state->fulfill({});
+      } else if constexpr (std::is_same_v<Given, std::nullptr_t> &&
+                           (!std::is_constructible_v<Value, std::nullptr_t> || requires(Value v) { v.has_value(); })) {
+        produce();
+        state->fulfill(Value{});  // null, for what may be a number (an optional<bool> made from it is false)
       } else {
         state->fulfill(Value(produce()));
       }

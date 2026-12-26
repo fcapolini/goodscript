@@ -3159,7 +3159,7 @@ export class CppCodegen {
         // Check the type to determine if this is a Map/Array/String or a struct field
         const objectType = expr.object.type;
         let accessExpr = expr.typeArgs?.length
-          ? `${member}<${expr.typeArgs.map((t: IRType) => this.generateCppType(t)).join(', ')}>`
+          ? `${['catch', 'thenEither'].includes(expr.member) ? 'template ' : ''}${member}<${expr.typeArgs.map((t: IRType) => this.generateCppType(t)).join(', ')}>`
           : member;
         if (member === 'size' || member === 'length') {
           // Check if the object type is a collection

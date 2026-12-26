@@ -2730,6 +2730,10 @@ export class IRLowering {
     const waitedFor = type && (type.isUnion() ? type.types : [type]).some(t => t.symbol?.name === 'PromiseLike');
     if (!waitedFor) return type ?? given;
     let settled = this.typeChecker.getAwaitedType(type) ?? given;
+    // (what the call itself gives, as `load().catch(() => { throw ... })` gives what load() does)
+    if (settled.flags & ts.TypeFlags.Never && ts.isCallExpression(maker.parent)) {
+      settled = this.typeChecker.getAwaitedType(this.typeChecker.getTypeAtLocation(maker.parent)) ?? given;
+    }
     // (what a `catch` after it gives instead: the promise it is called on has to be of the same type)
     for (let call: ts.Node = maker.parent; settled.flags & ts.TypeFlags.Never && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.parent) &&
         ['catch', 'finally'].includes(call.parent.name.text) && ts.isCallExpression(call.parent.parent);) {
@@ -5480,7 +5484,14 @@ export class IRLowering {
     const args = () => node.arguments.map(a => this.lowerExpr(a, sourceFile));
     const resultOf = (type: IRType) => type.kind === 'promise' ? type.resultType : types.void();
     if (method === 'resolve' || method === 'reject') {
-      const type = this.inferType(node);
+      let type = this.inferType(node);
+      // `bad ? Promise.reject(e) : load()`: a Promise<never>, of what the other side gives
+      let whole: ts.Node = node;
+      while (ts.isParenthesizedExpression(whole.parent) || ts.isConditionalExpression(whole.parent) && whole.parent.condition !== whole) whole = whole.parent;
+      if (method === 'reject' && whole !== node && resultOf(type).kind === 'primitive') {
+        const met = this.inferType(whole as ts.Expression);
+        if (met.kind === 'promise') type = met;
+      }
       return this.runtimeCall(method === 'resolve' ? 'gs::resolved' : 'gs::rejected',
         resultOf(type), args(), types.promise(resultOf(type)));
     }
@@ -6577,6 +6588,21 @@ export class IRLowering {
       // a generic method is called with its types spelled out, as a generic function is
       const methodTypeArgs = this.genericCallTypeArguments(node);
       if (methodTypeArgs && ['member', 'memberAccess'].includes((callee as { kind: string }).kind)) callee = { ...callee, typeArgs: methodTypeArgs } as IRExpr;
+      const promised = presentType(object.type);
+      if (promised.kind === 'promise' && (method === 'catch' || method === 'then' && args.length === 2)) {
+        const isNothing = (a: ts.Expression) => a.kind === ts.SyntaxKind.NullKeyword || ts.isIdentifier(a) && a.text === 'undefined';
+        const [first, second] = node.arguments;
+        // p.then(f, undefined) is p.then(f), and p.then(null, f) is p.catch(f)
+        if (second && isNothing(second)) return expr.call(callee, [args[0]], type);
+        const catches = method === 'catch' || isNothing(first);
+        const given = catches ? args.slice(-1) : args;
+        // p.catch(() => null) of a Promise<number> is one of number | null
+        const gives = presentType(type);
+        const either = gives.kind === 'promise' && gives.resultType.kind === 'union' &&
+          typeKey(gives.resultType) !== typeKey(promised.resultType) ? { typeArgs: [gives.resultType] } : undefined;
+        const name = catches ? 'catch' : either ? 'thenEither' : 'then';
+        return expr.call({ ...expr.fieldAccess(object, name, memberType, optional), ...either } as IRExpr, given, type);
+      }
       return expr.call(callee, args, type);
     }
     
@@ -7232,6 +7258,12 @@ export class IRLowering {
       }
     }
     
+    // `load().catch(() => [])` is a number[] | never[]
+    if (tsType.isUnion() && tsType.types.length === 2 && tsType.types.every(t => this.typeChecker.isArrayType(t))) {
+      const holding = tsType.types.filter(t => !((this.typeChecker.getTypeArguments(t as ts.TypeReference)[0]?.flags ?? 0) & ts.TypeFlags.Never));
+      if (holding.length === 1) return this.convertTsTypeToIRType(holding[0], visited);
+    }
+
     const joined = this.joinedType(tsType, visited);
     if (joined) return joined;
 
