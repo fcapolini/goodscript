@@ -19,6 +19,22 @@ inline uint32_t toUint32(double x) {
 }
 
 /**
+ * `a % b`. Whole numbers are divided as integers, many times faster than fmod, which works out
+ * a bit of the result at a time. The remainder has the sign of a, also where it is zero
+ */
+inline double remainder(double a, double b) {
+  if (std::abs(a) < 2147483648.0 && std::abs(b) < 2147483648.0) [[likely]] {
+    const auto x = static_cast<int32_t>(a), y = static_cast<int32_t>(b);
+    // (the smallest integer, which divided by -1 would not fit, is not among them)
+    if (x == a && y == b && y != 0) [[likely]] return std::copysign(static_cast<double>(x % y), a);
+  } else if (std::abs(a) <= 9007199254740992.0 && std::abs(b) <= 9007199254740992.0) {
+    const auto x = static_cast<int64_t>(a), y = static_cast<int64_t>(b);
+    if (x == a && y == b && y != 0) return std::copysign(static_cast<double>(x % y), a);
+  }
+  return std::fmod(a, b);
+}
+
+/**
  * Math - Mathematical functions and constants
  * Provides TypeScript-compatible Math API
  */

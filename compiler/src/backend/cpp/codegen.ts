@@ -2681,7 +2681,7 @@ export class CppCodegen {
             (rightType.kind === 'primitive' && rightType.type === 'number');
           
           if (isFloatingPoint) {
-            return `std::fmod(${left}, ${right})`;
+            return `gs::remainder(${left}, ${right})`;
           }
         }
         
@@ -3423,7 +3423,7 @@ export class CppCodegen {
             (rightType.kind === 'primitive' && rightType.type === PrimitiveType.Number);
           
           if (isFloatingPoint) {
-            return `std::fmod(${left}, ${right})`;
+            return `gs::remainder(${left}, ${right})`;
           }
         }
         
