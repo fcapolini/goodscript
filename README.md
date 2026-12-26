@@ -616,6 +616,7 @@ pnpm dev
 - [x] Rest parameters (functions, methods, constructors, `super(...)`), and several arguments in `push`, `unshift`, `concat`, `splice`, `Math.max`/`min`, `String.concat` and `fromCharCode`
 - [x] Default values for parameters (`function f(n = 5)`, in functions, methods, constructors and arrows), `typeof` as a value (also of a union and in `switch (typeof v)`), type predicates (`v is string`), and the truth of a union (`if (v)`, `!v`)
 - [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred, also those declared inside a function, a method or a block
+- [x] Plain objects that hold a `T` (`{ x: T }`, `Page<T>`, `type Result<T> = { value: T } | { error: string }`), made, given and returned by generic functions and classes
 - [x] Destructuring (declarations, assignments, loop variables, parameters) and spread (arrays, rest-parameter calls, `push`, `Math.max`/`min`, object literals)
 - [x] Union types: `T | null` / `T | undefined` with `?.` and `??`
 - [x] Unions of several types (`string | number`, `Circle | Square`, `A | B | null`), held as `gs::Union` (a `std::variant`) and narrowed by `typeof`, `instanceof`, `"k" in v`, a literal `kind` (also in a `switch`) and `v === 'a'`; a field or method every member has works on the union itself; literal types (`'circle'`, `42`) are the string and number they stand for

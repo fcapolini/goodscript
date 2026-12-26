@@ -105,6 +105,9 @@ struct WithDefaults {};
 template<typename T>
 using Maybe = std::conditional_t<holdsNothing<T>, T, std::optional<T>>;
 
+template<typename T> constexpr bool isOptional = false;
+template<typename T> constexpr bool isOptional<std::optional<T>> = true;
+
 /** `xs[i] === undefined`: there is no element, or character, at i */
 template<typename C>
 bool missingAt(const C& container, double index) {

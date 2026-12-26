@@ -204,6 +204,10 @@ public:
     out += stringify(value).toUtf8();
   }
 
+  /** (a function is left out) */
+  template<typename R, typename... Args>
+  static void field(std::string&, bool&, const char*, const std::function<R(Args...)>&, bool = true) {}
+
   // Stringify for std::vector (for interop)
   static String stringify(const std::vector<double>& vec) {
     return stringify(Array<double>(vec));

@@ -269,6 +269,17 @@ function sharedNothing(a: Nothing | undefined, b: Nothing | undefined): Nothing 
   return own || of?.some(n => n) ? { ...(own && { own }), ...(of && { of }) } : undefined;
 }
 
+type StructFields = Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }>;
+
+/**
+ * What `{ x: T }` and `{ x: string }` have in common: a struct template over the types of its fields, by name.
+ * A generic function writes AnonymousShape0<T>, and where T is a string that has to be the struct that the rest of the
+ * program has for `{ x: string }`: that one is written as a specialization of the template
+ */
+interface Shape { name: string; fields: StructFields }
+
+const shapeKey = (fields: StructFields) => fields.map(f => f.name).sort().join(';');
+
 export class CppCodegen {
   private mode: MemoryMode;
   private sourceMap = false;
@@ -277,6 +288,10 @@ export class CppCodegen {
   private currentNamespace: string[] = [];
   private structRegistry = new Map<string, { name: string; fields: Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }> }>();
   private structCounter = 0;
+  /** The names of the fields of the objects that hold a T of a template, and the template of each */
+  private shapes = new Map<string, Shape>();
+  /** Have the structs been written out, so that no other can be? */
+  private structsWritten = false;
   private isGeneratorContext = false; // in a function*, where return is co_return too
   private atModuleScope = false;
   private isAsyncContext = false;  // Track if we're in an async function (for co_return vs return)
@@ -459,6 +474,8 @@ export class CppCodegen {
     // Reset struct registry for each module
     this.structRegistry.clear();
     this.structCounter = 0;
+    this.shapes.clear();
+    this.structsWritten = false;
     
     const guard = this.getIncludeGuard(module.path);
     this.emit(`#pragma once`);
@@ -517,17 +534,17 @@ export class CppCodegen {
 
     // Anonymous struct definitions (from object literals)
     // Pre-scan declarations and init statements to populate the struct registry
-    this.preScanDeclarations(module.declarations);
-    // (registers the structs a module variable's type is made of, such as the elements of an array)
-    for (const { type } of module.globals ?? []) this.generateCppType(type);
-    if (module.initStatements) {
-      for (const stmt of module.initStatements) {
-        this.preScanStatement(stmt);
-      }
-    }
-    if (this.structRegistry.size > 0) {
-      this.generateStructDefinitions();
-    }
+    const scan = () => {
+      this.preScanDeclarations(module.declarations);
+      // (registers the structs a module variable's type is made of, such as the elements of an array)
+      for (const { type } of module.globals ?? []) this.generateCppType(type);
+      for (const stmt of module.initStatements ?? []) this.preScanStatement(stmt);
+    };
+    scan();
+    // (now with what the calls give, which a generic function may be the only one to make)
+    if (this.shapes.size > 0) scan();
+    this.generateStructDefinitions();
+    this.structsWritten = true;
 
     // Declarations, with base types ahead of the types deriving from them
     const declared = new Set<IRDeclaration>();
@@ -4088,9 +4105,10 @@ export class CppCodegen {
         }
         break;
       case 'class':
+        for (const field of decl.fields) this.preScanType(field.type);
         // Pre-scan class methods (AST-level)
         for (const method of decl.methods || []) {
-          if (!decl.typeParams?.length) this.preScanSignature(method);
+          this.preScanSignature(method);
           if (method.body && 'statements' in method.body) {
             for (const stmt of method.body.statements) {
               this.preScanStatement(stmt);
@@ -4111,8 +4129,7 @@ export class CppCodegen {
    * Registers the structs a signature is made of: one that nothing builds, as
    * the type of an options parameter nobody passes, is declared too
    */
-  private preScanSignature(of: { params: Array<{ type: IRType }>; returnType: IRType; typeParams?: unknown[] }): void {
-    if (of.typeParams?.length) return;
+  private preScanSignature(of: { params: Array<{ type: IRType }>; returnType: IRType }): void {
     for (const type of [...of.params.map(p => p.type), of.returnType]) this.preScanType(type);
   }
 
@@ -4124,13 +4141,17 @@ export class CppCodegen {
     const first = ['gs::String', 'double', 'gs::BigInt', 'bool'];
     const rank = (text: string) => first.includes(text) ? first.indexOf(text) : first.length;
     // (a use<T> and a T are the same where nothing is counted)
-    return [...new Set(types.map(t => this.generateCppType(t)))]
-      .sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0)).join(', ');
+    const texts = new Map(types.map(t => [this.generateCppType(t),
+      // ({ x: T } takes the place of the { x: string } it may turn out to be)
+      t.kind === 'struct' && !t.runtime && !t.settled && !t.step ? `Anonymous ${shapeKey(t.fields)}` : '']));
+    const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+    return [...texts.keys()]
+      .sort((a, b) => rank(a) - rank(b) || order(texts.get(a) || a, texts.get(b) || b) || order(a, b)).join(', ');
   }
 
   private preScanType(type: IRType): void {
     // (nor what has members named by symbols, as the library's own objects may: it is never written out)
-    if (!/"typeParam"|"__@/.test(JSON.stringify(type))) this.generateCppType(type);
+    if (!/"__@/.test(JSON.stringify(type))) this.generateCppType(type);
   }
 
   private preScanExpr(expr: IRExpr): void {
@@ -4324,6 +4345,7 @@ export class CppCodegen {
         this.preScanExpression(expr.right);
         break;
       case 'call':
+        if (this.shapes.size > 0 && mentions(expr.type, 'struct')) this.preScanType(expr.type);
         this.preScanExpression(expr.callee);
         for (const arg of expr.arguments || []) {
           this.preScanExpression(arg);
@@ -4363,7 +4385,8 @@ export class CppCodegen {
    * Get or create a struct type name for a set of fields.
    * Returns the C++ type name.
    */
-  private getOrCreateStructType(fields: Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }>): string {
+  private getOrCreateStructType(fields: StructFields): string {
+    if (fields.some(f => mentions(f.type, 'typeParam'))) return this.shapeOf(fields);
     // Create a canonical key from sorted field names and types
     const key = fields
       // (b?: T and b: T | null are held alike, and are written differently)
@@ -4374,6 +4397,8 @@ export class CppCodegen {
     // Check if we already have this struct
     let structInfo = this.structRegistry.get(key);
     if (!structInfo) {
+      const shape = this.structsWritten && this.shapes.get(shapeKey(fields));
+      if (shape) return this.shapeWith(shape, fields);
       // Generate new struct name
       const structName = `AnonymousStruct${this.structCounter++}`;
       structInfo = { name: structName, fields: fields.map(f => ({ ...f })) };
@@ -4389,6 +4414,38 @@ export class CppCodegen {
     return structInfo.name;
   }
 
+  /** The struct of an object that holds a T of a template */
+  private shapeOf(fields: StructFields): string {
+    const key = shapeKey(fields);
+    let shape = this.shapes.get(key);
+    if (!shape) {
+      shape = { name: `AnonymousShape${this.shapes.size}`, fields: fields.map(f => ({ ...f })) };
+      this.shapes.set(key, shape);
+    } else if (!this.structsWritten) {
+      for (const held of shape.fields) {
+        const other = fields.find(f => f.name === held.name)!;
+        held.nothing = sharedNothing(held.nothing, other.nothing);
+        held.optional &&= other.optional;
+      }
+    }
+    return this.shapeWith(shape, fields);
+  }
+
+  /** AnonymousShape0<T, double, 0u>: the types of the fields, by name, and which of them may be left out */
+  private shapeWith(shape: Shape, fields: StructFields): string {
+    const byName = [...fields].sort((a, b) => a.name < b.name ? -1 : 1);
+    const held = byName.map(f => this.generateCppType(f.type));
+    let known = 0n;
+    const asked: string[] = [];
+    byName.forEach((f, i) => {
+      if (!f.optional || !this.isOptionalText(held[i])) return;
+      if (held[i].startsWith('gs::Maybe<')) asked.push(`(gs::isOptional<${held[i]}> ? ${1n << BigInt(i)}ull : 0ull)`);
+      else known |= 1n << BigInt(i);
+    });
+    const types = held.map(h => h === 'void' ? 'std::nullptr_t' : h);
+    return `${shape.name}<${types.join(', ')}, ${asked.length > 0 ? `(${[`${known}ull`, ...asked].join(' | ')})` : `${known}ull`}>`;
+  }
+
   /** What nothing is written as, as the type the runtime takes it by */
   private nothingText(nothing: Nothing | undefined): string {
     if (!nothing) return 'gs::Unsaid';
@@ -4396,8 +4453,8 @@ export class CppCodegen {
     return `gs::Says<${[`gs::Nothing::${own}`, ...(nothing.of ?? []).map(n => this.nothingText(n))].join(', ')}>`;
   }
 
-  private heldMembers(fields: Array<{ name: string; optional?: boolean }>): string[] {
-    return fields.map(f => `  out.field(${JSON.stringify(f.name)}, ${this.sanitizeIdentifier(f.name)}, ${!!f.optional});`);
+  private heldMembers(fields: Array<{ name: string; optional?: boolean; left?: string }>): string[] {
+    return fields.map(f => `  out.field(${JSON.stringify(f.name)}, this->${this.sanitizeIdentifier(f.name)}, ${f.left ?? !!f.optional});`);
   }
 
   /** What an `object` can say of itself: the names of its fields, and of its methods */
@@ -4409,26 +4466,26 @@ export class CppCodegen {
   }
 
   /** `JSON.stringify` of an object: its fields by name, written by a member the object has */
-  private jsonMember(fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean; nothing?: Nothing }>, ofStruct: boolean, virtual: boolean): string[] {
+  private jsonMember(fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean; nothing?: Nothing; left?: string }>, ofStruct: boolean, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}gs::String gs_json() const {`, '  std::string out = "{";', '  bool first = true;'];
     for (const field of fields) {
       if (field.type.kind === 'function') continue;
       const omitted = field.optional || field.isOptional || field.nothing?.own === 'undefined';
-      lines.push(`  gs::JSON::field(out, first, ${JSON.stringify(field.name)}, ${ofStruct ? '' : 'this->'}${this.fieldName(field.name, ofStruct)}, ${!!omitted});`);
+      lines.push(`  gs::JSON::field(out, first, ${JSON.stringify(field.name)}, this->${this.fieldName(field.name, ofStruct)}, ${!omitted && field.left || !!omitted});`);
     }
     lines.push('  out += "}";', '  return gs::String(out);', '}');
     return lines;
   }
 
   /** What `console.log` writes of an object: its fields, after the name of its class */
-  private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean; nothing?: Nothing }>, ofStruct: boolean, virtual: boolean): string[] {
+  private inspectMember(name: string, fields: Array<{ name: string; type: IRType; optional?: boolean; isOptional?: boolean; nothing?: Nothing; left?: string }>, ofStruct: boolean, virtual: boolean): string[] {
     const lines = [`${virtual ? 'virtual ' : ''}std::string gs_inspect(gs::Inspector& in, int depth) const {`,
       `  return in.object(${JSON.stringify(shownName(name))}, depth, [&](gs::Inspector::Entries& out) {`];
     for (const field of fields) {
       // (a class has all its fields, and one never given a value is undefined; a plain object has not)
       const nothing = !(field.optional || field.isOptional) ? (field.nothing?.own === 'undefined' ? 'Undefined' : 'Null') : name && field.isOptional ? 'Undefined' : 'Omit';
       const says = field.nothing?.of ? `.template field<${this.nothingText(field.nothing)}>` : '.field';
-      lines.push(`    in${says}(out, ${JSON.stringify(field.name)}, ${ofStruct ? '' : 'this->'}${this.fieldName(field.name, ofStruct)}, depth, gs::Nothing::${nothing});`);
+      lines.push(`    in${says}(out, ${JSON.stringify(field.name)}, this->${this.fieldName(field.name, ofStruct)}, depth, ${field.left ? `${field.left} ? gs::Nothing::Omit : ` : ''}gs::Nothing::${nothing});`);
     }
     lines.push('  });', '}');
     return lines;
@@ -4438,20 +4495,50 @@ export class CppCodegen {
    * Generate struct definitions in header
    */
   private generateStructDefinitions(): void {
-    for (const [_, structInfo] of this.structRegistry) {
-      this.emit(`struct ${structInfo.name} {`);
-      this.indent++;
-      for (const field of structInfo.fields) {
-        // (a field that only ever holds null has nothing else to be)
-        const held = this.generateCppType(field.type);
-        this.emit(`${held === 'void' ? 'std::nullptr_t' : held} ${this.sanitizeIdentifier(field.name)};`);
-      }
-      for (const line of this.jsonMember(structInfo.fields, true, false)) this.emit(line);
-      for (const line of this.inspectMember('', structInfo.fields, true, false)) this.emit(line);
-      for (const line of this.membersMember(this.heldMembers(structInfo.fields), [], false)) this.emit(line);
-      this.indent--;
-      this.emit(`};`);
-      this.emit('');
+    const structs = [...this.structRegistry.values()].map(info => ({ info, shape: this.shapes.get(shapeKey(info.fields)) }));
+    // (all are named before any is written: C++ does not take a specialization of what it has used already)
+    for (const { name, fields } of this.shapes.values()) {
+      this.emit(`template <${fields.map(() => 'typename').join(', ')}, unsigned long long gs_left> struct ${name};`);
     }
+    const heads = structs.map(({ info, shape }) => {
+      if (!shape) {
+        if (this.shapes.size > 0) this.emit(`struct ${info.name};`);
+        return `struct ${info.name}`;
+      }
+      const made = this.shapeWith(shape, info.fields);
+      this.emit(`template <> struct ${made};`);
+      this.emit(`using ${info.name} = ${made};`);
+      return `template <> struct ${made}`;
+    });
+    if (this.shapes.size > 0) this.emit('');
+
+    structs.forEach(({ info, shape }, i) => {
+      // (C++ wants the fields of an object in the order of the struct, so all of a shape have one order)
+      const fields = shape ? shape.fields.map(of => info.fields.find(f => f.name === of.name)!) : info.fields;
+      // (a field that only ever holds null has nothing else to be)
+      this.generateStruct(heads[i], fields, fields.map(f => {
+        const held = this.generateCppType(f.type);
+        return held === 'void' ? 'std::nullptr_t' : held;
+      }));
+    });
+    for (const { name, fields } of this.shapes.values()) {
+      const places = fields.map(f => fields.filter(other => other.name < f.name).length);
+      this.generateStruct(`template <${fields.map((_, i) => `typename gs_F${i}`).join(', ')}, unsigned long long gs_left> struct ${name}`,
+        // (what they are is known only when the template is used)
+        fields.map((f, i) => ({ ...f, type: { kind: 'typeParam', name: `gs_F${places[i]}` }, left: f.optional ? undefined : `(gs_left >> ${places[i]} & 1)` })),
+        places.map(i => `gs_F${i}`));
+    }
+  }
+
+  private generateStruct(head: string, fields: Array<StructFields[number] & { left?: string }>, held: string[]): void {
+    this.emit(`${head} {`);
+    this.indent++;
+    fields.forEach((field, i) => this.emit(`${held[i]} ${this.sanitizeIdentifier(field.name)};`));
+    for (const line of this.jsonMember(fields, true, false)) this.emit(line);
+    for (const line of this.inspectMember('', fields, true, false)) this.emit(line);
+    for (const line of this.membersMember(this.heldMembers(fields), [], false)) this.emit(line);
+    this.indent--;
+    this.emit(`};`);
+    this.emit('');
   }
 }
