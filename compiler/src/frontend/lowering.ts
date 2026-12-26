@@ -13,6 +13,7 @@ import { declareAhead } from './declare-ahead.js';
 import { isSpread, joinedLiterals, type Joined } from './joined-literals.js';
 import { ChangedObjects } from '../ir/changed-objects.js';
 import { nameTypeParamsApart } from './own-type-params.js';
+import { givenTypes, withGiven } from './given-types.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
 import { IRBuilder, types, expr, stmts, exprs } from '../ir/builder.js';
@@ -2714,7 +2715,7 @@ export class IRLowering {
 
   /** A function that is kept somewhere, given where one of more parameters is wanted: it is called with those it has */
   private asCallback(node: ts.Expression, value: IRExpr): IRExpr {
-    if (value.type.kind !== 'function' || !ts.isIdentifier(node) && !ts.isCallExpression(node) && !ts.isPropertyAccessExpression(node)) return value;
+    if (value.type.kind !== 'function' || !ts.isIdentifier(node) && !ts.isCallExpression(node) && !ts.isPropertyAccessExpression(node) && !ts.isExpressionWithTypeArguments(node)) return value;
     if (ts.isPropertyAccessExpression(node) && !((this.symbolOf(node.name as ts.Identifier)?.flags ?? 0) & ts.SymbolFlags.Property)) return value;
     const context = this.typeChecker.getContextualType(node);
     const wanted = context && this.typeChecker.getNonNullableType(context).getCallSignatures()[0];
@@ -3556,6 +3557,7 @@ export class IRLowering {
 
     // Typeof expression
     if (ts.isTypeOfExpression(node)) {
+      if (ts.isIdentifier(node.expression) && this.genericNamed(node.expression)) return expr.literal('function', types.string());
       const known = this.lowerExpr(node.expression, sourceFile);
       const operand = this.asHeld(known);
       const type = operand === known ? this.typeChecker.getTypeAtLocation(node.expression) : this.declaredTypeOf(node.expression);
@@ -3637,9 +3639,8 @@ export class IRLowering {
         }
       }
 
-      if (!(ts.isCallExpression(node.parent) && node.parent.expression === node) && this.localGeneric(node)) {
-        this.unsupported(node, sourceFile, 'a generic function declared inside another can only be called: declare it at the top of the module to use it as a value');
-      }
+      const generic = this.genericValue(node, sourceFile);
+      if (generic) return generic;
 
       // Look up type from declared variables first (handles custom types like integer)
       // Fall back to TypeScript type checker if not found
@@ -3647,6 +3648,14 @@ export class IRLowering {
       const declared = this.declaredVariables.get(name);
       const type = declared ? this.declaredOwnership.apply(declared, node) : this.inferType(node);
       return { ...expr.variable(name, 0, this.asDeclared(node, type)), ...(this.isOfModule(node) && { ofModule: true }) } as IRExpr;
+    }
+
+    // f<number>, where a value is wanted
+    if (ts.isExpressionWithTypeArguments(node)) {
+      const name = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
+      const generic = ts.isIdentifier(name) && this.genericValue(name, sourceFile, node);
+      if (generic) return generic;
+      this.unsupported(node, sourceFile, 'only a generic function can be given its types without being called');
     }
 
     // Call expression
@@ -3686,6 +3695,9 @@ export class IRLowering {
       // A.f, where A is a namespace: f is declared by the module
       const inNamespace = this.namespaceMember(node);
       if (inNamespace) return this.lowerValue(inNamespace, sourceFile, expectedType);
+      // xs.map(Box.of): a generic static method where a value is wanted
+      const generic = ts.isIdentifier(node.name) && this.genericNamed(node.name) ? this.genericValue(node.name, sourceFile) : undefined;
+      if (generic) return generic;
       // Color.Red: an enum member is its value
       const member = this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.find(ts.isEnumMember);
       if (member) {
@@ -5660,6 +5672,62 @@ export class IRLowering {
       (!ts.isFunctionDeclaration(statement) || !!statement.typeParameters?.length);
   }
 
+  /** The generic function of the program's that a name stands for, or the static method of a class */
+  private genericNamed(node: ts.Identifier): ts.FunctionDeclaration | ts.ArrowFunction | ts.MethodDeclaration | undefined {
+    let symbol = this.symbolOf(node);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.typeChecker.getAliasedSymbol(symbol);
+    const declaration = symbol?.valueDeclaration;
+    if (!declaration || declaration.getSourceFile().isDeclarationFile) return undefined;
+    const isStatic = ts.isMethodDeclaration(declaration) && ts.isClassDeclaration(declaration.parent) &&
+      !!declaration.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
+    if (ts.isFunctionDeclaration(declaration) || isStatic) {
+      return (declaration as ts.FunctionDeclaration | ts.MethodDeclaration).typeParameters?.length ? declaration as ts.FunctionDeclaration : undefined;
+    }
+    return ts.isVariableDeclaration(declaration) ? this.genericArrow(declaration.parent.parent)?.arrow : undefined;
+  }
+
+  /**
+   * A generic function where a value is wanted, as id in `xs.map(id)`: one that calls it with the types that
+   * are wanted there, `(x: number) => id<number>(x)`
+   */
+  private genericValue(node: ts.Identifier, sourceFile: ts.SourceFile, told?: ts.ExpressionWithTypeArguments): IRExpr | undefined {
+    // (A.f, of a namespace or a class A)
+    let place: ts.Expression = told ?? (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node ? node.parent : node);
+    const whole = place;
+    while (ts.isParenthesizedExpression(place.parent) || ts.isNonNullExpression(place.parent)) place = place.parent;
+    const around = place.parent;
+    if ((ts.isCallExpression(around) || ts.isTaggedTemplateExpression(around)) && (ts.isCallExpression(around) ? around.expression : around.tag) === place ||
+        ts.isPropertyAccessExpression(around) || ts.isTypeOfExpression(around)) return undefined;
+    const declaration = this.genericNamed(node);
+    const signature = declaration && this.typeChecker.getSignatureFromDeclaration(declaration);
+    if (!declaration || !signature?.typeParameters?.length) return undefined;
+
+    const context = this.typeChecker.getContextualType(whole);
+    const wanted = context && this.typeChecker.getNonNullableType(context).getCallSignatures()[0];
+    const given = told ? told.typeArguments?.map(t => this.typeChecker.getTypeFromTypeNode(t))
+      : wanted && !wanted.typeParameters?.length ? givenTypes(signature, wanted, node, this.typeChecker) : undefined;
+    if (given?.length !== signature.typeParameters.length) {
+      this.unsupported(node, sourceFile, `a generic function can only be a value where it is said what it is given: const f: (x: number) => number = ${node.text}, or ${whole === node || told ? node.text : whole.getText(sourceFile)}<number>`);
+    }
+    const typeArgs = given.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)));
+    const stands = new Map(declaration.typeParameters!.map((p, i) => [p.name.text, typeArgs[i]]));
+    const params = declaration.parameters.map((p, i): IRParam => {
+      const type = withGiven(this.declaredParamType(p, p.getSourceFile()), stands);
+      const optional = !!p.questionToken || !!p.initializer;
+      return { name: `gs_p${i}`, type: optional ? optionalOf(type) : type, ...(optional && { optional: true }) };
+    });
+    const returned = withGiven(this.convertTsTypeToIRType(signature.getReturnType()), stands);
+    const inner = this.localGeneric(node);
+    const type = types.function(params.map(p => p.type), returned);
+    const owner = ts.isMethodDeclaration(declaration) && ts.isPropertyAccessExpression(node.parent) ? this.lowerExpr(node.parent.expression, sourceFile) : undefined;
+    const callee = (owner ? { ...expr.fieldAccess(owner, node.text, type, false), typeArgs }
+      : { ...expr.variable(node.text, 0, type), typeArgs, ...(inner && { tagged: true }), ...(this.isOfModule(node) && { ofModule: true }) }) as IRExpr;
+    const call = this.convertExprToExpression(expr.call(callee, params.map(p => expr.variable(p.name, 0, p.type)), returned));
+    const isVoid = returned.kind === 'primitive' && returned.type === PrimitiveType.Void;
+    const captures = inner ? [{ name: node.text, type, nestedFunction: true }] : [];
+    return expr.lambda(params, this.builder.functionBody([isVoid ? stmts.expressionStatement(call) : stmts.return(call)]), captures, type);
+  }
+
   /** The types a call to a generic function declared in the program was given */
   private genericCallTypeArguments(node: ts.CallExpression): IRType[] | undefined {
     const signature = this.typeChecker.getResolvedSignature(node);
@@ -5671,6 +5739,9 @@ export class IRLowering {
         !declaration.typeParameters?.length || declaration.getSourceFile().isDeclarationFile) {
       return undefined;
     }
+    // (const h = id<number>: h is of a number already)
+    const name = this.namespaceMember(node.expression) ?? node.expression;
+    if (ts.isIdentifier(name) && this.genericNamed(name) !== declaration) return undefined;
     const given = (this.typeChecker as any).getTypeArgumentsForResolvedSignature?.(signature) as ts.Type[] | undefined;
     // (a method of a generic class may be given the types of its class first)
     if (!given || given.length < declaration.typeParameters.length) return undefined;

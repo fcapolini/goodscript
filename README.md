@@ -616,6 +616,7 @@ pnpm dev
 - [x] Rest parameters (functions, methods, constructors, `super(...)`), and several arguments in `push`, `unshift`, `concat`, `splice`, `Math.max`/`min`, `String.concat` and `fromCharCode`
 - [x] Default values for parameters (`function f(n = 5)`, in functions, methods, constructors and arrows), `typeof` as a value (also of a union and in `switch (typeof v)`), type predicates (`v is string`), and the truth of a union (`if (v)`, `!v`)
 - [x] Generic functions, compiled as C++ templates and called with the types TypeScript inferred, also those declared inside a function, a method or a block
+- [x] Generic functions and static methods as values, where it is said what they are given: `xs.map(id)`, `const f: (n: number) => number = id`, `id<number>`
 - [x] Plain objects that hold a `T` (`{ x: T }`, `Page<T>`, `type Result<T> = { value: T } | { error: string }`), made, given and returned by generic functions and classes
 - [x] Object literals of different fields where one of them is taken: `c ? { a: 1 } : { a: 2, b: 'x' }`, `[{ a: 1 }, { a: 2, b: 'x' }]` and functions that return either, with or without a declared type
 - [x] Object spreads of what may not be there (`{ size: 10, ...options }`, `...(c && { a: 1 })`), in the order they are written
