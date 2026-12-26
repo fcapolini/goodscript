@@ -4,6 +4,7 @@
  * IR → C++ code generation
  */
 
+import { ChangedObjects, shapeKey } from '../../ir/changed-objects.js';
 import { shownName } from '../../frontend/rename-locals.js';
 import { UseGuards } from '../../analysis/use-guards.js';
 import { Hierarchy, constructorOf } from './hierarchy.js';
@@ -278,8 +279,6 @@ type StructFields = Array<{ name: string; type: IRType; optional?: boolean; noth
  */
 interface Shape { name: string; fields: StructFields }
 
-const shapeKey = (fields: StructFields) => fields.map(f => f.name).sort().join(';');
-
 export class CppCodegen {
   private mode: MemoryMode;
   private sourceMap = false;
@@ -288,6 +287,8 @@ export class CppCodegen {
   private currentNamespace: string[] = [];
   private structRegistry = new Map<string, { name: string; fields: Array<{ name: string; type: IRType; optional?: boolean; nothing?: Nothing }> }>();
   private structCounter = 0;
+  /** The plain objects that are changed somewhere, and so held by reference */
+  private changed!: ChangedObjects;
   /** The names of the fields of the objects that hold a T of a template, and the template of each */
   private shapes = new Map<string, Shape>();
   /** Have the structs been written out, so that no other can be? */
@@ -392,10 +393,21 @@ export class CppCodegen {
     return unwrapped.kind === 'class' && !VALUE_CLASSES.has(unwrapped.name);
   }
 
+  /** Is it a plain object held by reference? */
+  private isReference(type: IRType): boolean {
+    return type.kind === 'struct' && !type.runtime && !type.settled && !type.step && this.changed.has(type.fields);
+  }
+
+  /** Is it held by a pointer, counted or not? */
+  private isPointed(type: IRType): boolean {
+    return this.isClassType(type) || this.isReference(this.unwrapType(type));
+  }
+
   generate(program: IRProgram, mode: MemoryMode, sourceMap = false): Map<string, string> {
     this.mode = mode;
     this.sourceMap = sourceMap;
     this.hierarchy = new Hierarchy(program.modules);
+    this.changed = new ChangedObjects(program);
     this.userClassNames = new Set(program.modules.flatMap(m => m.declarations)
       .filter((d): d is IRClassDecl => d.kind === 'class').map(d => d.name));
     this.classTypeParams = new Map(program.modules.flatMap(m => m.declarations)
@@ -1739,7 +1751,8 @@ export class CppCodegen {
         } else if (needsExplicitType || isOptionalType || stmt.variableType.kind === 'function' && (stmt.mutable !== false || !stmt.initializer) || isSharedOrBorrowed || stmt.variableType.kind === 'union' ||
             this.isNullableReference(stmt.variableType)) {
           const cppType = this.generateCppType(stmt.variableType);
-          this.emit(`${constQualifier}${cppType} ${this.sanitizeIdentifier(stmt.name)} = ${initValue};`);
+          // (`const A* a` would be of an object that cannot change)
+          this.emit(`${cppType.endsWith('*') ? '' : constQualifier}${cppType} ${this.sanitizeIdentifier(stmt.name)} = ${initValue};`);
         } else {
           this.emit(`${constQualifier}auto ${this.sanitizeIdentifier(stmt.name)} = ${initValue};`);
         }
@@ -2983,6 +2996,12 @@ export class CppCodegen {
           }
         }
         
+        // (an object held by reference is there as it is)
+        if (expr.callee.kind === 'memberAccess' && expr.callee.member === 'value' && !expr.callee.field && expr.arguments.length === 0 &&
+            expr.callee.object.type.kind === 'union' && this.isNullableReference(expr.callee.object.type) && this.isReference(this.unwrapType(expr.callee.object.type))) {
+          return this.generateExpression(expr.callee.object);
+        }
+
         // What TypeScript has found to be there, unless a function took it away since
         if (expr.callee.kind === 'memberAccess' && expr.callee.member === 'value' && !expr.callee.field &&
             expr.arguments.length === 0 && this.isStdOptional(expr.callee.object.type)) {
@@ -3135,7 +3154,7 @@ export class CppCodegen {
             return `(${obj} != nullptr ? ${held}(${obj}->${accessExpr}) : ${held}())`;
           }
           // TypeScript has established that the object is there
-          if (!this.isClassType(expr.type) && held !== 'void') {
+          if (!this.isPointed(expr.type) && held !== 'void') {
             return `(${obj} != nullptr ? ${obj}->${accessExpr} : ${held}())`;
           }
           return `(${obj} != nullptr ? ${obj}->${accessExpr} : nullptr)`;
@@ -3147,7 +3166,7 @@ export class CppCodegen {
         // (a value of several types, or none, is a std::optional of a gs::Union, not a pointer)
         const several = objectType.kind === 'union' &&
           objectType.types.filter(t => !(t.kind === 'primitive' && t.type === PrimitiveType.Void)).length >= 2;
-        const accessor = !several && this.isClassType(objectType) ? '->' : '.';
+        const accessor = !several && this.isPointed(objectType) ? '->' : '.';
         return `${obj}${accessor}${accessExpr}`;
       }
       
@@ -3217,7 +3236,6 @@ export class CppCodegen {
       case 'objectLiteral': {
         // Generate struct type and initialization
         if (expr.type.kind === 'struct') {
-          const structType = this.generateCppType(expr.type);
           const fields = expr.type.fields;
           const initializers = expr.properties.map((p: { key: string; value: IRExpression }) => {
             const field = fields.find(f => f.name === p.key)?.type;
@@ -3228,7 +3246,7 @@ export class CppCodegen {
               p.value.kind !== 'literal' && p.value.type.kind === 'primitive';
             return `.${this.sanitizeIdentifier(p.key)} = ${widened ? `static_cast<double>(${code})` : code}`;
           }).join(', ');
-          return `${structType}{ ${initializers} }`;
+          return this.makeStruct(expr.type, `{ ${initializers} }`);
         }
         return `/* object literal (non-struct type) */`;
       }
@@ -3521,7 +3539,7 @@ export class CppCodegen {
         
         // For class types in GC mode, use -> since they're pointers
         // In ownership mode with smart pointers, also use ->
-        const accessor = this.isClassType(objType) ? '->' : '.';
+        const accessor = this.isPointed(objType) ? '->' : '.';
         return `${obj}${accessor}${expr.member}`;
       }
       case 'index': {
@@ -3604,11 +3622,10 @@ export class CppCodegen {
       case 'object': {
         // Generate struct type and initialization
         if (expr.type.kind === 'struct') {
-          const structType = this.generateCppType(expr.type);
           const initializers = expr.properties.map(p => 
             `.${this.sanitizeIdentifier(p.key)} = ${this.generateExpr(p.value)}`
           ).join(', ');
-          return `${structType}{ ${initializers} }`;
+          return this.makeStruct(expr.type, `{ ${initializers} }`);
         }
         return `/* object literal (non-struct type) */`;
       }
@@ -3788,6 +3805,13 @@ export class CppCodegen {
     return cppNumber(value);
   }
 
+  /** A plain object, given its fields */
+  private makeStruct(type: Extract<IRType, { kind: 'struct' }>, fields: string): string {
+    if (!this.isReference(type)) return `${this.generateCppType(type)}${fields}`;
+    const made = this.getOrCreateStructType(type.fields);
+    return this.mode === 'gc' ? `(new ${made}${fields})` : `gs::make_shared<${made}>(${made}${fields})`;
+  }
+
   /** What a read of nothing gives: the default of the type, which of a pointer is null */
   private emptyValue(type: IRType): string {
     const held = this.generateCppType(type);
@@ -3812,7 +3836,8 @@ export class CppCodegen {
         if (type.runtime) return type.runtime;
         if (type.settled) return `gs::Settled<${this.generateCppType(type.settled)}>`;
         if (type.step) return `gs::Step<${this.generateCppType(type.fields[0].type)}>`;
-        return this.getOrCreateStructType(type.fields);
+        return this.isReference(type) ? this.generatePointerType(this.getOrCreateStructType(type.fields), Ownership.Share)
+          : this.getOrCreateStructType(type.fields);
       case 'array':
         return `gs::Array<${this.elementCppType(type.element)}>`;
       case 'map':
@@ -3938,7 +3963,7 @@ export class CppCodegen {
     if (type.kind !== 'union') return false;
     const present = type.types.filter(t => !this.isNullType(t));
     // (and `object | null` is an object that may be empty)
-    if (present.length === 1 && present[0].kind === 'object') return true;
+    if (present.length === 1 && (present[0].kind === 'object' || this.isReference(present[0]))) return true;
     return present.length === 1 && present.length < type.types.length &&
       (present[0].kind === 'class' || present[0].kind === 'interface') &&
       !(present[0].kind === 'class' && VALUE_CLASSES.has(present[0].name));

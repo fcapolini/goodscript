@@ -43,6 +43,7 @@ describe('Expressions the compiler cannot translate', () => {
     ['generic functions of a block that call each other', '{ function ev<T>(n: number, x: T): T { return n === 0 ? x : od(n - 1, x); } function od<T>(n: number, x: T): T { return n === 0 ? x : ev(n - 1, x); } console.log(ev(3, 1)); }', 'cannot call each other'],
     ['a generic arrow held by a let', '{ let f = <T,>(x: T): T => x; console.log(f(1)); }', 'a generic function can only be declared with `function`'],
     ['a generic arrow given to a function', 'function one(f: (n: number) => number): number { return f(1); } console.log(one(<T,>(x: T): T => x));', 'a generic function can only be declared with `function`'],
+    ['an object of more properties given to what changes it', 'function inc(c: { n: number }): void { c.n++; } const o = { n: 1, name: "x" }; inc(o); console.log(o.n);', 'an object of more properties is copied where { n } is wanted'],
     ['Intl', 'const f = new Intl.NumberFormat("en-US");', 'there is no Intl'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

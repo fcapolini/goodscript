@@ -435,7 +435,9 @@ P as(const AnyObject& value) {
       if (!thrown) return P{};
       if constexpr (std::is_pointer_v<P>) return new C(*thrown);
       else return makeCounted<C>(*thrown);
-    } else return value.find<P>();
+    } else if constexpr (requires(const C& instance) { instance.gs_find(nullptr); }) return value.find<P>();
+    // (a plain object held by reference has to be just that)
+    else return value.isEmpty() ? P{} : value.get<P>();
   } else if constexpr (std::is_base_of_v<Error, P>) {
     if (const P* error = dynamic_cast<const P*>(value.error())) {
       if constexpr (std::is_same_v<P, Error>) return error->gs_held();

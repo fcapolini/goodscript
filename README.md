@@ -86,7 +86,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 
 **Regular expressions** compile to the vendored PCRE2 (linked only into programs that use them): literals, `new RegExp`, `test`, `exec`, `lastIndex`, the flags `g i m s u y`, named groups, lookbehind, and `match`, `matchAll`, `replace`, `replaceAll` (with a string or a function), `search` and `split`. Positions are UTF-16 code units, as in JavaScript; a group that did not take part in a match reads as `""` instead of `undefined`; `index`, `input` and `groups` of a match work (`groups` is a map of the named groups, and `m.groups === undefined` tells whether the pattern names any).
 
-Structural interfaces (no `extends`) are compiled as plain structs, so assigning one copies it, unlike JavaScript, which shares the reference. Use a class when you need shared identity.
+Plain objects are shared as in JavaScript: a change to one is seen under all its names. Those whose fields nothing in the program changes, and that nothing compares, are compiled as plain values, which cost no allocation. A plain object given where a type with fewer properties is wanted is copied, so the compiler refuses that if objects of that type are changed.
 
 **Important differences from JavaScript:**
 

@@ -10,6 +10,7 @@ import { shownName, finiteRecordEdits, referenceObjectEdits, objectClassEdits, r
 import { keptElementEdits, shownAs } from './kept-elements.js';
 import { liftFunctionsCallingEachOther } from './lift-functions.js';
 import { declareAhead } from './declare-ahead.js';
+import { ChangedObjects } from '../ir/changed-objects.js';
 import { nameTypeParamsApart } from './own-type-params.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
@@ -288,6 +289,8 @@ export class IRLowering {
   private builder = new IRBuilder();
   private typeChecker!: ts.TypeChecker;
   private declaredVariables = new Map<string, IRType>();
+  /** The objects that are copied as ones of fewer properties */
+  private copiedAsLess: Array<{ node: ts.Node; fields: Array<{ name: string }> }> = [];
   private localGenerics = new Map<IRTypeParam[], ts.Node>();
   private pendingStatics: Array<{ name: string; type: IRType; initializer?: IRExpression }> = [];
   private temporaries = 0; // numbers the variables destructuring makes up
@@ -339,6 +342,13 @@ export class IRLowering {
       }
     }
 
+    const changed = this.copiedAsLess.length > 0 && new ChangedObjects({ modules });
+    for (const { node, fields } of this.copiedAsLess) {
+      if (changed && changed.has(fields)) {
+        this.unsupported(node, node.getSourceFile(), `an object of more properties is copied where { ${fields.map(f => f.name).join(', ')} } is wanted, ` +
+          'and objects of that type are changed or compared: declare the type with all the properties, or make an object of just these');
+      }
+    }
     return nameTypeParamsApart(declareAhead(liftFunctionsCallingEachOther({ modules }), typeParams => {
       const node = this.localGenerics.get(typeParams)!;
       this.unsupported(node, node.getSourceFile(), 'generic functions declared inside another cannot call each other: declare them at the top of the module');
@@ -2557,6 +2567,7 @@ export class IRLowering {
     const given = value.type.fields;
     if (wanted.fields.length >= given.length ||
         !wanted.fields.every(field => given.some(g => g.name === field.name && g.type.kind === field.type.kind))) return value;
+    this.copiedAsLess.push({ node, fields: wanted.fields });
     return expr.object(wanted.fields.map(({ name, type }) =>
       ({ key: name, value: expr.fieldAccess(value, name, type, false) })), wanted);
   }

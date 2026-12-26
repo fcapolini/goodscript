@@ -50,11 +50,13 @@ This is by design.
 ## Objects
 
 - A plain object given where one of fewer properties is wanted is copied with only those, so the
-  others are not there to `console.log` or `Object.keys`.
-- A plain object (not of a class), including one typed by an interface that extends nothing, is a
-  value: assigning it copies it, where JavaScript shares the reference. Kept twice as an `object`, the
-  two are not `===`. The exception is a type that holds itself (a tree, a linked list), whose objects
-  are references as in JavaScript.
+  others are not there to `console.log` or `Object.keys`. Where objects with those properties are changed
+  or compared anywhere in the program, it does not compile: the change would be made to the copy.
+- A plain object (not of a class) whose fields nothing in the program changes, and that is not compared
+  with `===`, `indexOf`, `includes`, or as what a `Set` holds or a key of a `Map`, is held as a value. That
+  only shows when it is kept twice as an `object` or `unknown`: the two are not `===`.
+- A property that is given to a plain object after it is made is printed where its type declares it, not
+  last.
 - `console.log` of objects that form a cycle writes them nested down to the usual depth, without
   Node's `<ref *1>` and `[Circular *1]`.
 - In ownership mode, objects that refer to each other in a cycle are never freed. Nor is what an

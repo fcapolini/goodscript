@@ -128,7 +128,9 @@ public:
   static String from(bool value) { return String(value ? "true" : "false"); }
   /** An object of the program's, which says itself what it reads as */
   template<typename P>
-    requires (requires(const P& p) { p->gs_class_name(); } || requires(const P& p) { p->gs_text(); })
+    requires (requires(const P& p) { p->gs_class_name(); } || requires(const P& p) { p->gs_text(); } ||
+              // (a plain object held by reference)
+              (requires(const P& p) { p->gs_json(); } && !requires(const P& p) { p.has_value(); }))
   static String from(const P& object) {
     if (!object) return String("null");
     // (one that may be of a class that extends this one, or implements it, answers itself)
