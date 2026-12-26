@@ -62,9 +62,28 @@ const CPP_KEYWORDS = new Set([
 const CPP_STDLIB_NAMES = new Set([
   'std', 'string', 'vector', 'map', 'set', 'list', 'array', 'pair', 'tuple',
   'unique_ptr', 'shared_ptr', 'weak_ptr', 'function', 'optional', 'variant',
+  // (the namespaces the generated code itself names)
+  'gs', 'goodscript', 'cppcoro',
 ]);
 
 const CPP_RESERVED_KEYWORDS = new Set([...CPP_KEYWORDS, ...CPP_STDLIB_NAMES]);
+
+/**
+ * The macros of C's headers, on any platform, whose names are not all capitals. A macro takes the
+ * place of a name wherever it is, in a namespace, a class or a function
+ */
+const C_MACROS = new Set([
+  'alloca', 'assert', 'be16toh', 'be32toh', 'be64toh', 'complex', 'environ', 'errno', 'far', 'fropen', 'fwopen',
+  'getc', 'getchar', 'getwc', 'getwchar', 'howmany', 'htobe16', 'htobe32', 'htobe64', 'htole16', 'htole32',
+  'htole64', 'htonl', 'htonll', 'htons', 'hyper', 'imaginary', 'interface', 'isascii', 'issubnormal', 'le16toh',
+  'le32toh', 'le64toh', 'linux', 'major', 'makedev', 'math_errhandling', 'matherr', 'max', 'min', 'minor', 'near',
+  'ntohl', 'ntohll', 'ntohs', 'offsetof', 'pclose', 'popen', 'putc', 'putchar', 'putwc', 'putwchar', 'roundup',
+  'sigmask', 'small', 'stderr', 'stdin', 'stdout', 'strdupa', 'strndupa', 'timeradd', 'timerclear', 'timercmp',
+  'timerisset', 'timersub', 'toascii', 'unix', 'va_arg', 'va_copy', 'va_end', 'va_start',
+]);
+
+/** May C's headers define it as a macro? They have hundreds in capitals, not the same ones on every platform */
+const mayBeMacro = (name: string): boolean => C_MACROS.has(name) || /^_?[A-Z][A-Z0-9_]+$/.test(name);
 
 /**
  * A string as the C++ that makes a gs::String of it. The text is UTF-16, so it is
@@ -317,6 +336,7 @@ export class CppCodegen {
   private inConstructor = false;
   private sharedThisRoots = new Set<string>();  // Classes deriving enable_shared_from_this
   private moduleFunctions = new Set<string>();  // Including those the optimizer hoisted
+  private macros = new Set<string>();  // The names of the module's that C may have as macros
 
   constructor(mode: MemoryMode = 'gc') {
     this.mode = mode;
@@ -326,6 +346,7 @@ export class CppCodegen {
    * Sanitize identifier to avoid C++ reserved keywords
    */
   private sanitizeIdentifier(name: string): string {
+    if (mayBeMacro(name)) this.macros.add(name);
     if (CPP_RESERVED_KEYWORDS.has(name)) {
       return `${name}_`;
     }
@@ -360,6 +381,7 @@ export class CppCodegen {
 
   /** A method name: only C++'s own keywords clash with it, not the standard library's names */
   private methodName(name: string): string {
+    if (mayBeMacro(name)) this.macros.add(name);
     return CPP_KEYWORDS.has(name) ? `${name}_` : name;
   }
 
@@ -444,13 +466,21 @@ export class CppCodegen {
       // Generate header file
       this.output = [];
       this.indent = 0;
+      this.macros.clear();
       this.generateHeader(module);
-      files.set(relativeHeaderPath, this.output.join('\n'));
+      const header = this.output;
 
       // Generate source file (use relative path in #include)
       this.output = [];
       this.indent = 0;
       this.generateSource(module, relativeHeaderPath);
+      // (after the last #include, which is ahead of the namespace)
+      if (this.macros.size > 0) {
+        header.splice(header.findIndex(line => line.startsWith('namespace ')), 0,
+          "// Names of the program's, which are not C's macros",
+          ...[...this.macros].sort().map(name => `#undef ${name}`), '');
+      }
+      files.set(relativeHeaderPath, header.join('\n'));
       files.set(relativeSourcePath, this.output.join('\n'));
     }
 
@@ -530,7 +560,7 @@ export class CppCodegen {
     // Forward declarations for classes
     for (const decl of module.declarations) {
       if (decl.kind === 'class') {
-        this.emit(`${this.templatePrefix(decl)}class ${decl.name};`);
+        this.emit(`${this.templatePrefix(decl)}class ${this.sanitizeIdentifier(decl.name)};`);
       }
     }
     if (module.declarations.some(d => d.kind === 'class')) {
@@ -540,7 +570,7 @@ export class CppCodegen {
     // Type aliases and interfaces (as struct forward decls)
     for (const decl of module.declarations) {
       if (decl.kind === 'interface') {
-        this.emit(`${this.templatePrefix(decl)}struct ${decl.name};`);
+        this.emit(`${this.templatePrefix(decl)}struct ${this.sanitizeIdentifier(decl.name)};`);
       }
     }
 
@@ -954,46 +984,43 @@ export class CppCodegen {
       this.emit('');
     }
 
-    // Close namespace
-    for (let i = this.currentNamespace.length - 1; i >= 0; i--) {
-      this.emit(`}  // namespace ${this.currentNamespace[i]}`);
-    }
-
-    // Generate main() if there are top-level statements
-    if (module.initStatements && module.initStatements.length > 0) {
-      this.emit('');
-      this.emit('int main(int argc, char* argv[]) {');
+    // The top-level statements are a function of the namespace: outside of it a name of the program's
+    // could mean one of C's as well, such as log, index or div
+    const statements = module.initStatements ?? [];
+    if (statements.length > 0) {
+      this.emit('// Top-level statements');
+      this.emit('static void gs_main() {');
       this.indent++;
-      this.emit('// Initialize process.argv');
-      this.emit('gs::process::init(argc, argv);');
-      this.emit('');
-      // Add using namespace directive to access module-level constants
-      if (this.currentNamespace.length > 0) {
-        this.emit(`// Import module namespace`);
-        this.emit(`using namespace ${this.currentNamespace.join('::')}; `);
-        this.emit('');
-      }
-      // Naming these outright keeps them clear of C's own, such as y1 or index
-      const arrows = module.declarations.filter(d => d.kind === 'const' && d.value.kind === 'lambda');
-      const constants = module.declarations.filter(d => d.kind === 'const') as Array<{ name: string }>;
-      for (const name of new Set([...module.globals ?? [], ...arrows as Array<{ name: string }>, ...constants].map(d => d.name))) {
-        this.emit(`using ${this.currentNamespace.join('::')}::${this.sanitizeIdentifier(name)};`);
-      }
-      this.emit('// Execute top-level statements');
-      if (awaits(module.initStatements)) {
+      if (awaits(statements)) {
         // statements that await are the body of an async function
         this.emit('gs::runAsync([&]() -> gs::Promise<void> {');
         this.indent++;
         this.isAsyncContext = true;
-        this.generateStatements(module.initStatements);
+        this.generateStatements(statements);
         this.emit('co_return;');
         this.isAsyncContext = false;
         this.indent--;
         this.emit('});');
       } else {
-        this.generateStatements(module.initStatements);
+        this.generateStatements(statements);
       }
+      this.indent--;
+      this.emit('}');
       this.emit('');
+    }
+
+    // Close namespace
+    for (let i = this.currentNamespace.length - 1; i >= 0; i--) {
+      this.emit(`}  // namespace ${this.currentNamespace[i]}`);
+    }
+
+    if (statements.length > 0) {
+      this.emit('');
+      this.emit('int main(int argc, char* argv[]) {');
+      this.indent++;
+      this.emit('// Initialize process.argv');
+      this.emit('gs::process::init(argc, argv);');
+      this.emit(`${this.currentNamespace.join('::')}::gs_main();`);
       // (the timers a program has set run after its last statement)
       this.emit('gs::runEventLoop();');
       this.emit('return static_cast<int>(gs::process::exitCode);');
@@ -3010,8 +3037,13 @@ export class CppCodegen {
 
         const callee = this.generateHeldCallee(expr.callee, expr.arguments);
         const args = expr.arguments.map((arg: IRExpression) => this.generateExpression(arg)).concat(this.leftOut(expr)).join(', ');
+        // C++ also looks for a function where the types of its arguments are, in the runtime. One of the
+        // program's that is generic could be taken for a template of that name there, unless in parentheses
+        const isGeneric = expr.callee.kind === 'identifier' && !!expr.callee.typeArgs?.length && !/^gs(_|::)/.test(expr.callee.name);
+        const looksThere = isGeneric && expr.arguments.some(a => a.type.kind !== 'primitive' ||
+          a.type.type === PrimitiveType.String);
         
-        return `${callee}(${args})`;
+        return looksThere ? `(${callee})(${args})` : `${callee}(${args})`;
       }
       
       case 'memberAccess': {
@@ -3971,9 +4003,8 @@ export class CppCodegen {
 
   /** Box<double> for a generic class given its types, else just the name */
   private templateName(type: Extract<IRType, { kind: 'class' | 'interface' }>): string {
-    return type.typeArgs?.length
-      ? `${type.name}<${type.typeArgs.map(a => this.generateCppType(a)).join(', ')}>`
-      : type.name;
+    const name = this.sanitizeIdentifier(type.name);
+    return type.typeArgs?.length ? `${name}<${type.typeArgs.map(a => this.generateCppType(a)).join(', ')}>` : name;
   }
 
   private generatePointerType(typeName: string, ownership?: Ownership): string {
