@@ -18,8 +18,9 @@ This is by design.
   `T | undefined`. So it can be the other one than in Node where the type does not say:
   - a type that allows both (`T | null | undefined`), also in an array: `const xs = [null, undefined]`
     prints the same for each. `console.log([f(), g()])` goes by the type of each element. Of a function
-    of the program's own the `return` statements are read: one that only ever gives `null` prints as that,
-    but one that may give either, or is called through an interface, prints `undefined` for both;
+    of the program's own the `return` statements are read, through an interface those of every class that
+    implements it: one that only ever gives `null` prints as that, but one that may give either prints
+    `undefined` for both;
   - one shape of object used in a program both with a `T | null` and with a `T | undefined` field;
   - values TypeScript calls `any`, such as those `Object.values` lists of some objects;
   - a value typed `T | null` that in fact holds `undefined`, such as an element past the end that was
@@ -36,6 +37,8 @@ This is by design.
   a place of a plain `T`, get the default.
 - The same goes for a function that lists its parameters where one of a rest parameter is wanted, and is
   given fewer: after `const f: (...n: number[]) => string = (a, b) => ...`, `f(1)` has `0` for `b`.
+- `xs.pop() as T` and `m.get(k) as T` say that there is a value, as `!` does: where there is none they give the
+  default of the type, or end the program with an error.
 - `Array(n)`, `Array.from({ length: n })` and an array made longer by `xs.length = n` hold the default
   value of their type where JavaScript leaves `undefined`.
 - Where nothing says what `Array(n)` holds, it is worked out from what the program puts there. It then holds
@@ -91,9 +94,9 @@ This is by design.
 
 ## `unknown`
 
-- `x as T` of an `unknown` (or an `object`) that holds something else ends the program with an error, where
-  JavaScript carries on. A plain object has to have just the properties of T, and an array just its elements:
-  check with `typeof`, `in` and `Array.isArray` where that is not known.
+- `x as T` of an `unknown`, an `object` or one of several types (`string | number`) that holds something else
+  ends the program with an error, where JavaScript carries on. A plain object has to have just the properties
+  of T, and an array just its elements: check with `typeof`, `in` and `Array.isArray` where that is not known.
 - An array or a record of another type given where an `unknown[]` or a `Record<string, unknown>` is wanted is
   copied, as is one that `Array.isArray(x)` or `x as Record<string, unknown>` makes known: what is then added
   to it is not added to the first. The elements are the same ones.

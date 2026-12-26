@@ -88,6 +88,13 @@ export class NothingFinder {
       const all = [declaration, ...others];
       return all.every((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && !!m.body) ? all : undefined;
     }
+    if (ts.isMethodSignature(declaration) && ts.isInterfaceDeclaration(declaration.parent)) {
+      // (where no class implements it, or one of them inherits it or has a function there, that is not looked into)
+      const name = declaration.name.getText();
+      const classes = this.classesBelow(declaration.parent);
+      const all = classes.map(c => c.members.find(m => m.name?.getText() === name));
+      return all.length > 0 && all.every((m): m is ts.MethodDeclaration => !!m && ts.isMethodDeclaration(m) && !!m.body) ? all : undefined;
+    }
     if (ts.isFunctionDeclaration(declaration)) return declaration.body ? [declaration] : undefined;
     // (a variable or a field may be given another function, but a constant is not)
     const isConstant = (ts.isArrowFunction(declaration) || ts.isFunctionExpression(declaration)) &&

@@ -15,6 +15,8 @@ import { ChangedObjects } from '../ir/changed-objects.js';
 import { nameTypeParamsApart } from './own-type-params.js';
 import { givenTypes, withGiven } from './given-types.js';
 import { untoldTypeEdits } from './untold-types.js';
+import { narrowerResultEdits } from './narrower-results.js';
+import { patternParameterEdits } from './pattern-parameters.js';
 import { NothingFinder } from './which-nothing.js';
 import type { IRModule, IRProgram, IRDeclaration, IRExpr, IRType, IRStatement, IRParam, IRCapture, IRTypeParam, IRFunctionBody, IRExpression, IRMethodSignature, IRField, IRConstructor, Nothing } from '../ir/types.js';
 import { BinaryOp, UnaryOp, Ownership, PrimitiveType } from '../ir/types.js';
@@ -317,6 +319,13 @@ function isTypeOnly(node: ts.Statement): boolean {
     (ts.isFunctionDeclaration(node) && !node.body) || isAmbient(node);
 }
 
+const MAKER_ELSEWHERE = 'only a function declared at the top of a module, function f(Box: ...) { }, can be given a generic class, in a parameter that is always there';
+
+/** The C++ type of a generic class that a function is given, which is a type parameter of the function's */
+function makerType(parameter: string): IRType {
+  return { kind: 'typeParam', name: `gs_${parameter}` };
+}
+
 export class IRLowering {
   private convertingUnions = new Set<ts.Type>();
   private builder = new IRBuilder();
@@ -352,7 +361,11 @@ export class IRLowering {
     // Several files are joined into one module, which the passes below then take as they find it
     const bundle = bundleModules(original);
     this.segments = bundle.segments;
-    const named = withLocalClassesRenamed(bundle.program);
+    let named = withLocalClassesRenamed(bundle.program);
+    for (let edits = patternParameterEdits(named); edits.size > 0; edits = patternParameterEdits(named)) {
+      named = withEdits(named, edits);
+    }
+    named = withEdits(named, narrowerResultEdits(named));
     const unclashed = withEdits(named, untoldTypeEdits(named));
     // (in this order: what is found to be a record is then read as one)
     const keyed = withEdits(unclashed, finiteRecordEdits(unclashed));
@@ -891,6 +904,55 @@ export class IRLowering {
     return signature.declaration?.getSourceFile().isDeclarationFile ? signature.getParameters().slice(0, 1) : signature.getParameters();
   }
 
+  /** A parameter for a generic class: `new <T>() => Queue<T>`, of which new Queue<number>() makes one and new Queue<string>() another */
+  private isMaker(node: ts.Node | undefined): boolean {
+    if (!node || !ts.isParameter(node) || !ts.isIdentifier(node.name)) return false;
+    const [signature] = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node)).getConstructSignatures();
+    return !!signature?.typeParameters?.length && !signature.declaration?.getSourceFile().isDeclarationFile;
+  }
+
+  /** Is a class given to a function of the program's in such a parameter? */
+  private isGivenToMaker(node: ts.Expression): boolean {
+    const { parent } = node;
+    if (!ts.isCallExpression(parent) || parent.arguments.some(ts.isSpreadElement)) return false;
+    const at = parent.arguments.indexOf(node);
+    return at >= 0 && this.isMaker(this.typeChecker.getResolvedSignature(parent)?.declaration?.parameters[at]);
+  }
+
+  /** A generic class given to a function that makes instances of it of any type: `<T>() => new ArrayQueue<T>()` */
+  private genericMaker(node: ts.Expression, symbol: ts.Symbol, own: ts.Signature, wanted: ts.Signature, sourceFile: ts.SourceFile): IRExpr {
+    const declaration = symbol.declarations?.find(ts.isClassDeclaration);
+    const asked = this.typeChecker.getNonNullableType(wanted.getReturnType());
+    // class Pair<A, B> implements Two<B, A> is given its types in another order
+    const inOrder = (type: ts.Type, signature: ts.Signature): boolean => {
+      const given = this.typeChecker.getTypeArguments(type as ts.TypeReference);
+      return given.length === signature.typeParameters!.length && given.every((t, i) => t === signature.typeParameters![i]);
+    };
+    const implemented = declaration?.heritageClauses?.flatMap(c => [...c.types]).map(t => this.typeChecker.getTypeAtLocation(t)).find(t => t.symbol === asked.symbol);
+    const given = [...own.parameters, ...wanted.parameters].map(p => p.valueDeclaration as ts.ParameterDeclaration);
+    if (own.typeParameters!.length !== wanted.typeParameters!.length || !declaration ||
+        own.typeParameters!.length > 1 && !(inOrder(asked, wanted) && (asked.symbol === symbol || implemented && inOrder(implemented, own))) ||
+        given.some(p => p.dotDotDotToken) || declaration.modifiers?.some(m => m.kind === ts.SyntaxKind.AbstractKeyword)) {
+      this.unsupported(node, sourceFile, `${symbol.name} cannot be given as a generic class here yet: it takes other type parameters than are wanted, or a rest parameter`);
+    }
+    const names = own.typeParameters!.map((_, i) => ({ name: `gs_T${i}` }));
+    const of = (type: ts.Type, signature: ts.Signature) => withGiven(this.convertTsTypeToIRType(type),
+      new Map(signature.typeParameters!.map((p, i) => [p.symbol.name, { kind: 'typeParam', ...names[i] } as IRType])));
+    const typeOf = (p: ts.Symbol, signature: ts.Signature): IRType => {
+      const type = of(this.typeChecker.getTypeOfSymbolAtLocation(p, node), signature);
+      const written = p.valueDeclaration as ts.ParameterDeclaration;
+      return written.questionToken || written.initializer ? optionalOf(type) : type;
+    };
+    const params = wanted.parameters.map((p, i): IRParam =>
+      ({ name: `gs_p${i}`, type: own.parameters[i] ? typeOf(own.parameters[i], own) : typeOf(p, wanted) }));
+    const args = params.slice(0, own.parameters.length).map(p => expr.variable(p.name, 0, p.type));
+    const returned = of(asked, wanted);
+    const made = expr.new(symbol.name, args, of(own.getReturnType(), own));
+    const maker = expr.lambda(params, this.builder.functionBody([stmts.return(this.convertExprToExpression(made))]), [],
+      types.function(params.map(p => p.type), returned), returned);
+    return Object.assign(maker, { typeParams: names });
+  }
+
   /** A class of the program's where a value is wanted: `{ P }`, `make(Square)` */
   private classValue(node: ts.Expression, symbol: ts.Symbol, sourceFile: ts.SourceFile): IRExpr {
     const own = this.typeChecker.getTypeOfSymbolAtLocation(symbol, node);
@@ -905,10 +967,11 @@ export class IRLowering {
     if (!signature || another && !signature.declaration?.getSourceFile().isDeclarationFile) {
       this.unsupported(node, sourceFile, 'a class with several constructors cannot be used as a value yet');
     }
+    const isGeneric = !!signature.typeParameters?.length && this.isGivenToMaker(node);
     const type = place && wanted && this.makesType(place) || this.makesType(own);
     if (!type) this.unsupported(node, sourceFile, 'a class can be a value where its type is typeof the class, or new (...) => what it makes');
     let instance = this.convertTsTypeToIRType(signature.getReturnType());
-    if (signature.typeParameters?.length) {
+    if (signature.typeParameters?.length && !isGeneric) {
       const made = type.returnType;
       if (!wanted || made.kind !== 'class' || made.name !== symbol.name || !made.typeArgs?.length || wanted.typeParameters?.length) {
         this.unsupported(node, sourceFile, 'a generic class can only be a value where it is said what it holds: new () => Box<number>');
@@ -928,6 +991,7 @@ export class IRLowering {
     if (wanted && !kin(signature.getReturnType(), this.typeChecker.getNonNullableType(wanted.getReturnType()))) {
       this.unsupported(node, sourceFile, `${symbol.name} does not extend or implement what the class wanted here makes`);
     }
+    if (isGeneric) return this.genericMaker(node, symbol, signature, wanted!, sourceFile);
     const base = declaration?.heritageClauses?.find(c => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression.getText();
     const named = [
       expr.literal(shownName(symbol.name), types.string()),
@@ -1062,6 +1126,11 @@ export class IRLowering {
       if (p.initializer && ts.isIdentifier(p.name)) {
         if (this.cells.has(p)) this.unsupported(p, sourceFile, 'a parameter with a default value that a closure keeps and changes is not supported yet');
         return { name: defaultedName(p.name.text), type: optionalOf(this.declaredParamType(p, sourceFile)), optional: true };
+      }
+      if (this.isMaker(p) && ts.isIdentifier(p.name)) {
+        const isTop = ts.isFunctionDeclaration(node) && (ts.isSourceFile(node.parent) || ts.isModuleBlock(node.parent));
+        if (!isTop || p.questionToken || this.cells.has(p)) this.unsupported(p, sourceFile, MAKER_ELSEWHERE);
+        return { name: p.name.text, type: makerType(p.name.text) };
       }
       return {
         name: ts.isIdentifier(p.name) ? p.name.text : this.patternParameter(node, p, i, sourceFile),
@@ -1256,7 +1325,9 @@ export class IRLowering {
     const body = node.body ? this.lowerFunctionBody(node.body, sourceFile) : this.builder.functionBody([]);
     this.currentFunctionIsAsync = previousAsync;
 
-    const typeParams = node.typeParameters?.map(p => ({ name: p.name.text }));
+    // (a generic class it is given has a type of its own in C++, which the call tells)
+    const typeParams = [...(node.typeParameters ?? []).map(p => ({ name: p.name.text })),
+      ...node.parameters.filter(p => this.isMaker(p)).map(p => ({ name: `gs_${p.name.getText(sourceFile)}` }))];
     return {
       kind: 'function',
       name,
@@ -1265,7 +1336,7 @@ export class IRLowering {
       body,
       async,
       generator: !!node.asteriskToken,
-      ...(typeParams && typeParams.length > 0 ? { typeParams } : {}),
+      ...(typeParams.length > 0 ? { typeParams } : {}),
     };
   }
 
@@ -3460,6 +3531,15 @@ export class IRLowering {
     return expr.call(method, [], present);
   }
 
+  /** `xs.pop() as T` says that there is a value, as `xs.pop()!` does */
+  private isSaidThere(node: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+    const { parent } = node;
+    if (!ts.isAsExpression(parent) && !ts.isTypeAssertionExpression(parent) || ts.isConstTypeReference(parent.type)) return false;
+    const said = this.typeChecker.getTypeAtLocation(parent.type);
+    return !(said.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) && !this.mayBeAbsent(said);
+  }
+
   private mayBeAbsent(type: ts.Type): boolean {
     const parts = type.isUnion() ? type.types : [type];
     return parts.some(p => p.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null));
@@ -3638,6 +3718,14 @@ export class IRLowering {
         return expr.variable('this', 0, type);
       }
       
+      const maker = this.symbolOf(node)?.valueDeclaration;
+      if (this.isMaker(maker)) {
+        if (!this.isGivenToMaker(node)) {
+          this.unsupported(node, sourceFile, 'a generic class that a function is given can only be made instances of, or given to another function');
+        }
+        return expr.variable(name, 0, makerType(name));
+      }
+
       // A class where a value is wanted (A.of() and x instanceof A only name it)
       const isNamed = ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node ||
         ts.isBinaryExpression(node.parent) && node.parent.right === node && node.parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword;
@@ -3960,9 +4048,16 @@ export class IRLowering {
         const holder = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
         const makes = this.makesType(holder);
         if (makes) {
+          const type = this.inferType(node);
+          if (ts.isIdentifier(node.expression) && this.isMaker(this.symbolOf(node.expression)?.valueDeclaration)) {
+            const given = this.typeArgumentsOf(this.typeChecker.getResolvedSignature(node)) ?? [];
+            const callee = { ...expr.variable(node.expression.text, 0, makes), tagged: true,
+              typeArgs: given.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t))) } as IRExpr;
+            const args = this.lowerCallArguments(node, sourceFile);
+            return expr.call(callee, [...args, ...makes.params.slice(args.length).map(() => expr.variable('{}', 0, types.void()))], type);
+          }
           const callee = this.lowerExpr(node.expression, sourceFile);
           const args = this.lowerCallArguments(node, sourceFile);
-          const type = this.inferType(node);
           // (a variable of typeof A | typeof B that TypeScript knows to hold a B still makes an A or a B)
           const symbol = ts.isIdentifier(node.expression) ? this.symbolOf(node.expression) : undefined;
           const said = symbol && this.makesType(this.typeChecker.getNonNullableType(this.typeChecker.getTypeOfSymbol(symbol)))?.returnType;
@@ -4555,6 +4650,12 @@ export class IRLowering {
     if (value.type.kind === 'object' && ['class', 'struct', 'array', 'map', 'set', 'tuple', 'primitive', 'bigint', 'typeParam', 'union'].includes(type.kind) && !isAbsentType(type)) {
       return this.variantCall('gs_as', value, type, type);
     }
+    if (this.strictNulls && isOptionalType(value.type) && !isOptionalType(type) && this.isSaidThere(operand)) return this.unwrap(value);
+    // v as string, of a string | number
+    if (value.type.kind === 'union' && type.kind !== 'union' && value.type.types.some(t => typeKey(t) === typeKey(type)) &&
+        value.type.types.filter(t => !isAbsentType(t)).length > 1) {
+      return this.variantCall('gs_as', value, type, type);
+    }
     const alternatives = type.kind === 'union' ? type.types : [type];
     return alternatives.some(t => t.kind === 'class' || t.kind === 'interface')
       ? { kind: 'cast', value, type }
@@ -4673,6 +4774,7 @@ export class IRLowering {
       
       // (p?: T may be left out, so it is a T or nothing, as in a function declaration)
       if (p.questionToken && ts.isIdentifier(p.name)) paramType = optionalOf(paramType);
+      if (this.isMaker(p)) this.unsupported(p, sourceFile, MAKER_ELSEWHERE);
       if (this.isRejectionReason(p)) paramType = types.class('Error', Ownership.Own);
 
       if (!ts.isIdentifier(p.name)) {
@@ -5682,7 +5784,7 @@ export class IRLowering {
         this.unsupported(nodeArgs.find(ts.isSpreadElement)!, sourceFile,
           'only the arguments of a rest parameter can be spread');
       }
-      return nodeArgs.map(lowerArg);
+      return [...nodeArgs.map(lowerArg), ...this.leftOut(node, declaration)];
     }
     if (spreads && nodeArgs.slice(0, params!.length - 1).some(ts.isSpreadElement)) {
       this.unsupported(nodeArgs.find(ts.isSpreadElement)!, sourceFile,
@@ -5719,6 +5821,19 @@ export class IRLowering {
       ...omitted,
       { kind: 'array', elements: packed, type: arrayType } as IRExpr,
     ];
+  }
+
+  /** Nothing for each argument left out of a call of an object's method, which is a function held in a field */
+  private leftOut(node: ts.CallExpression | ts.NewExpression, method: ts.SignatureDeclaration | ts.JSDocSignature | undefined): IRExpr[] {
+    if (!method || method.getSourceFile().isDeclarationFile) return [];
+    const { parent } = method;
+    // ({ add: (by = 1) => ... }, where no type says that add is a field)
+    const isWritten = ts.isPropertyAssignment(parent) && node.expression.kind === ts.SyntaxKind.PropertyAccessExpression &&
+      this.symbolOf((node.expression as ts.PropertyAccessExpression).name as ts.Identifier)?.valueDeclaration === parent;
+    if (!ts.isMethodSignature(method) && !ts.isMethodDeclaration(method) && !isWritten) return [];
+    if (ts.isClassLike(parent) || ts.isInterfaceDeclaration(parent) && this.nominalInterfaces.has(parent)) return [];
+    const missing = method.parameters.slice(node.arguments?.length ?? 0);
+    return missing.map(() => expr.variable('{}', 0, types.void()));
   }
 
   /** Is it the name of a generic function that is declared inside another function, or in a block? */
@@ -5788,6 +5903,10 @@ export class IRLowering {
     return expr.lambda(params, this.builder.functionBody([isVoid ? stmts.expressionStatement(call) : stmts.return(call)]), captures, type);
   }
 
+  private typeArgumentsOf(signature: ts.Signature | undefined): ts.Type[] | undefined {
+    return signature && (this.typeChecker as any).getTypeArgumentsForResolvedSignature?.(signature);
+  }
+
   /** The types a call to a generic function declared in the program was given */
   private genericCallTypeArguments(node: ts.CallExpression): IRType[] | undefined {
     const signature = this.typeChecker.getResolvedSignature(node);
@@ -5802,7 +5921,7 @@ export class IRLowering {
     // (const h = id<number>: h is of a number already)
     const name = this.namespaceMember(node.expression) ?? node.expression;
     if (ts.isIdentifier(name) && this.genericNamed(name) !== declaration) return undefined;
-    const given = (this.typeChecker as any).getTypeArgumentsForResolvedSignature?.(signature) as ts.Type[] | undefined;
+    const given = this.typeArgumentsOf(signature);
     // (a method of a generic class may be given the types of its class first)
     if (!given || given.length < declaration.typeParameters.length) return undefined;
     return given.slice(given.length - declaration.typeParameters.length).map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)));
@@ -6407,7 +6526,7 @@ export class IRLowering {
           (method === 'at' && (object.type.kind === 'array' || object.type.kind === 'union' ||
             object.type.kind === 'primitive' && object.type.type === PrimitiveType.String));
         // (exec and match give the optional itself: the `!` takes the value out of it)
-        if ((isAsserted(node) || isDereferenced(node)) && !['exec', 'match'].includes(method)) {
+        if ((isAsserted(node) || isDereferenced(node) || this.isSaidThere(node)) && !['exec', 'match'].includes(method)) {
           type = type.kind === 'union' && absentUnion
             ? types.union(type.types.filter(t => !isAbsentType(t))) : presentType(type);
         } else if (canSayNothing) {

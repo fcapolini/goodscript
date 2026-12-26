@@ -772,10 +772,47 @@ function browserNameRenames(program: ts.Program): Map<string, Array<[number, num
   return edits;
 }
 
+/**
+ * `{ [KING]: 1 }`, where KING is the constant 'k', is `{ k: 1 }`, and so in the type of an object or a class.
+ * (A key that is not known until the program runs makes an entry of a record.)
+ */
+function constantKeyEdits(program: ts.Program): Map<string, Array<[number, number, string]>> {
+  const checker = program.getTypeChecker();
+  const edits = new Map<string, Array<[number, number, string]>>();
+  // const { [KING]: n } = record: an entry of a record is looked up
+  const isReadFromRecord = (key: ts.ComputedPropertyName, name: string): boolean => {
+    const { parent } = key.parent;
+    const from = ts.isObjectBindingPattern(parent) ? parent
+      : ts.isObjectLiteralExpression(parent) && ts.isBinaryExpression(parent.parent) && parent.parent.left === parent &&
+        parent.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken ? parent.parent.right : undefined;
+    return !!from && !checker.getTypeAtLocation(from).getProperty(name);
+  };
+  for (const file of program.getSourceFiles()) {
+    if (file.isDeclarationFile) continue;
+    const found: Array<[number, number, string]> = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isComputedPropertyName(node)) {
+        let key = node.expression;
+        while (ts.isParenthesizedExpression(key)) key = key.expression;
+        const type = checker.getTypeAtLocation(key);
+        const isPlain = ts.isStringLiteralLike(key) || ts.isIdentifier(key) || ts.isPropertyAccessExpression(key);
+        if (isPlain && type.isStringLiteral() && /^[A-Za-z_$][\w$]*$/.test(type.value) && !isReadFromRecord(node, type.value)) {
+          found.push([node.getStart(file), node.getEnd(), type.value]);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    if (found.length > 0) edits.set(file.fileName, found);
+  }
+  return edits;
+}
+
 /** The program, or another with the same files where the classes in functions have names that are free */
 export function withLocalClassesRenamed(program: ts.Program): ts.Program {
   const unmerged = withEdits(program, browserNameRenames(program));
-  return withEdits(unmerged, localClassRenames(unmerged));
+  const renamed = withEdits(unmerged, localClassRenames(unmerged));
+  return withEdits(renamed, constantKeyEdits(renamed));
 }
 
 /** The program, or another with the edits made in its files */

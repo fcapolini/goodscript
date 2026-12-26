@@ -137,4 +137,18 @@ describe('programs of several files', () => {
       'main.ts': "import * as util from './util';\nconsole.log(util);\n",
     }, 'gc')).toThrow(/main\.ts:2:\d+: cannot compile `util`: a module is not a value/);
   });
+
+  it.each(['gc', 'ownership'] as const)('a generic class given to a function of another file (%s)', mode => {
+    expect(harness.run({
+      'lib.ts': `export interface Bag<T> { add(x: T): Bag<T>; all(): T[] }
+export type BagMaker = new <T>() => Bag<T>;
+let runs = 0;
+function note(s: string): void { runs++; console.log(runs + ': ' + s); }
+export function check(Bag: BagMaker, name = 'bag'): number { const b = new Bag<number>(); b.add(1).add(2); note(name + b.all().join()); const s = new Bag<string>().add('q'); note(s.all()[0]); return runs; }`,
+      'main.ts': `import { Bag, check } from './lib';
+class ListBag<T> implements Bag<T> { private xs: T[] = []; add(x: T): Bag<T> { this.xs.push(x); return this; } all(): T[] { return this.xs; } }
+class SetBag<U> implements Bag<U> { private xs = new Set<U>(); add(x: U): Bag<U> { this.xs.add(x); this.xs.add(x); return this; } all(): U[] { return [...this.xs]; } }
+console.log(check(ListBag)); console.log(check(SetBag, 'set'));`,
+    }, mode)).toEqual(['1: bag1,2', '2: q', '2', '3: set1,2', '4: q', '4']);
+  }, 60000);
 });
