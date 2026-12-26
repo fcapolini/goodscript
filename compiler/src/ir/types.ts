@@ -33,7 +33,8 @@ export type IRType =
   | { kind: 'set'; element: IRType; ownership: Ownership }
   | { kind: 'promise'; resultType: IRType }
   // (required: how many a call has to give, where the rest may be left out)
-  | { kind: 'function'; params: IRType[]; returnType: IRType; required?: number }
+  // (makes: a class held as a value, which is called to make an instance)
+  | { kind: 'function'; params: IRType[]; returnType: IRType; required?: number; makes?: true }
   | { kind: 'union'; types: IRType[] }
   | { kind: 'intersection'; types: IRType[] }
   | { kind: 'typeAlias'; name: string; aliasedType: IRType }

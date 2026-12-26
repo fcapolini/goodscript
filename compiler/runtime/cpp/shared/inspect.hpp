@@ -113,7 +113,7 @@ public:
     }
     indent_ += 2;
     std::string shown;
-    if constexpr (requires { &T::operator(); }) shown = std::string("[Function: ") + name + "]";
+    if constexpr (requires { &T::operator(); } && !requires { v.gs_inspect(*this, depth); }) shown = std::string("[Function: ") + name + "]";
     else shown = value<S>(v, depth + 1);
     indent_ -= 2;
     out.push_back(key(name) + ": " + shown);

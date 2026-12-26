@@ -33,6 +33,13 @@ describe('Expressions the compiler cannot translate', () => {
     ['an element of one of several types, one of them a tuple', 'function f(v: [number, string] | string[]): void { console.log(v[0]); }', 'needs each to be an array, a record or a string'],
     ['super after another statement', 'class B { constructor(public a: number) {} } class D extends B { constructor(x: number) { const y = x + 1; super(y); } } console.log(new D(1).a);', 'super(...) has to be the first statement of a constructor'],
     ['a function whose rest parameter starts before that of the one wanted', 'const f: (tag: string, ...n: string[]) => number = (...all: string[]) => all.length;', 'a function whose rest parameter starts before that of the function wanted'],
+    ['an error made from a variable that holds its class', 'const E: new (m: string) => Error = TypeError; console.log(new E("x").message);', 'an error cannot be made from a variable that holds its class yet'],
+    ['a class where one that makes something else is wanted', 'class A { v = 1; } class B { v = 2; } const C: new () => A = B; console.log(new C().v);', 'B does not extend or implement what the class wanted here makes'],
+    ['a class with several constructors as a value', 'class A { constructor(a: number); constructor(a: string); constructor(a: number | string) {} } const o = { A }; console.log(new o.A(1));', 'a class with several constructors cannot be used as a value yet'],
+    ['a generic class as a value, with nothing said of what it holds', 'class Box<T> { constructor(public v: T) {} } const o = { Box }; console.log(new o.Box(1).v);', 'a generic class can only be a value where it is said what it holds'],
+    ['a static member read from a value, where a derived class has its own', 'class A { static k = 1; } class B extends A { static k = 2; } function f(C: typeof A): number { return C.k; } console.log(f(B));', 'which k is meant is not known'],
+    ['the prototype of a class held as a value', 'class A { } const o = { A }; console.log(o.A.prototype);', 'only the name and the static members of a class can be read'],
+    ['a class of the language\'s as a value', 'const M = Map; const m = new M<string, number>(); console.log(m.size);', 'Map cannot be used as a value'],
     ['Intl', 'const f = new Intl.NumberFormat("en-US");', 'there is no Intl'],
   ])('should reject %s', (_, source, text) => {
     expect(generate(source)).toThrow(/main-gs\.ts:1:\d+: cannot compile/);

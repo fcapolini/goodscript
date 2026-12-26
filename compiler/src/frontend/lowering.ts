@@ -51,6 +51,8 @@ function typeKey(type: IRType, depth = 0): string {
     case 'union': return `(${type.types.map(t => typeKey(t, depth + 1)).join('|')})`;
     case 'map': return `${(type as { record?: boolean }).record ? 'record' : 'map'}<${typeKey(type.key, depth + 1)},${typeKey(type.value, depth + 1)}>`;
     case 'set': return `set<${typeKey(type.element, depth + 1)}>`;
+    case 'function':
+      return type.makes ? `new(${type.params.map(p => typeKey(p, depth + 1)).join(',')})=>${typeKey(type.returnType, depth + 1)}` : type.kind;
     case 'generator':
       return `generator<${[type.element, type.returns, type.sends].map(t => t ? typeKey(t, depth + 1) : '').join(',')}>${type.async ? 'async' : ''}${type.iterable ? 'iterable' : ''}`;
     default: return type.kind;
@@ -208,6 +210,9 @@ function isTimer(type: ts.Type): boolean {
 }
 
 /** What `in` finds in any object at all */
+/** The classes of errors the language has */
+const ERROR_CLASSES: ReadonlySet<string | undefined> = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError']);
+
 const OF_EVERY_OBJECT = new Set(['constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
   'toLocaleString', 'toString', 'valueOf']);
 
@@ -778,19 +783,22 @@ export class IRLowering {
     };
   }
 
+  /** The class `this` is in a static method: the one it is called on, which may be one derived from the method's */
+  private classOfThis(node: ts.Expression, sourceFile: ts.SourceFile): string {
+    const cls = this.typeChecker.getTypeAtLocation(node).symbol;
+    const derives = (n: ts.Node): boolean => ts.isHeritageClause(n) && n.token === ts.SyntaxKind.ExtendsKeyword &&
+      n.types.some(t => this.typeChecker.getSymbolAtLocation(t.expression) === cls) || !!ts.forEachChild(n, derives);
+    if (derives(sourceFile)) this.unsupported(node, sourceFile, 'which class `this` is in a static method is not known where others extend it: write the name of the class');
+    return cls.name;
+  }
+
   /** The class whose name `A.name` is, unless that is a static property of its own */
   private classNamed(node: ts.PropertyAccessExpression, sourceFile: ts.SourceFile): string | undefined {
     const property = this.typeChecker.getSymbolAtLocation(node.name);
     if (!property?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) return undefined;
     if (node.expression.kind === ts.SyntaxKind.ThisKeyword) {
-      const cls = this.typeChecker.getTypeAtLocation(node.expression).symbol;
       const isStatic = this.typeChecker.getTypeAtLocation(node.expression).getConstructSignatures().length > 0;
-      if (!isStatic || !cls) return undefined;
-      // (in a static method, `this` is the class it is called on, which may be one derived from this)
-      const derives = (n: ts.Node): boolean => ts.isHeritageClause(n) && n.token === ts.SyntaxKind.ExtendsKeyword &&
-        n.types.some(t => this.typeChecker.getSymbolAtLocation(t.expression) === cls) || !!ts.forEachChild(n, derives);
-      if (derives(sourceFile)) this.unsupported(node, sourceFile, 'which class `this` is in a static method is not known where others extend it: write the name of the class');
-      return cls.name;
+      return isStatic ? this.classOfThis(node.expression, sourceFile) : undefined;
     }
     const written = this.namespaceMember(node.expression) ?? node.expression;
     if (!ts.isIdentifier(written)) return undefined;
@@ -798,6 +806,147 @@ export class IRLowering {
     const isClass = symbol?.declarations?.some(d => ts.isClassDeclaration(d) ||
       d.getSourceFile().isDeclarationFile && this.typeChecker.getTypeAtLocation(written).getConstructSignatures().length > 0);
     return isClass ? written.text : undefined;
+  }
+
+  /** The class a name in an expression is that of: one of the program's, or an error of the language's */
+  private classOf(node: ts.Expression): ts.Symbol | undefined {
+    const written = this.namespaceMember(node) ?? node;
+    if (!ts.isIdentifier(written)) return undefined;
+    let symbol = this.symbolOf(written);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.typeChecker.getAliasedSymbol(symbol);
+    if (symbol?.declarations?.some(d => ts.isClassDeclaration(d) && !d.getSourceFile().isDeclarationFile)) return symbol;
+    return symbol && ERROR_CLASSES.has(symbol.name) && symbol.declarations?.every(d => d.getSourceFile().isDeclarationFile) ? symbol : undefined;
+  }
+
+  /** The type of a class held as a value: `typeof A`, `new (n: number) => A`, or one of several of those */
+  private makesType(tsType: ts.Type, visited: Set<ts.Type> = new Set()): (IRType & { kind: 'function' }) | undefined {
+    const [signature] = tsType.getConstructSignatures();
+    if (!signature || tsType.getCallSignatures().length > 0 && !ERROR_CLASSES.has(tsType.symbol?.name.replace(/Constructor$/, ''))) return undefined;
+    const members = tsType.isUnion() ? tsType.types : [tsType];
+    if (!members.every(m => ERROR_CLASSES.has(m.symbol?.name.replace(/Constructor$/, '')) ||
+        m.symbol?.declarations?.some(d => !d.getSourceFile().isDeclarationFile))) return undefined;
+    // (an error of the language's takes its message, and what caused it, which is not held)
+    const params = this.makerParameters(signature);
+    const type = this.functionType(
+      params.map(p => this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbolAtLocation(p, p.valueDeclaration!), visited)),
+      this.convertTsTypeToIRType(signature.getReturnType(), visited), params.map(p => p.valueDeclaration)
+    );
+    return type.kind === 'function' ? { ...type, makes: true } : undefined;
+  }
+
+  /** Does it make an error of the language's, or an error of whichever class? */
+  private makesError(type: IRType & { kind: 'function' }): boolean {
+    const made = type.returnType;
+    return made.kind === 'class' && ERROR_CLASSES.has(made.name) && !this.programClassNames.has(made.name);
+  }
+
+  private makerParameters(signature: ts.Signature): ts.Symbol[] {
+    return signature.declaration?.getSourceFile().isDeclarationFile ? signature.getParameters().slice(0, 1) : signature.getParameters();
+  }
+
+  /** A class of the program's where a value is wanted: `{ P }`, `make(Square)` */
+  private classValue(node: ts.Expression, symbol: ts.Symbol, sourceFile: ts.SourceFile): IRExpr {
+    const own = this.typeChecker.getTypeOfSymbolAtLocation(symbol, node);
+    // (in a list or a condition with no type written, it is one of all that are there)
+    const around = ts.isArrayLiteralExpression(node.parent)
+      ? this.typeChecker.getIndexTypeOfType(this.typeChecker.getTypeAtLocation(node.parent), ts.IndexKind.Number)
+      : ts.isConditionalExpression(node.parent) ? this.typeChecker.getTypeAtLocation(node.parent) : undefined;
+    const context = this.typeChecker.getContextualType(node) ?? around;
+    const place = context && this.typeChecker.getNonNullableType(context);
+    const wanted = place?.getConstructSignatures()[0];
+    const [signature, another] = own.getConstructSignatures();
+    if (!signature || another && !signature.declaration?.getSourceFile().isDeclarationFile) {
+      this.unsupported(node, sourceFile, 'a class with several constructors cannot be used as a value yet');
+    }
+    const type = place && wanted && this.makesType(place) || this.makesType(own);
+    if (!type) this.unsupported(node, sourceFile, 'a class can be a value where its type is typeof the class, or new (...) => what it makes');
+    let instance = this.convertTsTypeToIRType(signature.getReturnType());
+    if (signature.typeParameters?.length) {
+      const made = type.returnType;
+      if (!wanted || made.kind !== 'class' || made.name !== symbol.name || !made.typeArgs?.length || wanted.typeParameters?.length) {
+        this.unsupported(node, sourceFile, 'a generic class can only be a value where it is said what it holds: new () => Box<number>');
+      }
+      instance = made;
+    }
+    const declaration = symbol.declarations?.find(ts.isClassDeclaration);
+    // (TypeScript takes any class that makes something of the same shape)
+    const kin = (made: ts.Type, asked: ts.Type): boolean => {
+      if (asked.isUnion()) return asked.types.some(t => kin(made, t));
+      const target = asked.symbol?.declarations?.find((d): d is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(d) && this.nominalInterfaces.has(d));
+      return !!(asked.flags & ts.TypeFlags.TypeParameter) || made.symbol === asked.symbol ||
+        !!target && !!declaration && this.derivesFrom(declaration, target) ||
+        !!made.isClassOrInterface() && this.typeChecker.getBaseTypes(made).some(t => kin(t, asked)) ||
+        !!(made as ts.TypeReference).target && (made as ts.TypeReference).target !== made && kin((made as ts.TypeReference).target, asked);
+    };
+    if (wanted && !kin(signature.getReturnType(), this.typeChecker.getNonNullableType(wanted.getReturnType()))) {
+      this.unsupported(node, sourceFile, `${symbol.name} does not extend or implement what the class wanted here makes`);
+    }
+    const base = declaration?.heritageClauses?.find(c => c.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression.getText();
+    const named = [
+      expr.literal(shownName(symbol.name), types.string()),
+      declaration ? expr.literal(shownName(base ?? ''), types.string()) : expr.literal(null, types.void()),
+    ];
+    const callee = { ...expr.variable('gs_class', 0, types.function([], type)), typeArgs: [type, instance] } as IRExpr;
+    // (nor is one of an error made, which is held by value: it would be cut down to what is wanted)
+    if (declaration?.modifiers?.some(m => m.kind === ts.SyntaxKind.AbstractKeyword) || this.makesError(type)) return expr.call(callee, named, type);
+
+    // (a) => new A(a), with the parameters that are given
+    const given = this.makerParameters(signature);
+    const written = given.map(p => p.valueDeclaration as ts.ParameterDeclaration);
+    const restAt = written.findIndex(p => !!p.dotDotDotToken);
+    const fixed = restAt >= 0 ? restAt : given.length;
+    const spread = this.restIndex(wanted);
+    const count = wanted ? type.params.length : given.length;
+    const taken = (i: number): IRType => {
+      const said = this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbolAtLocation(given[i], node));
+      if (signature.typeParameters?.length) return type.params[i];
+      return written[i].questionToken || written[i].initializer ? optionalOf(said) : said;
+    };
+    const params: IRParam[] = [];
+    const args: IRExpr[] = [];
+    const take = (type: IRType): IRExpr => {
+      const name = `gs_p${params.length}`;
+      params.push({ name, type });
+      return expr.variable(name, 0, type);
+    };
+    for (let i = 0; i < fixed; i++) {
+      if (spread !== undefined || i < count) args.push(take(taken(i)));
+      else if (restAt >= 0) args.push(expr.variable('{}', 0, types.void()));
+    }
+    if (restAt >= 0) {
+      const list = taken(restAt);
+      if (spread !== undefined || !wanted) args.push(take(list));
+      else {
+        const element = list.kind === 'array' ? list.element : types.void();
+        args.push(expr.array(Array.from({ length: Math.max(0, count - fixed) }, () => take(element)), list));
+      }
+    }
+    const make = expr.lambda(params, this.builder.functionBody([stmts.return(this.convertExprToExpression(expr.new(symbol.name, args, instance)))]),
+      [], types.function(params.map(p => p.type), instance));
+    return expr.call(callee, [...named, this.fromRest(node, make, wanted, written)], type);
+  }
+
+  /** What is read of a class held as a value: its name, or a static member of the class it is said to be */
+  private ofClassValue(node: ts.PropertyAccessExpression, sourceFile: ts.SourceFile): IRExpr | undefined {
+    if (node.expression.kind === ts.SyntaxKind.ThisKeyword || this.classOf(node.expression) || this.namespaceMember(node)) return undefined;
+    const holder = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
+    if (holder.getConstructSignatures().length === 0 || !this.makesType(holder)) return undefined;
+    const member = this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.find((d): d is ts.PropertyDeclaration | ts.MethodDeclaration =>
+      (ts.isPropertyDeclaration(d) || ts.isMethodDeclaration(d)) && ts.isClassDeclaration(d.parent) && !d.getSourceFile().isDeclarationFile);
+    if (!member) {
+      if (node.name.text !== 'name') this.unsupported(node, sourceFile, 'only the name and the static members of a class can be read from a value that holds it');
+      const held = this.lowerExpr(node.expression, sourceFile);
+      return expr.call(expr.fieldAccess(held, 'name', types.function([], types.string()), false), [], types.string());
+    }
+    // (it may hold a class derived from the one it is said to be)
+    const cls = member.parent as ts.ClassDeclaration;
+    const replaced = (n: ts.Node): boolean => ts.isClassDeclaration(n) && n !== cls && this.derivesFrom(n, cls) &&
+      n.members.some(m => m.name && ts.isIdentifier(m.name) && m.name.text === node.name.text &&
+        ts.canHaveModifiers(m) && ts.getModifiers(m)?.some(x => x.kind === ts.SyntaxKind.StaticKeyword)) || !!ts.forEachChild(n, replaced);
+    if (replaced(cls.getSourceFile())) {
+      this.unsupported(node, sourceFile, `which ${node.name.text} is meant is not known where a class that extends ${cls.name?.text} has one of its own: write the name of the class`);
+    }
+    return expr.variable(cls.name!.text, 0, types.class(cls.name!.text, Ownership.Own));
   }
 
   /** Classes declared inside functions, which the module declares */
@@ -3174,6 +3323,12 @@ export class IRLowering {
         return unequal ? negate(same) : same;
       }
     }
+    // x instanceof C, where C is a variable that holds a class: ask that
+    if (kind === ts.SyntaxKind.InstanceOfKeyword && !this.classOf(node.right) &&
+        this.makesType(this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.right)))) {
+      const asked = expr.fieldAccess(this.lowerExpr(node.right, sourceFile), 'holds', types.function([{ kind: 'object' }], types.boolean()), false);
+      return expr.call(asked, [this.lowerValue(node.left, sourceFile)], types.boolean());
+    }
     // o instanceof C, where o is an `object`: ask what it holds
     if (kind === ts.SyntaxKind.InstanceOfKeyword && ts.isIdentifier(node.right) && this.isHeldAsObject(node.left)) {
       const instance = this.typeChecker.getTypeAtLocation(node.right).getConstructSignatures()[0]?.getReturnType();
@@ -3388,6 +3543,19 @@ export class IRLowering {
         return expr.variable('this', 0, type);
       }
       
+      // A class where a value is wanted (A.of() and x instanceof A only name it)
+      const isNamed = ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node ||
+        ts.isBinaryExpression(node.parent) && node.parent.right === node && node.parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword;
+      const cls = isNamed ? undefined : this.classOf(node);
+      if (cls) return this.classValue(node, cls, sourceFile);
+      if (!isNamed && !ts.isNewExpression(node.parent) && !ts.isCallExpression(node.parent) &&
+          this.symbolOf(node)?.declarations?.every(d => d.getSourceFile().isDeclarationFile)) {
+        const held = this.typeChecker.getTypeAtLocation(node);
+        if (held.getConstructSignatures().length > 0 && held.getCallSignatures().length === 0) {
+          this.unsupported(node, sourceFile, `${name} cannot be used as a value: only the classes of the program can`);
+        }
+      }
+
       // Look up type from declared variables first (handles custom types like integer)
       // Fall back to TypeScript type checker if not found
       // That table is keyed by name alone, so ownership comes from the symbol
@@ -3440,6 +3608,9 @@ export class IRLowering {
         if (value === undefined) this.unsupported(node, sourceFile, 'an enum member needs a constant value');
         return expr.literal(value, typeof value === 'string' ? types.string() : types.number());
       }
+      // C.name and C.count, where C is a variable that holds a class
+      const ofClass = this.ofClassValue(node, sourceFile);
+      if (ofClass?.kind === 'callExpr') return ofClass;
       // A.count: a static property is a variable of the module
       const declared = this.typeChecker.getSymbolAtLocation(node.name)?.declarations?.find(
         (d): d is ts.PropertyDeclaration => ts.isPropertyDeclaration(d) &&
@@ -3629,7 +3800,13 @@ export class IRLowering {
       // (functions made to take a rest parameter are of the type that is wanted)
       const context = this.typeChecker.getContextualType(node);
       const wantedFunction = context && this.typeChecker.getNonNullableType(context);
-      if (type.kind === 'function' && this.restIndex(wantedFunction?.getCallSignatures()[0]) !== undefined) {
+      if (type.kind === 'function' && type.makes) {
+        type = wantedFunction && this.makesType(wantedFunction) || type;
+        // (C++ wants both sides of a condition to be of one type)
+        const asWanted = (side: IRExpr): IRExpr => side.type.kind !== 'function' || typeKey(side.type) === typeKey(type) ? side
+          : expr.call({ ...expr.variable('gs_asClass', 0, types.function([side.type], type)), typeArgs: [type] } as IRExpr, [side], type);
+        return expr.conditional(condition, asWanted(whenTrue), asWanted(whenFalse), type);
+      } else if (type.kind === 'function' && this.restIndex(wantedFunction?.getCallSignatures()[0]) !== undefined) {
         type = this.convertTsTypeToIRType(wantedFunction!);
       }
       return expr.conditional(condition, whenTrue, whenFalse, type);
@@ -3653,7 +3830,24 @@ export class IRLowering {
 
     // New expression
     if (ts.isNewExpression(node)) {
-      const className = (this.namespaceMember(node.expression) ?? node.expression).getText(sourceFile);
+      // new C(), where C is a variable that holds a class
+      if (node.expression.kind !== ts.SyntaxKind.ThisKeyword && !this.classOf(node.expression)) {
+        const holder = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
+        const makes = this.makesType(holder);
+        if (makes) {
+          if (this.makesError(makes)) this.unsupported(node, sourceFile, 'an error cannot be made from a variable that holds its class yet: write the name of the class');
+          const callee = this.lowerExpr(node.expression, sourceFile);
+          const args = this.lowerCallArguments(node, sourceFile);
+          const type = this.inferType(node);
+          // (a variable of typeof A | typeof B that TypeScript knows to hold a B still makes an A or a B)
+          const symbol = ts.isIdentifier(node.expression) ? this.symbolOf(node.expression) : undefined;
+          const said = symbol && this.makesType(this.typeChecker.getNonNullableType(this.typeChecker.getTypeOfSymbol(symbol)))?.returnType;
+          return said?.kind === 'union' && type.kind !== 'union'
+            ? this.variantCall('gs_as', expr.call(callee, args, said), type, type) : expr.call(callee, args, type);
+        }
+      }
+      const className = node.expression.kind === ts.SyntaxKind.ThisKeyword ? this.classOfThis(node.expression, sourceFile)
+        : (this.namespaceMember(node.expression) ?? node.expression).getText(sourceFile);
       if (this.isArraySized(node)) {
         return this.newArray(node.arguments![0], this.inferType(node), sourceFile, node);
       }
@@ -5846,7 +6040,7 @@ export class IRLowering {
     }
     // Check if this is a method call (obj.method(args) or obj?.method(args))
     if (ts.isPropertyAccessExpression(node.expression) && !this.namespaceMember(node.expression)) {
-      const object = this.lowerExpr(node.expression.expression, sourceFile);
+      const object = this.ofClassValue(node.expression, sourceFile) ?? this.lowerExpr(node.expression.expression, sourceFile);
       const method = node.expression.name.text;
       const optional = this.isSkipped(node.expression, object);  // preserve optional chaining
       if (node.arguments.some(ts.isSpreadElement)) {
@@ -6073,6 +6267,11 @@ export class IRLowering {
       const types_arr = typeNode.types.map(t => this.lowerTypeNode(t, sourceFile));
       // A function that may be absent needs no optional: it can be empty itself
       const present = types_arr.filter(t => !isAbsentType(t));
+      // (typeof A | typeof B is held as one class, that makes an A or a B)
+      if (present.length > 1 && present.every(t => t.kind === 'function' && t.makes)) {
+        const makes = this.makesType(this.typeChecker.getNonNullableType(this.typeChecker.getTypeFromTypeNode(typeNode)));
+        if (makes) return makes;
+      }
       if (present.length === 1 && (present[0].kind === 'function' || present[0].kind === 'object')) return present[0];
       return this.normalizeUnion(types_arr);
     }
@@ -6231,6 +6430,16 @@ export class IRLowering {
       const params = typeNode.parameters.map(p => this.lowerTypeNode(p.type, sourceFile));
       const returnType = this.lowerTypeNode(typeNode.type, sourceFile);
       return this.functionType(params, returnType, typeNode.parameters);
+    }
+
+    // Class held as a value: new (x: number) => A, and typeof A
+    if (ts.isConstructorTypeNode(typeNode)) {
+      const params = typeNode.parameters.map(p => this.lowerTypeNode(p.type, sourceFile));
+      return { ...this.functionType(params, this.lowerTypeNode(typeNode.type, sourceFile), typeNode.parameters), makes: true } as IRType;
+    }
+    if (ts.isTypeQueryNode(typeNode)) {
+      const makes = this.makesType(this.typeChecker.getTypeFromTypeNode(typeNode));
+      if (makes) return makes;
     }
 
     // { (x: number): number } and { x: number }: the type TypeScript makes of it
@@ -6502,6 +6711,11 @@ export class IRLowering {
     if (tsType.flags & ts.TypeFlags.TypeParameter && (tsType as ts.TypeParameter & { isThisType?: boolean }).isThisType) {
       const own = tsType.getConstraint();
       if (own) return this.convertTsTypeToIRType(own, visited);
+    }
+    // A class held as a value (or one of several classes)
+    if (tsType.flags & (ts.TypeFlags.Object | ts.TypeFlags.Union) && !visited.has(tsType) && tsType.getConstructSignatures().length > 0) {
+      const makes = this.makesType(tsType, new Set([...visited, tsType]));
+      if (makes) return makes;
     }
     // An enum is the number or string its members stand for
     if (tsType.flags & ts.TypeFlags.EnumLike) {

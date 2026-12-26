@@ -632,6 +632,7 @@ pnpm dev
 - [x] `namespace` (nested and reopened), `bigint` and `123n` literals (arithmetic of any size, `**`, shifts, comparisons, `BigInt(x)`), `yield*` as a statement, async generators and `for await`
 - [x] Arrays of promises (`Promise<T>[]`, `push`, `map` to promises, `for await`) and `Promise.all` (a list written in the call, giving a tuple, or an array)
 - [x] `switch` on numbers, strings and enums, with fallthrough, and borrow locks that follow an early exit inside a case
+- [x] Classes as values: in variables, objects, lists and maps (`{ P }`, `typeof A`), given to functions (`new () => T`), made with `new C()`, compared, and asked with `instanceof C`
 - [x] `unknown` in variables, fields, parameters, lists and maps, made known by `typeof`, `instanceof`, `Array.isArray`, `in`, type guards and `as`
 - [x] Static accessors, lists of declarations (`const a = 1, b = 2`, also in a `for` head), function expressions, methods in object literals, labeled blocks, statements in a namespace, `for await` over an array, `f?.()`, and `&`, `|`, `^` and `~` on a `bigint`
 - [x] `a[i]++` and `a[f()] += x` as statements and as values, spreading a call result, a `Set`, a `Map`, a string or a generator, classes declared inside functions (when they need nothing of the function), and tuples with optional elements (`[number, string?]`) and a rest element (`[number, ...string[]]`)

@@ -177,7 +177,7 @@ export class TypeSignatureGenerator {
 
       case 'function':
         const params = type.params.map(p => this.getTypeString(p)).join(',');
-        result = `(${params})->${this.getTypeString(type.returnType)}`;
+        result = `${type.makes ? 'new ' : ''}(${params})->${this.getTypeString(type.returnType)}`;
         break;
 
       case 'union':

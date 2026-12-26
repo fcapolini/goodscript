@@ -2738,6 +2738,15 @@ export class CppCodegen {
           const [held, word] = expr.arguments;
           return `${this.generateExpression(held)}.isTypeof(${JSON.stringify((word as IRLiteral).value)})`;
         }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_class') {
+          const [signature, instance] = expr.callee.typeArgs!;
+          const [name, base, make] = expr.arguments;
+          const said = [name, base].map(a => JSON.stringify((a as IRLiteral).value).replace(/^null$/, 'nullptr')).join(', ');
+          return `${this.generateCppType(signature)}(gs::classInfo<${this.generateCppType(instance)}>(${said})${make ? `, ${this.generateExpression(make)}` : ''})`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_asClass') {
+          return `${this.generateCppType(expr.callee.typeArgs![0])}(${this.generateExpression(expr.arguments[0])})`;
+        }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_never') {
           return `(${this.generateExpression(expr.arguments[0])}, gs::never<${this.generateCppType(expr.callee.typeArgs![0])}>())`;
         }
@@ -3788,7 +3797,7 @@ export class CppCodegen {
         return `gs::Promise<${this.generateCppType(type.resultType)}>`;
       case 'function': {
         const params = type.params.map(p => this.generateCppType(p)).join(', ');
-        return `std::function<${this.generateCppType(type.returnType)}(${params})>`;
+        return `${type.makes ? 'gs::Class' : 'std::function'}<${this.generateCppType(type.returnType)}(${params})>`;
       }
       case 'union': {
         // Special case: T | null → std::optional<T>

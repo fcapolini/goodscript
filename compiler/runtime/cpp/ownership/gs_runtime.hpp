@@ -87,6 +87,7 @@
 #include "../shared/lookup.hpp"
 #include "../shared/step.hpp"
 #include "../shared/kept.hpp"
+#include "../shared/class.hpp"
 
 // Memory management utilities
 #include <memory>
