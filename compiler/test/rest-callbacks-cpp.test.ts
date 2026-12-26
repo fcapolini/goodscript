@@ -37,6 +37,8 @@ const m3 = maybe(3), m0 = maybe(0);
 console.log(m3?.(9, 1), m0?.(9, 1));
 const run = (f: F): number => f(7, 8);
 console.log(run(flag(2) ? (a, b) => b - a : plus));`,
+  'with defaults of their own': `
+const f: (...n: number[]) => number = (a, b = 5) => a + b; console.log(f(1), f(1, 2)); const g: (...n: (string | undefined)[]) => string = (a?: string, b?: string) => \`\${a} \${b}\`; console.log(g('x'), g()); function h(a: number, b: number = 7): number { return a * b; } const k: (...n: number[]) => number = h; console.log(k(2), k(2, 3));`,
 };
 
 const options: ts.CompilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 };

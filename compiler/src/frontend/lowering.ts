@@ -2494,7 +2494,9 @@ export class IRLowering {
     if (own >= 0 && own < fixed) this.unsupported(node, node.getSourceFile(), 'a function whose rest parameter starts before that of the function wanted is not supported yet');
     const params = wanted!.parameters.map(p => this.convertTsTypeToIRType(this.typeChecker.getTypeOfSymbolAtLocation(p, node)));
     const type = types.function(params, value.type.returnType);
-    const adapter = `gs::fromRest<${fixed}, ${own >= 0 ? own : given.length}, ${own >= 0}>`;
+    // (one with a default, or that may be undefined, is told that it was given nothing)
+    const maybe = value.type.params.reduce((bits, p, i) => p.kind === 'union' && p.types.some(isAbsentType) ? bits + 2 ** i : bits, 0);
+    const adapter = `gs::fromRest<${fixed}, ${own >= 0 ? own : given.length}, ${own >= 0}, ${maybe}>`;
     return expr.call(expr.variable(adapter, 0, types.function([value.type], type)), [value], type);
   }
 
