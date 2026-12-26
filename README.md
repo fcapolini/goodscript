@@ -78,7 +78,7 @@ To use GoodScript in **GC mode**, you just need to avoid JavaScript's problemati
 * a `[Symbol.iterator]` that is not a generator
 * `yield`, `await` and `return` in a `finally` block of an async generator (they work in any other function)
 * in ownership mode, two functions inside another that call each other and may outlive it (they are returned, stored, or `async`), or `const h = new H(() => h.id)`: each would keep the other for ever. GC mode compiles them
-* a class declared inside a function that uses the function's variables (one whose name is taken, by the module or by another function's class, is renamed)
+* a class declared inside a function or a block that uses the variables of that function or block (its name may be that of another class)
 * a method of an object literal that uses `this`, where the object has a declared type or the method needs a local of the enclosing function (write a class)
 
 **Strings are UTF-16**, as in JavaScript: `'é'.length` is 1, `'😀'.length` is 2, and every index and position (`indexOf`, `slice`, `charCodeAt`, regular expression matches) counts 16-bit code units. Text is converted to UTF-8 only at the edges: the console, files, HTTP and JSON text. Case conversion covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic, one letter for one letter (`'ß'.toUpperCase()` stays `ß`, where JavaScript gives `SS`). Numbers are written as JavaScript writes them (`0.1 + 0.2` prints `0.30000000000000004`).

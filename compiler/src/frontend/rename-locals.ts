@@ -1,5 +1,5 @@
 /**
- * A class declared inside a function is moved to the module by the compiler, which
+ * A class declared inside a function or a block is moved to the module by the compiler, which
  * has one name for each class. Where two of them share a name, or one has the name of
  * something the module declares, every one but the first is given a name of its own
  * in the text, before the program is compiled.
@@ -53,11 +53,14 @@ export function localClassRenames(program: ts.Program): Map<string, Array<[numbe
       }
     };
     visitBlock(file.statements, false);
-    const visit = (node: ts.Node, inFunction: boolean): void => {
-      if (ts.isClassDeclaration(node) && node.name && inFunction) renamed.push({ name: node.name, file });
-      ts.forEachChild(node, child => visit(child, inFunction || ts.isFunctionLike(node)));
+    // Those in functions and in blocks, with the interfaces they may implement
+    const visit = (node: ts.Node): void => {
+      if ((ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)) && node.name && !ts.isSourceFile(node.parent) && !ts.isModuleBlock(node.parent)) {
+        renamed.push({ name: node.name, file });
+      }
+      ts.forEachChild(node, visit);
     };
-    visit(file, false);
+    visit(file);
   }
   const everyName = new Set<string>(taken);
   for (const { name } of renamed) everyName.add(name.text);

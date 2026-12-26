@@ -767,6 +767,7 @@ export class IRLowering {
     });
 
     declarations.push(...this.hoistedClasses.splice(0));
+    globals.push(...this.hoistedStatics.splice(0));
 
     return {
       path: sourceFile.fileName,
@@ -779,6 +780,7 @@ export class IRLowering {
 
   /** Classes declared inside functions, which the module declares */
   private hoistedClasses: IRDeclaration[] = [];
+  private hoistedStatics: Array<{ name: string; type: IRType }> = [];
 
   /** A class in a function can move to the module when it uses nothing of the function's and its name is free */
   private checkLocalClass(node: ts.ClassDeclaration, sourceFile: ts.SourceFile): void {
@@ -794,9 +796,14 @@ export class IRLowering {
         const declaration = this.typeChecker.getSymbolAtLocation(child)?.valueDeclaration;
         if (declaration && !(declaration.pos >= node.pos && declaration.end <= node.end) &&
             (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration) || ts.isFunctionDeclaration(declaration)) &&
-            !declaration.getSourceFile().isDeclarationFile &&
-            ts.findAncestor(declaration.parent, ts.isFunctionLike)) {
-          this.unsupported(child, sourceFile, 'a class in a function cannot use the variables or functions of that function: declare it outside');
+            !declaration.getSourceFile().isDeclarationFile) {
+          const around = ts.findAncestor(declaration.parent, n => ts.isFunctionLike(n) || ts.isModuleBlock(n) || ts.isSourceFile(n) ||
+            ts.isBlock(n) || ts.isIterationStatement(n, false) || ts.isCaseBlock(n) || ts.isCatchClause(n))!;
+          if (ts.findAncestor(around, ts.isFunctionLike)) {
+            this.unsupported(child, sourceFile, 'a class in a function cannot use the variables or functions of that function: declare it outside');
+          } else if (!ts.isModuleBlock(around) && !ts.isSourceFile(around)) {
+            this.unsupported(child, sourceFile, 'a class in a block cannot use the variables or functions of that block: declare it outside');
+          }
         }
       }
       ts.forEachChild(child, visit);
@@ -1737,9 +1744,18 @@ export class IRLowering {
     // A class declared inside a function is a class of the module, once it is known to need nothing from the function
     if (ts.isClassDeclaration(node) && node.name) {
       this.checkLocalClass(node, sourceFile);
+      const before = this.pendingStatics.splice(0);
       const declaration = this.lowerClass(node, sourceFile);
       if (declaration) this.hoistedClasses.push(declaration);
-      return null;
+      // (its static properties get their values here, each time the program comes by)
+      const statics = this.pendingStatics.splice(0);
+      this.pendingStatics.push(...before);
+      this.hoistedStatics.push(...statics.map(({ name, type }) => ({ name, type })));
+      const given = statics.flatMap(({ name, type, initializer }): IRStatement[] => {
+        const mayBeNothing = type.kind === 'union' ? type.types.some(isAbsentType) : !isValueType(type);
+        return initializer || mayBeNothing ? [{ kind: 'assignment', target: name, value: initializer ?? exprs.literal(null, type) }] : [];
+      });
+      return given.length > 0 ? stmts.block(given) : null;
     }
 
     // Nested function declaration

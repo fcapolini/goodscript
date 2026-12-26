@@ -64,6 +64,9 @@ This is by design.
 - An object literal made to implement an interface lists its functions under other names when printed.
 - `super(...)` has to be the first statement of a constructor: a program that runs something before it
   does not compile.
+- A class declared in a function or a loop is one class, however often the program comes by: its static
+  properties get their first values again each time. In JavaScript every time makes a class of its own, with
+  statics of its own, and an object of one is not an `instanceof` the next.
 
 ## Modules
 
