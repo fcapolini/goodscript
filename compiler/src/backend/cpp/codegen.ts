@@ -1964,9 +1964,11 @@ export class CppCodegen {
         const defaultAt = stmt.cases.findIndex(c => c.values === 'default');
         let chosen = String(defaultAt);
         for (let i = stmt.cases.length - 1; i >= 0; i--) {
-          const values = stmt.cases[i].values;
+          const { values, absent } = stmt.cases[i];
           if (values === 'default') continue;
-          const tests = values.map(v => `${subject} == ${this.generateExpression(v)}`).join(' || ');
+          const tests = values.map(v => absent ? `${subject}.${absent}()` : this.generateExpression({
+            kind: 'binary', operator: BinaryOp.Eq, left: { kind: 'identifier', name: subject, type: stmt.expression.type }, right: v, type: { kind: 'primitive', type: PrimitiveType.Boolean },
+          })).join(' || ');
           chosen = `(${tests}) ? ${i} : ${chosen}`;
         }
         this.emit('{');

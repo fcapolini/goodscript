@@ -12,6 +12,8 @@ other GS1xx rules of the validator).
 This is by design.
 
 - `null === undefined` of two variables is true.
+- In a `switch`, `case null:` and `case undefined:` match the same values, so of the two the first is taken
+  (an `unknown` does tell them apart).
 - Passing `null` for a parameter with a default takes the default.
 - An optional field given `undefined` outright is taken as left out, so it is not among the object's keys.
 - What nothing is printed as is taken from its type: `null` for a `T | null`, `undefined` for a

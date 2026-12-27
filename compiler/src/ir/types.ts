@@ -552,7 +552,8 @@ export type IRStatement =
   | { kind: 'return'; value?: IRExpression; location?: { line: number; column: number } }
   | { kind: 'if'; condition: IRExpression; thenBranch: IRStatement[]; elseBranch?: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'while'; condition: IRExpression; body: IRStatement[]; location?: { line: number; column: number } }
-  | { kind: 'switch'; expression: IRExpression; cases: Array<{ values: IRExpression[] | 'default'; body: IRStatement[] }>; location?: { line: number; column: number } }
+  // (absent: what a case of an `unknown` asks it, which tells null from undefined)
+  | { kind: 'switch'; expression: IRExpression; cases: Array<{ values: IRExpression[] | 'default'; body: IRStatement[]; absent?: 'isNull' | 'isUndefined' }>; location?: { line: number; column: number } }
   | { kind: 'for'; init: IRStatement | null; condition?: IRExpression; increment?: IRExpression; body: IRStatement[]; location?: { line: number; column: number } }
   | { kind: 'for-of'; variable: string; variableType: IRType; iterable: IRExpression; body: IRStatement[]; cell?: boolean; await?: boolean; location?: { line: number; column: number } }
   | { kind: 'break'; label?: string; location?: { line: number; column: number } }

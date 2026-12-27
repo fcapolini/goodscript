@@ -337,7 +337,7 @@ export const stmts = {
 
   switch(
     expression: IRExpression,
-    cases: Array<{ values: IRExpression[] | 'default'; body: IRStatement[] }>,
+    cases: Extract<IRStatement, { kind: 'switch' }>['cases'],
     location?: { line: number; column: number }
   ): IRStatement {
     return {

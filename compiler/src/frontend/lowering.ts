@@ -1884,6 +1884,7 @@ export class IRLowering {
     // Switch statement
     if (ts.isSwitchStatement(node)) {
       const expression = this.lowerExpression(node.expression, sourceFile);
+      const ofUnknown = this.isOfUnknown(node.expression) && (expression.type.kind === 'object' || this.isHeldAsObject(node.expression));
       const cases = node.caseBlock.clauses.map(clause => {
         if (ts.isDefaultClause(clause)) {
           // Default case
@@ -1893,7 +1894,8 @@ export class IRLowering {
           // Case clause
           const values = [this.lowerExpression(clause.expression, sourceFile)];
           const body = this.lowerStatements(clause.statements);
-          return { values, body };
+          const absent = ofUnknown ? this.absentAsked(clause.expression) : undefined;
+          return { values, body, ...(absent && { absent }) };
         }
       });
       return stmts.switch(expression, cases);
@@ -3408,6 +3410,11 @@ export class IRLowering {
     return made.types.some(isAbsentType) ? [] : left;
   }
 
+  /** What `null` or `undefined`, written in a comparison, asks a value that tells them apart */
+  private absentAsked(node: ts.Expression): 'isNull' | 'isUndefined' | undefined {
+    return node.kind === ts.SyntaxKind.NullKeyword ? 'isNull' : ts.isIdentifier(node) && node.text === 'undefined' ? 'isUndefined' : undefined;
+  }
+
   /** Is what an `object` or an `unknown` holds an array, a map, ...? */
   private isA(value: IRExpr, name: string): IRExpr {
     const callee = expr.fieldAccess(value, 'isA', types.function([], types.boolean()), false);
@@ -3441,7 +3448,7 @@ export class IRLowering {
     if (equal || unequal) {
       // u === null and u === undefined, of an unknown, which tells one from the other
       for (const [side, other] of [[node.left, node.right], [node.right, node.left]]) {
-        const asked = other.kind === ts.SyntaxKind.NullKeyword ? 'isNull' : ts.isIdentifier(other) && other.text === 'undefined' ? 'isUndefined' : undefined;
+        const asked = this.absentAsked(other);
         if (!asked || !this.isOfUnknown(side)) continue;
         const value = this.lowerValue(side, sourceFile);
         if (value.type.kind !== 'object' && !this.isHeldAsObject(side)) continue;
