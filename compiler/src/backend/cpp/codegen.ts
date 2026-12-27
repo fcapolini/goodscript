@@ -858,7 +858,7 @@ export class CppCodegen {
       const constMod = field.isReadonly && field.type.kind === 'primitive' && !related && !this.hasStatementBody(cls) ? 'const ' : '';
       // Without a value of its own, a field must still not start as garbage
       const init = related || field.isOptional || this.isNullableReference(field.type) ? '{}' : '';
-      this.emit(`${constMod}${this.generateCppType(field.type)} ${this.fieldName(field.name)}${init};`);
+      this.emit(`${constMod}${this.fieldCppType(field.type)} ${this.fieldName(field.name)}${init};`);
     }
     // (what JSON.stringify writes of an instance)
     this.emit('');
@@ -907,7 +907,7 @@ export class CppCodegen {
     for (const prop of iface.properties) {
       if (inherited.has(prop.name)) continue;
       const init = iface.isNominal || this.isNullableReference(prop.type) ? '{}' : '';
-      this.emit(`${this.generateCppType(prop.type)} ${this.fieldName(prop.name, !iface.isNominal)}${init};`);
+      this.emit(`${this.fieldCppType(prop.type)} ${this.fieldName(prop.name, !iface.isNominal)}${init};`);
     }
     if (!iface.isNominal && !iface.typeParams?.length) {
       for (const line of this.jsonMember(iface.properties.filter(p => !inherited.has(p.name)), true, false)) this.emit(line);
@@ -1169,7 +1169,7 @@ export class CppCodegen {
 
   /** Is that how a value that may be absent is held: a std::optional, or whatever a T | null comes to be? */
   private isOptionalText(held: string): boolean {
-    return held.startsWith('std::optional<') || held.startsWith('gs::Maybe<');
+    return held.startsWith('std::optional<') || held.startsWith('gs::Maybe<') || held === 'gs::Absent';
   }
 
   /** `return null`, `return undefined` or `return;` where there may be a value: an async function still has to say so */
@@ -2864,6 +2864,7 @@ export class CppCodegen {
         // a generic function declared inside another is told its types by an argument for each
         if (expr.callee.kind === 'identifier' && expr.callee.tagged && expr.callee.typeArgs) {
           const { typeArgs, tagged: _, ...callee } = expr.callee;
+          this.toldCallees.add(callee);
           const code = this.generateExpression({ ...expr, callee });
           const open = `${this.generateExpression(callee)}(`;
           if (!code.startsWith(open)) throw new Error(`Cannot compile the call of '${callee.name}': it is a generic function declared inside another`);
@@ -2898,6 +2899,9 @@ export class CppCodegen {
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_asClass') {
           return `${this.generateCppType(expr.callee.typeArgs![0])}(${this.generateExpression(expr.arguments[0])})`;
+        }
+        if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_none') {
+          return `(void(${this.generateExpression(expr.arguments[0])}), std::type_identity_t<${this.generateCppType(expr.callee.typeArgs![0])}>{})`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_never') {
           return `(${this.generateExpression(expr.arguments[0])}, gs::never<${this.generateCppType(expr.callee.typeArgs![0])}>())`;
@@ -3783,6 +3787,7 @@ export class CppCodegen {
   private conditional(condition: string, whenTrue: string, whenFalse: string, type: IRType): string {
     const held = this.generateCppType(type);
     // (f?.(x) of a function that gives nothing: the else is the absent call)
+    if (held === 'void' && whenTrue === 'nullptr' && whenFalse === 'nullptr') return `(void(${condition}), nullptr)`;
     if (held === 'void' && whenFalse === 'nullptr') return `(${condition} ? (void)(${whenTrue}) : (void)0)`;
     // (two closures are of two types, whatever they take and give)
     // (nor are errors of two classes, where an Error is wanted)
@@ -4020,6 +4025,8 @@ export class CppCodegen {
         if (hasNull && nonNullTypes.length === 1) {
           // (what a T of a template is, and so whether it has a null of its own, is known only when it is used)
           if (nonNullTypes[0].kind === 'typeParam') return `gs::Maybe<${nonNullTypes[0].name}>`;
+          // (nothing but null and undefined)
+          if (nonNullTypes[0].kind === 'primitive' && nonNullTypes[0].type === PrimitiveType.Never) return 'gs::Absent';
           // T | null pattern → std::optional<T>
           return `std::optional<${this.generateCppType(nonNullTypes[0])}>`;
         }
@@ -4033,6 +4040,7 @@ export class CppCodegen {
         return `gs::Union<${this.alternatives(type.types)}>`;
       }
       case 'nullable':
+        if (this.isNullType(type)) return 'std::nullptr_t';
         // Nullable in C++ is std::optional or raw pointer
         return `std::optional<${this.generateCppType(type.inner)}>`;
       case 'intersection':
@@ -4040,6 +4048,12 @@ export class CppCodegen {
         // These should be resolved during type checking, but provide fallback
         throw new Error(`Unexpected unresolved type: ${type.kind}`);
     }
+  }
+
+  /** What a field holds: one that is only ever null has nothing else to be */
+  private fieldCppType(type: IRType): string {
+    const held = this.generateCppType(type);
+    return held === 'void' || held === 'std::nullptr_t' ? 'gs::Absent' : held;
   }
 
   /** What an array holds */
@@ -4151,9 +4165,14 @@ export class CppCodegen {
     return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
   }
 
+  /** Generic functions declared inside others, where they are called */
+  private toldCallees = new WeakSet<IRExpression>();
+
   /** The arguments left out of a call of a function that is held as a value, which has no defaults to say so */
   private leftOut(call: Extract<IRExpression, { kind: 'call' }>): string[] {
     const { callee } = call;
+    // (a generic one says its own, and what its T is means nothing where it is called)
+    if (this.toldCallees.has(callee)) return [];
     // (with its type, for a closure that takes whatever it is given)
     const nothing = (type: IRType) => {
       const held = this.generateCppType(type);
@@ -4596,7 +4615,7 @@ export class CppCodegen {
   /** AnonymousShape0<T, double, 0u>: the types of the fields, by name, and which of them may be left out */
   private shapeWith(shape: Shape, fields: StructFields): string {
     const byName = [...fields].sort((a, b) => a.name < b.name ? -1 : 1);
-    const held = byName.map(f => this.generateCppType(f.type));
+    const held = byName.map(f => this.fieldCppType(f.type));
     let known = 0n;
     const asked: string[] = [];
     byName.forEach((f, i) => {
@@ -4604,8 +4623,7 @@ export class CppCodegen {
       if (held[i].startsWith('gs::Maybe<')) asked.push(`(gs::isOptional<${held[i]}> ? ${1n << BigInt(i)}ull : 0ull)`);
       else known |= 1n << BigInt(i);
     });
-    const types = held.map(h => h === 'void' ? 'std::nullptr_t' : h);
-    return `${shape.name}<${types.join(', ')}, ${asked.length > 0 ? `(${[`${known}ull`, ...asked].join(' | ')})` : `${known}ull`}>`;
+    return `${shape.name}<${held.join(', ')}, ${asked.length > 0 ? `(${[`${known}ull`, ...asked].join(' | ')})` : `${known}ull`}>`;
   }
 
   /** What nothing is written as, as the type the runtime takes it by */
@@ -4677,11 +4695,7 @@ export class CppCodegen {
     structs.forEach(({ info, shape }, i) => {
       // (C++ wants the fields of an object in the order of the struct, so all of a shape have one order)
       const fields = shape ? shape.fields.map(of => info.fields.find(f => f.name === of.name)!) : info.fields;
-      // (a field that only ever holds null has nothing else to be)
-      this.generateStruct(heads[i], fields, fields.map(f => {
-        const held = this.generateCppType(f.type);
-        return held === 'void' ? 'std::nullptr_t' : held;
-      }));
+      this.generateStruct(heads[i], fields, fields.map(f => this.fieldCppType(f.type)));
     });
     for (const { name, fields } of this.shapes.values()) {
       const places = fields.map(f => fields.filter(other => other.name < f.name).length);

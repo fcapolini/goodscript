@@ -166,6 +166,7 @@ public:
 
   template<typename T>
   static String stringify(const std::optional<T>& value) { return value ? stringify(*value) : String("null"); }
+  static String stringify(const Absent&) { return String("null"); }
 
   template<typename... T>
   static String stringify(const std::tuple<T...>& value) {

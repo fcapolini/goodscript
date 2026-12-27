@@ -105,8 +105,20 @@ struct WithDefaults {};
 template<typename T>
 using Maybe = std::conditional_t<holdsNothing<T>, T, std::optional<T>>;
 
+/**
+ * What is only ever null or undefined, as the T of `show(null)` and what `[null]` holds: an optional, of a
+ * type that never matters, that is made of anything that stands for nothing
+ */
+struct Absent : std::optional<double> {
+  Absent() = default;
+  Absent(std::nullptr_t) {}
+  Absent(std::nullopt_t) {}
+  friend bool operator==(const Absent&, const Absent&) { return true; }
+};
+
 template<typename T> constexpr bool isOptional = false;
 template<typename T> constexpr bool isOptional<std::optional<T>> = true;
+template<> inline constexpr bool isOptional<Absent> = true;
 
 /** `xs[i] === undefined`: there is no element, or character, at i */
 template<typename C>

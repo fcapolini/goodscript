@@ -109,7 +109,11 @@ function isNumeric(type: IRType): boolean {
 function isOptionalType(type: IRType): boolean {
   if (type.kind !== 'union') return false;
   const present = type.types.filter(t => !isAbsentType(t));
-  return present.length === 1 && present.length < type.types.length && isValueType(present[0]);
+  return present.length === 1 && present.length < type.types.length && (isValueType(present[0]) || isNever(present[0]));
+}
+
+function isNever(type: IRType): boolean {
+  return type.kind === 'primitive' && type.type === PrimitiveType.Never;
 }
 
 function presentType(type: IRType): IRType {
@@ -163,9 +167,9 @@ function isNothing(type: ts.Type): boolean {
   return (type.isUnion() ? type.types : [type]).every(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
 }
 
-/** What an array of nothing but null and undefined holds: something optional, whose type never matters */
+/** What an array of nothing but null and undefined holds, and what a T given only those is: something optional, whose type never matters */
 function neverThere(): IRType {
-  return types.union([types.number(), types.void()]);
+  return types.union([{ kind: 'primitive', type: PrimitiveType.Never }, types.void()]);
 }
 
 function isUnknown(type: ts.Type): boolean {
@@ -809,7 +813,9 @@ export class IRLowering {
             if (stmt?.kind === 'variableDeclaration' && usedInside.has(varDecl)) {
               // main() cannot lend a function its locals: declare it outside,
               // which means writing out its type
-              if (stmt.variableType.kind === 'primitive' &&
+              if (isAbsentType(stmt.variableType) && isNothing(this.typeChecker.getTypeAtLocation(varDecl))) {
+                stmt.variableType = types.nullable(types.void());
+              } else if (stmt.variableType.kind === 'primitive' &&
                   stmt.variableType.type === PrimitiveType.Void) {
                 this.unsupported(
                   varDecl, sourceFile,
@@ -2664,7 +2670,7 @@ export class IRLowering {
    * TODO: Phase out once we convert AST-level statements to SSA blocks
    */
   private lowerExpr(node: ts.Expression, sourceFile: ts.SourceFile, expectedType?: IRType): IRExpr {
-    const value = this.readStep(node, sourceFile) ?? this.narrowed(node, this.asNever(node, this.lowerValue(node, sourceFile, expectedType)));
+    const value = this.readStep(node, sourceFile) ?? this.narrowed(node, this.asNever(node, this.asNone(node, this.lowerValue(node, sourceFile, expectedType))));
     const guarded = this.asIterable(node,
       this.asArrayLike(node, this.asCallback(node, this.asShape(node, this.asGuarded(node, value))), sourceFile), sourceFile);
     // (an element past the end, returned where nothing may be, is nothing)
@@ -2700,6 +2706,29 @@ export class IRLowering {
     const type = this.typeChecker.getTypeAtLocation(node);
     if (!this.currentFunctionIsAsync || !type.isUnion() || !type.types.some(t => t.symbol?.name === 'Promise')) return value;
     return { kind: 'await', expression: value, type: this.convertTsTypeToIRType(this.typeChecker.getAwaitedType(type) ?? type) };
+  }
+
+  /** `take(NONE)`, with `const NONE = null`, or `take(id(null))`: nothing, of the type that is wanted there */
+  private asNone(node: ts.Expression, value: IRExpr): IRExpr {
+    const isCall = ts.isCallExpression(node);
+    if (!this.strictNulls || !isCall && (!ts.isIdentifier(node) || node.text === 'undefined') && !ts.isPropertyAccessExpression(node)) return value;
+    // (a variable that TypeScript has only found to be null here is held as what it is declared)
+    const symbol = isCall ? undefined : this.typeChecker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
+    if (!isCall && !symbol) return value;
+    if (!isNothing(isCall ? this.typeChecker.getTypeAtLocation(node) : this.typeChecker.getTypeOfSymbol(symbol!))) return value;
+    // (v === NONE asks what v === null does)
+    if (ts.isIdentifier(node) && ts.isBinaryExpression(node.parent) &&
+        [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(node.parent.operatorToken.kind)) {
+      return expr.literal(null, value.type);
+    }
+    if (!isCall && isAssignedOrTested(node)) return value;
+    // (what is written in an array, with no type said for that, is what the others in it are, or nothing)
+    const wanted = this.typeChecker.getContextualType(node) ?? (ts.isArrayLiteralExpression(node.parent)
+      ? this.typeChecker.getIndexTypeOfType(this.typeChecker.getTypeAtLocation(node.parent), ts.IndexKind.Number) : undefined);
+    if (!wanted || isUnknown(wanted) || isNothing(wanted) || !this.mayBeAbsent(wanted)) return value;
+    const type = this.convertTsTypeToIRType(wanted);
+    if (isAbsentType(type) || type.kind === 'object') return value;
+    return expr.call({ ...expr.variable('gs_none', 0, types.function([value.type], type)), typeArgs: [type] } as IRExpr, [value], type);
   }
 
   /** `found ?? fail('none')`: a call that never returns, where C++ still asks for a value of a type */
@@ -2903,6 +2932,11 @@ export class IRLowering {
 
   /** The same of an expression, whose function may say what a type that allows both does not */
   private nothingAt(node: ts.Expression, type: ts.Type): Nothing | undefined {
+    // (first(null) of a `T | null`, where nothing says what T is: TypeScript calls it unknown, and the function says null)
+    if (type.flags & ts.TypeFlags.Unknown && ts.isCallExpression(node)) {
+      const written = this.typeChecker.getResolvedSignature(node)?.getDeclaration()?.type;
+      if (written) type = this.typeChecker.getTypeFromTypeNode(written);
+    }
     const nothing = this.nothingOf(type);
     if (nothing?.own || !type.isUnion()) return nothing;
     const has = (flag: ts.TypeFlags) => type.types.some(t => t.flags & flag);
@@ -3034,6 +3068,8 @@ export class IRLowering {
 
     const own = this.nothingAt(node, type)?.own;
     if (own === 'null' && this.isOptionalValue(value.type) && isSimple(value.type)) return call('gs::orNull', [value]);
+    // (const n = null: the text is known)
+    if (asText && ts.isIdentifier(node) && isAbsentType(value.type) && (own === 'null' || own === 'undefined')) return expr.literal(own, text);
     // An object or a container made into text
     if (asText && own && !isSimple(value.type) && this.hasText(value.type) && !isAbsentType(value.type)) {
       return call(own === 'null' ? 'gs::textOrNull' : 'gs::textOrUndefined', [value]);
@@ -3148,7 +3184,10 @@ export class IRLowering {
     // A variable written as T | undefined is an optional, which the type of a T cannot tell
     if (this.strictNulls && isRead && ts.isIdentifier(node) && !isAssignedOrTested(node) && !isCondition(node) && this.isGenericOptional(node) &&
         !this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node))) {
-      return this.unwrap(value);
+      // (where a member of it is asked for, TypeScript says what T extends, but it is held as a T is)
+      const known = presentType(value.type);
+      const held = { ...value, type: types.union([{ kind: 'typeParam', name: 'T' }, types.void()]) } as IRExpr;
+      return expr.call(expr.fieldAccess(held, 'value', types.function([], known), false), [], known);
     }
     if (!this.strictNulls || !isRead || !isOptionalType(value.type)) return value;
     const here = this.typeChecker.getTypeAtLocation(node);
@@ -4100,7 +4139,7 @@ export class IRLowering {
           if (ts.isIdentifier(node.expression) && this.isMaker(this.symbolOf(node.expression)?.valueDeclaration)) {
             const given = this.typeArgumentsOf(this.typeChecker.getResolvedSignature(node)) ?? [];
             const callee = { ...expr.variable(node.expression.text, 0, makes), tagged: true,
-              typeArgs: given.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t))) } as IRExpr;
+              typeArgs: given.map(t => this.typeGiven(t)) } as IRExpr;
             const args = this.lowerCallArguments(node, sourceFile);
             return expr.call(callee, [...args, ...makes.params.slice(args.length).map(() => expr.variable('{}', 0, types.void()))], type);
           }
@@ -5957,7 +5996,7 @@ export class IRLowering {
     if (given?.length !== signature.typeParameters.length) {
       this.unsupported(node, sourceFile, `a generic function can only be a value where it is said what it is given: const f: (x: number) => number = ${node.text}, or ${whole === node || told ? node.text : whole.getText(sourceFile)}<number>`);
     }
-    const typeArgs = given.map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)));
+    const typeArgs = given.map(t => this.typeGiven(t));
     const stands = new Map(declaration.typeParameters!.map((p, i) => [p.name.text, typeArgs[i]]));
     const params = declaration.parameters.map((p, i): IRParam => {
       const type = withGiven(this.declaredParamType(p, p.getSourceFile()), stands);
@@ -5974,6 +6013,11 @@ export class IRLowering {
     const isVoid = returned.kind === 'primitive' && returned.type === PrimitiveType.Void;
     const captures = inner ? [{ name: node.text, type, nestedFunction: true }] : [];
     return expr.lambda(params, this.builder.functionBody([isVoid ? stmts.expressionStatement(call) : stmts.return(call)]), captures, type);
+  }
+
+  /** What a type parameter stands for: a T that is only ever null still needs a type that C++ can hold */
+  private typeGiven(type: ts.Type, visited?: Set<ts.Type>): IRType {
+    return isNothing(type) ? neverThere() : this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(type), visited);
   }
 
   private typeArgumentsOf(signature: ts.Signature | undefined): ts.Type[] | undefined {
@@ -5997,7 +6041,7 @@ export class IRLowering {
     const given = this.typeArgumentsOf(signature);
     // (a method of a generic class may be given the types of its class first)
     if (!given || given.length < declaration.typeParameters.length) return undefined;
-    return given.slice(given.length - declaration.typeParameters.length).map(t => this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t)));
+    return given.slice(given.length - declaration.typeParameters.length).map(t => this.typeGiven(t));
   }
 
   /** `[...a, 1, ...b]`: the pieces are joined with concat, and a lone `[...a]` is a copy */
@@ -6662,7 +6706,8 @@ export class IRLowering {
     // Get signature to extract contextual types for callback arguments
     const args = this.lowerCallArguments(node, sourceFile);
     
-    const type = this.inferType(node);
+    // (id(null) gives the null it was given, and not nothing at all, as a void function does)
+    const type = typeArgs && isNothing(this.typeChecker.getTypeAtLocation(node)) ? neverThere() : this.inferType(node);
 
     return expr.call(callee, args, type);
   }
@@ -6920,7 +6965,7 @@ export class IRLowering {
           ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d))) {
         return {
           ...types.class(name, Ownership.Own),
-          typeArgs: typeNode.typeArguments.map(a => this.lowerTypeNode(a, sourceFile)),
+          typeArgs: typeNode.typeArguments.map(a => isNothing(this.typeChecker.getTypeFromTypeNode(a)) ? neverThere() : this.lowerTypeNode(a, sourceFile)),
         } as IRType;
       }
       // (class Box<T = string>, written as Box: what T then is)
@@ -7570,8 +7615,7 @@ export class IRLowering {
           const given = this.typeChecker.isArrayType(tsType) ? [] : ((tsType as ts.TypeReference).typeArguments ?? []);
           const generic = decl.typeParameters?.length && given.length > 0;
           return generic
-            ? { ...types.class(className, Ownership.Own), typeArgs: given.map(t =>
-                this.convertTsTypeToIRType(this.typeChecker.getBaseTypeOfLiteralType(t), visited)) } as IRType
+            ? { ...types.class(className, Ownership.Own), typeArgs: given.map(t => this.typeGiven(t, visited)) } as IRType
             : types.class(className, Ownership.Own);
         }
       }

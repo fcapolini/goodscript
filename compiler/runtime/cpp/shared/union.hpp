@@ -94,7 +94,10 @@ namespace detail { [[noreturn]] void throwChanged(const char* now); }
 /** The value of an optional that is there, by what TypeScript has found out */
 template<typename O>
 decltype(auto) present(O&& value) {
-  if constexpr (requires { value.has_value(); }) {
+  if constexpr (std::is_same_v<std::remove_cvref_t<O>, Absent>) {
+    detail::throwChanged("nothing");
+    return std::forward<O>(value);
+  } else if constexpr (requires { value.has_value(); }) {
     if (!value) [[unlikely]] detail::throwChanged("nothing");
     return *std::forward<O>(value);
   } else {
