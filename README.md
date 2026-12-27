@@ -601,7 +601,7 @@ pnpm dev
 **Phase 7: Runtime & Standard Library** ✅
 - [x] CLI tool (`gsc`: compile, build native binaries, `gsc run`)
 - [x] Runtime library (`compiler/runtime/cpp`): one shared implementation of strings, arrays, maps, sets, JSON, regular expressions and the builtins, with each memory mode supplying only its storage
-- [x] Async/await (C++20 coroutines on an event loop of the runtime's own); object lifetimes across `await` are tested under AddressSanitizer
+- [x] Async/await (C++20 coroutines on an event loop of the runtime's own); `await` and `yield` inside larger expressions, such as `(await f())?.x`, `a ?? await g()` and in a template string; object lifetimes across `await` are tested under AddressSanitizer
 - [x] Shared arrays, maps and sets (reference semantics in both memory modes; `new Array(n)` has `n` elements, holding their type's default value rather than being empty)
 - [x] UTF-16 strings as in JavaScript, with JavaScript number formatting
 - [x] Closures (capture by reference, escaping closures, self-recursion, cycle detection GS303)

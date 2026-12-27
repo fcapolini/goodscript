@@ -169,20 +169,28 @@ function awaits(node: unknown): boolean {
   const { kind, await: forAwait } = node as { kind?: string; await?: boolean };
   if (kind === 'lambda') return false;
   if (kind === 'await' || forAwait === true) return true;
+  if (kind === 'call' && awaits(stepsOf(node as IRExpression))) return true;
   return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && awaits(child));
 }
 
+/** The statements of a function that is called on the spot, which is how an expression that takes steps is written */
+function stepsOf(expr: IRExpression): IRStatement[] | undefined {
+  if (expr.kind !== 'call' || expr.callee.kind !== 'lambda' || expr.callee.async || expr.callee.generator) return undefined;
+  return 'statements' in expr.callee.body ? expr.callee.body.statements : undefined;
+}
+
 /** Do the statements await or yield, other than inside a function of their own? */
-function suspends(node: unknown): boolean {
-  if (Array.isArray(node)) return node.some(suspends);
+function suspends(node: unknown, inSteps = false): boolean {
+  if (Array.isArray(node)) return node.some(n => suspends(n, inSteps));
   if (!node || typeof node !== 'object') return false;
   const { kind, operator, await: forAwait } = node as { kind?: string; operator?: string; await?: boolean };
   if (kind === 'lambda' || kind === 'functionDecl') return false;
   if (kind === 'await' || kind === 'unary' && (operator === UnaryOp.Await || operator === UnaryOp.Yield) || forAwait === true) return true;
+  if (kind === 'call' && suspends(stepsOf(node as IRExpression), true)) return true;
   // (a promise that is returned may be waited for)
-  const given = kind === 'return' ? (node as { value?: IRExpression }).value?.type : undefined;
+  const given = kind === 'return' && !inSteps ? (node as { value?: IRExpression }).value?.type : undefined;
   if (given?.kind === 'promise') return true;
-  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && suspends(child));
+  return Object.entries(node).some(([key, child]) => key !== 'type' && key !== 'source' && suspends(child, inSteps));
 }
 
 /** Is there something in a generator's body to be done when it is told to end: a finally block, or a loop over another? */
@@ -1420,6 +1428,35 @@ export class CppCodegen {
     return this.atModuleScope ? '' : '&';
   }
 
+  /**
+   * An expression that takes steps: a closure called on the spot. A closure can't await or yield for the function it is
+   * in, so if one of the `parts` does, the steps are a statement expression, which is part of the function itself
+   */
+  private inSteps(parts: unknown, steps: string, value: string, type?: string): string {
+    if (suspends(parts)) return `({ ${steps} ${value}; })`;
+    return `[${this.capture}]()${type ? ` -> ${type}` : ''} { ${steps} return ${value}; }()`;
+  }
+
+  /** A function called on the spot, some step of which awaits or yields for the function around it */
+  private stepsInPlace(steps: IRStatement[], returnType: IRType): string {
+    const last = steps[steps.length - 1];
+    if (last?.kind !== 'return' || !last.value) throw new Error('What awaits here has to end with its value');
+    const saved = { output: this.output, indent: this.indent };
+    this.output = [];
+    this.indent = 1;
+    this.generateStatements(steps.slice(0, -1));
+    const isNull = last.value.kind === 'literal' && last.value.value === null;
+    const value = isNull && this.isUnionWithNull(returnType) ? this.absentOf(returnType) : this.generateExpression(last.value);
+    const lines = this.output;
+    Object.assign(this, saved);
+    return `({\n${lines.map(line => line + '\n').join('')}  static_cast<std::type_identity_t<${this.generateCppType(returnType)}>>(${value});\n})`;
+  }
+
+  /** The texts joined by a StringBuilder */
+  private joined(parts: unknown, texts: string[]): string {
+    return `(${this.inSteps(parts, `auto sb = gs::StringBuilder(); ${texts.map(t => `sb.append(${t});`).join(' ')}`, 'sb.toString()')})`;
+  }
+
   private generateSourceConst(constDecl: any): void {
     // Check if this is an optional type (T | null)
     const isOptionalType = constDecl.type.kind === 'union' && this.isUnionWithNull(constDecl.type);
@@ -2103,7 +2140,7 @@ export class CppCodegen {
     });
     // (several are joined first, as one of them may read `s` too)
     const more = texts.length === 1 ? texts[0]
-      : `([${this.capture}]() { auto sb = gs::StringBuilder(); ${texts.map(t => `sb.append(${t});`).join(' ')} return sb.toString(); })()`;
+      : this.joined(rest, texts);
     return `${this.generateExpression(target)} += ${more}`;
   }
 
@@ -2253,25 +2290,22 @@ export class CppCodegen {
     const name = `gs_o${this.lockCount++}`;
     const subject: IRExpression = pure ? object : { kind: 'identifier', name, type: object.type };
     const tested = pure ? this.generateExpression(object) : name;
-    const access = this.generateExpression(rebuild(subject));
+    const rebuilt = rebuild(subject);
+    const access = this.generateExpression(rebuilt);
     const held = this.generateCppType(type);
-    const wrap = (body: string) => pure ? body
-      : `[${this.capture}]() { auto ${name} = ${this.generateExpression(object)}; ${body} }()`;
 
-    if (this.isVoidResult(type)) {
-      return pure
-        ? `(${tested} != nullptr ? (void)(${access}) : (void)0)`
-        : wrap(`if (${name} != nullptr) { ${access}; }`);
-    }
     let result: string;
-    if (type.kind === 'union' && this.isUnionWithNull(type)) {
+    if (this.isVoidResult(type)) {
+      result = `(${tested} != nullptr ? (void)(${access}) : (void)0)`;
+    } else if (type.kind === 'union' && this.isUnionWithNull(type)) {
       result = `(${tested} != nullptr ? ${held}(${access}) : ${held}())`;
     } else if (type.kind === 'primitive') {
       result = `(${tested} != nullptr ? ${access} : ${held}())`;
     } else {
       result = `(${tested} != nullptr ? ${access} : nullptr)`;
     }
-    return pure ? result : wrap(`return ${result};`);
+    return pure ? result
+      : this.inSteps([object, rebuilt], `auto ${name} = ${this.generateExpression(object)};`, result);
   }
 
   /**
@@ -2335,11 +2369,17 @@ export class CppCodegen {
       kind: 'identifier', name: `gs_p${id}`,
       type: present.length === 1 ? present[0] : { kind: 'union', types: present },
     };
-    const access = this.generateExpression(rebuild(value));
+    const rebuilt = rebuild(value);
+    const access = this.generateExpression(rebuilt);
     const open = `auto gs_o${id} = ${this.generateExpression(object)};`;
     const maybe = this.generateCppType(object.type).startsWith('gs::Maybe<');
     const take = `auto gs_p${id} = ${maybe ? `gs::present(gs_o${id})` : `*gs_o${id}`};`;
     const there = maybe ? `!gs::isNothing(gs_o${id})` : `gs_o${id}`;
+    if (suspends([object, rebuilt])) {
+      if (this.isVoidResult(type)) return `({ ${open} if (${there}) { ${take} ${access}; } })`;
+      const held = `std::type_identity_t<${this.generateCppType(type)}>`;
+      return `({ ${open} ${there} ? ({ ${take} static_cast<${held}>(${access}); }) : ${held}(); })`;
+    }
     return this.isVoidResult(type)
       ? `[${this.capture}]() { ${open} if (${there}) { ${take} ${access}; } }()`
       : `[${this.capture}]() -> ${this.generateCppType(type)} { ${open} if (!(${there})) return {}; ${take} return ${access}; }()`;
@@ -2398,20 +2438,23 @@ export class CppCodegen {
     const left = this.generateExpression(expr.left);
     const right = this.lockedRight(expr, () => this.generateExpression(expr.right));
     const given = this.generateCppType(expr.type);
-    const type = given === 'void' ? `std::decay_t<decltype(${right})>` : given;
+    const waits = suspends(expr);
     const [name, not] = [`gs_l${this.lockCount++}`, expr.operator === BinaryOp.Or ? '' : '!'];
-    if (this.readsPlace(expr.left) && !awaits(expr.right)) {
+    // (what gives nothing is awaited for its own sake)
+    if (waits && (given === 'void' || this.isVoidResult(expr.right.type))) return `(${this.condition(expr.left)} ? ${not ? `(void)(${right}) : (void)0` : `(void)0 : (void)(${right})`})`;
+    const type = given === 'void' ? `std::decay_t<decltype(${right})>` : given;
+    const either = (test: string, value: string) => waits
+      ? `${not}${test} ? gs::operand<${type}>(${value}) : gs::operand<${type}>(${right}); })`
+      : `if (${not}${test}) return gs::operand<${type}>(${value}); return gs::operand<${type}>(${right}); }()`;
+    const start = waits ? '({' : `[${this.capture}]() -> ${type} {`;
+    if (this.readsPlace(expr.left)) {
       // (what holds it and where are worked out once, and then asked and read)
       const { object, index } = expr.left;
       const read = { ...expr.left, object: { kind: 'identifier', name: `${name}_in`, type: object.type }, index: { kind: 'identifier', name: `${name}_at`, type: index.type } } as IRExpression;
-      return `[${this.capture}]() -> ${type} { auto ${name}_in = ${this.generateExpression(object)}; auto ${name}_at = ${this.generateExpression(index)}; ` +
-        `if (${not}gs::truthyIn(${name}_in, ${name}_at)) return gs::operand<${type}>(${this.generateExpression(read)}); return gs::operand<${type}>(${right}); }()`;
+      return `${start} auto ${name}_in = ${this.generateExpression(object)}; auto ${name}_at = ${this.generateExpression(index)}; ` +
+        either(`gs::truthyIn(${name}_in, ${name}_at)`, this.generateExpression(read));
     }
-    // (a lambda cannot await for the function around it: what is read twice has to be a name)
-    if (awaits(expr.right) && this.referenceKey(expr.left) !== null) {
-      return `(${not}gs::truthy(${left}) ? gs::operand<${type}>(${left}) : gs::operand<${type}>(${right}))`;
-    }
-    return `[${this.capture}]() -> ${type} { auto ${name} = ${left}; if (${not}gs::truthy(${name})) return gs::operand<${type}>(${name}); return gs::operand<${type}>(${right}); }()`;
+    return `${start} auto ${name} = ${left}; ${either(`gs::truthy(${name})`, name)}`;
   }
 
   /** A call that gives nothing back, or nothing but a possible absence */
@@ -2639,6 +2682,7 @@ export class CppCodegen {
           const whole = expr.type.kind === 'union' ? this.generateCppType(expr.type) : '';
           if (whole.startsWith('gs::Union<') && (this.isOptionalField(expr.left) ||
               this.isOptionalText(this.generateCppType(expr.left.type)))) {
+            if (suspends(expr)) return `({ auto gs_l = ${left}; !gs::isNothing(gs_l) ? ${whole}(gs::present(gs_l)) : ${whole}(${right}); })`;
             return `[${this.capture}]() -> ${whole} { auto gs_l = ${left}; if (!gs::isNothing(gs_l)) return gs::present(gs_l); return ${right}; }()`;
           }
           if (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type)) {
@@ -2650,11 +2694,17 @@ export class CppCodegen {
             const simple = !optional && !maybe && (expr.right.kind === 'literal' || expr.right.kind === 'identifier');
             return simple
               ? `(${left}).value_or(${right})`
-              : `[${this.capture}]() { auto gs_l = ${left}; return ${maybe ? '!gs::isNothing(gs_l)' : 'gs_l.has_value()'} ? ${optional ? 'gs_l' : maybe ? 'gs::present(gs_l)' : '*gs_l'} : ${right}; }()`;
+              : this.inSteps(expr, `auto gs_l = ${left};`,
+                `${maybe ? '!gs::isNothing(gs_l)' : 'gs_l.has_value()'} ? ${optional ? 'gs_l' : maybe ? 'gs::present(gs_l)' : '*gs_l'} : ${right}`);
           }
           // A pointer, a counted or weak reference, or a value TypeScript takes to be there
           // (narrowed to a value, a ?? b may still come to the absent b)
-          const result = this.isOptionalField(expr.right) || this.isUnionWithNull(expr.right.type) ? right : left;
+          const absent = this.isOptionalField(expr.right) || this.isUnionWithNull(expr.right.type);
+          if (suspends(expr)) {
+            const type = `std::type_identity_t<${absent ? this.generateCppType(expr.right.type) : 'std::decay_t<decltype(gs_l)>'}>`;
+            return `({ auto gs_l = ${left}; !gs::isNothing(gs_l) ? static_cast<${type}>(gs_l) : static_cast<${type}>(${right}); })`;
+          }
+          const result = absent ? right : left;
           return `[${this.capture}]() -> std::decay_t<decltype(${result})> { auto gs_l = ${left}; if (!gs::isNothing(gs_l)) return gs_l; return ${right}; }()`;
         }
 
@@ -2696,8 +2746,7 @@ export class CppCodegen {
                 return partIsString ? partExpr : `gs::String::from(${partExpr})`;
               });
               
-              // Generate: ([&]() { auto sb = gs::StringBuilder(); sb.append(part1); ... return sb.toString(); })()
-              return `([${this.capture}]() { auto sb = gs::StringBuilder(); ${builderParts.map(p => `sb.append(${p});`).join(' ')} return sb.toString(); })()`;
+              return this.joined(parts, builderParts);
             }
             
             // For short chains, use simple concatenation
@@ -2793,6 +2842,9 @@ export class CppCodegen {
       }
       
       case 'call': {
+        const steps = stepsOf(expr);
+        if (steps && suspends(steps, true)) return this.stepsInPlace(steps, expr.type);
+
         // obj?.method(args): the whole call is skipped when obj is empty
         if (expr.callee.kind === 'memberAccess' && expr.callee.optional) {
           const callee = expr.callee;
@@ -2863,8 +2915,16 @@ export class CppCodegen {
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_call' && expr.arguments.length >= 2) {
           const name = this.methodName(String((expr.arguments[1] as IRLiteral).value));
-          const args = expr.arguments.slice(2).map(a => this.generateExpression(a)).join(', ');
-          return `gs::visit(${this.generateExpression(expr.arguments[0])}, [${this.capture}](auto& gs_a) { return gs::deref(gs_a).${name}(${args}); })`;
+          const given = expr.arguments.slice(2);
+          const [object, ...args] = [expr.arguments[0], ...given].map(a => this.generateExpression(a));
+          const call = (object: string, args: string[]) =>
+            `gs::visit(${object}, [${this.capture}](auto& gs_a) { return gs::deref(gs_a).${name}(${args.join(', ')}); })`;
+          if (!suspends(given)) return call(object, args);
+          // (the closure can't await: the arguments are worked out before it, each in its turn)
+          const id = this.lockCount++;
+          const early = given.map(a => a.kind !== 'literal' && a.kind !== 'lambda');
+          return `({ auto gs_on${id} = ${object}; ${args.map((a, i) => early[i] ? `auto gs_x${id}_${i} = ${a}; ` : '').join('')}` +
+            `${call(`gs_on${id}`, args.map((a, i) => early[i] ? `gs_x${id}_${i}` : a))}; })`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_newArray' && expr.arguments.length === 1) {
           const element = this.elementCppType(expr.callee.typeArgs![0]);
@@ -2887,8 +2947,8 @@ export class CppCodegen {
           const method = items.callee as Extract<IRExpression, { kind: 'memberAccess' }>;
           const held: IRExpression = { kind: 'identifier', name: 'gs_source', type: method.object.type };
           const call = this.generateExpression({ ...items, callee: { ...method, object: held } });
-          return `[&] { auto gs_source = ${this.generateExpression(method.object)}; ` +
-            `return gs::iterableFrom<${element}>([gs_source] { return ${call}; }); }()`;
+          return this.inSteps(method.object, `auto gs_source = ${this.generateExpression(method.object)};`,
+            `gs::iterableFrom<${element}>([gs_source] { return ${call}; })`);
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_toArray' && expr.arguments.length === 1) {
           const element = this.generateCppType(expr.callee.typeArgs![0]);
@@ -3514,8 +3574,7 @@ export class CppCodegen {
                 return partIsString ? partExpr : `gs::String::from(${partExpr})`;
               });
               
-              // Generate: ([&]() { auto sb = gs::StringBuilder(); sb.append(part1); ... return sb.toString(); })()
-              return `([${this.capture}]() { auto sb = gs::StringBuilder(); ${builderParts.map(p => `sb.append(${p});`).join(' ')} return sb.toString(); })()`;
+              return this.joined(parts, builderParts);
             }
             
             // For short chains (< 3 parts), use simple concatenation
