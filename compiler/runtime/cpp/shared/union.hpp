@@ -230,4 +230,23 @@ decltype(auto) visit(const Union<Ts...>& value, F&& f) {
 template<typename F, typename V>
 decltype(auto) visit(const std::optional<V>& value, F&& f) { return visit(*value, std::forward<F>(f)); }
 
+namespace union_detail {
+template<typename F, typename U> struct GivesOne;
+template<typename F, typename First, typename... Rest> struct GivesOne<F, Union<First, Rest...>> {
+  static constexpr bool value = (std::is_same_v<std::invoke_result_t<F&, const First&>, std::invoke_result_t<F&, const Rest&>> && ...);
+};
+}  // namespace union_detail
+
+/** visit, where what f gives may be of another type for each that the union holds: they come to an R */
+template<typename R, typename U, typename F>
+decltype(auto) visitAs(const U& value, F&& f) {
+  if constexpr (requires { value.has_value(); }) return visitAs<R>(*value, std::forward<F>(f));
+  else if constexpr (union_detail::GivesOne<F, U>::value) return visit(value, std::forward<F>(f));
+  else if constexpr (std::is_void_v<R>) visit(value, [&](auto& held) { (void)f(held); });
+  else return visit(value, [&](auto& held) -> R {
+    if constexpr (std::is_void_v<decltype(f(held))>) { f(held); return R{}; }
+    else return static_cast<R>(f(held));
+  });
+}
+
 }  // namespace gs

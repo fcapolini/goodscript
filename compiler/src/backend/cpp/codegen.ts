@@ -2852,6 +2852,13 @@ export class CppCodegen {
             object => ({ ...expr, callee: { ...callee, optional: false, object } }), expr.type);
         }
 
+        // the same of a value of one of several types
+        if (expr.callee.kind === 'identifier' && expr.callee.optional) {
+          const { callee, arguments: [object, ...others] } = expr;
+          return this.optionalExpression(object,
+            object => ({ ...expr, callee: { ...callee, optional: false }, arguments: [object, ...others] }), expr.type);
+        }
+
         // a generic function declared inside another is told its types by an argument for each
         if (expr.callee.kind === 'identifier' && expr.callee.tagged && expr.callee.typeArgs) {
           const { typeArgs, tagged: _, ...callee } = expr.callee;
@@ -2896,7 +2903,7 @@ export class CppCodegen {
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_field' && expr.arguments.length === 2) {
           const written = String((expr.arguments[1] as IRLiteral).value);
           const [field, member] = [this.fieldName(written), this.fieldName(written, true)];
-          return `gs::visit(${this.generateExpression(expr.arguments[0])}, [${this.capture}](auto& gs_a) { ` +
+          return `gs::visitAs<${this.generateCppType(expr.type)}>(${this.generateExpression(expr.arguments[0])}, [${this.capture}](auto& gs_a) { ` +
             `if constexpr (requires { gs::deref(gs_a).${field}; }) return gs::deref(gs_a).${field}; ` +
             // (the size of a Map or a Set is a function)
             `else if constexpr (requires { gs::deref(gs_a).${member}(); }) return gs::deref(gs_a).${member}(); ` +
@@ -2918,7 +2925,7 @@ export class CppCodegen {
           const given = expr.arguments.slice(2);
           const [object, ...args] = [expr.arguments[0], ...given].map(a => this.generateExpression(a));
           const call = (object: string, args: string[]) =>
-            `gs::visit(${object}, [${this.capture}](auto& gs_a) { return gs::deref(gs_a).${name}(${args.join(', ')}); })`;
+            `gs::visitAs<${this.generateCppType(expr.type)}>(${object}, [${this.capture}](auto& gs_a) { return gs::deref(gs_a).${name}(${args.join(', ')}); })`;
           if (!suspends(given)) return call(object, args);
           // (the closure can't await: the arguments are worked out before it, each in its turn)
           const id = this.lockCount++;

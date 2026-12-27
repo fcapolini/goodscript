@@ -2523,6 +2523,7 @@ export class IRLowering {
           ...(ssaExpr.ofModule ? { ofModule: true } : {}),
           ...(ssaExpr.typeArgs ? { typeArgs: ssaExpr.typeArgs } : {}),
           ...(ssaExpr.tagged ? { tagged: true } : {}),
+          ...(ssaExpr.optional ? { optional: true } : {}),
           ...(ssaExpr.nothing ? { nothing: ssaExpr.nothing } : {}),
           type: ssaExpr.type,
         };
@@ -3490,12 +3491,14 @@ export class IRLowering {
         if (!owner.isUnion()) continue;
         const value = this.asUnion(access.expression, sourceFile);
         if (!value || !this.isVariantUnion(value.type)) continue;
-        const members = owner.types.filter(member => {
+        const held = (member: ts.Type) => {
           const property = this.typeChecker.getPropertyOfType(member, access.name.text);
-          if (!property) return false;
-          const propertyType = this.typeChecker.getTypeOfSymbolAtLocation(property, access);
-          return parts(propertyType).some(t => t.isLiteral() ? String(t.value) === word.text : !(t.flags & ts.TypeFlags.Literal));
-        });
+          return property ? parts(this.typeChecker.getTypeOfSymbolAtLocation(property, access)) : [];
+        };
+        const members = owner.types.filter(member =>
+          held(member).some(t => t.isLiteral() ? String(t.value) === word.text : !(t.flags & ts.TypeFlags.Literal)));
+        // (one that may hold something else as well, such as any number, has to be asked for its value)
+        if (members.some(member => held(member).length !== 1 || !held(member)[0].isLiteral())) continue;
         const found = anyOf(value, value.type, members.map(toIR));
         return found && (unequal ? negate(found) : found);
       }
@@ -3872,14 +3875,17 @@ export class IRLowering {
       const object = this.lowerExpr(node.expression, sourceFile);
       const property = node.name.text;
       // A property every member of a union has: read from whichever one it holds
-      if (this.isVariantUnion(object.type) && !node.questionDotToken) {
-        const type = this.inferType(node);
+      if (this.isVariantUnion(object.type)) {
+        const skipped = this.isSkippedUnion(node, object);
+        const type = skipped ? optionalOf(this.inferType(node)) : this.inferType(node);
         const owner = this.typeChecker.getNonNullableType(this.typeChecker.getTypeAtLocation(node.expression));
         if (owner.isUnion() && owner.types.every(t => !!recordValue(t))) {
           const key = expr.literal(property, types.string());
-          return isWritten(node) ? expr.index(object, key, type) : this.lookup('gs_readIn', object, key, type);
+          if (isWritten(node)) return expr.index(object, key, type);
+          const read = this.lookup('gs_readIn', object, key, type) as Extract<IRExpr, { kind: 'callExpr' }>;
+          return { ...read, callee: { ...read.callee, ...(skipped && { optional: true }) } as IRExpr };
         }
-        const callee = expr.variable('gs_field', 0, types.function([object.type], type));
+        const callee = { ...expr.variable('gs_field', 0, types.function([object.type], type)), ...(skipped && { optional: true }) } as IRExpr;
         return expr.call(callee, [object, expr.literal(property, types.string())], type);
       }
       const optional = this.isSkipped(node, object);  // true for optional chaining (obj?.field)
@@ -3903,7 +3909,7 @@ export class IRLowering {
       // gone, and a call may have cleared the variable since it was tested)
       if (optional && this.strictNulls &&
           (this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node)) || !!node.questionDotToken && isBeforeCoalesce(node))) {
-        type = optionalOf(presentType(type));
+        type = optionalOf(this.isVariantUnion(type) ? type : presentType(type));
       }
       const access = expr.fieldAccess(object, property, type, optional);
       return this.isField(node) ? { ...access, field: true } as IRExpr : access;
@@ -4028,7 +4034,9 @@ export class IRLowering {
       }
       // c ? { kind: 'a' } : { kind: 'b', n: 1 }: each is made as the one of the wanted types that it is
       // (or as that and nothing: c ? { n: 1 } : undefined)
-      const place = type.kind === 'union' ? this.typeChecker.getContextualType(node) : undefined;
+      // (one class or nothing is a pointer, unless what is wanted is one of several)
+      const mayBeNothing = [whenTrue, whenFalse].some(side => isAbsentType(side.type) || side.kind === 'literal' && side.value === null);
+      const place = type.kind === 'union' || mayBeNothing ? this.typeChecker.getContextualType(node) : undefined;
       const wanted = place?.isUnion() ? this.convertTsTypeToIRType(place) : undefined;
       const given = [whenTrue, whenFalse].flatMap(side => side.type.kind === 'union' ? side.type.types : [side.type]);
       if (wanted?.kind === 'union' && given.every(t =>
@@ -5696,6 +5704,11 @@ export class IRLowering {
       ts.isOptionalChain(node) && object.type.kind === 'union' && object.type.types.some(isAbsentType);
   }
 
+  /** Is a member of a value of one of several types skipped, as there may be no value? */
+  private isSkippedUnion(node: ts.PropertyAccessExpression, object: IRExpr): boolean {
+    return this.isSkipped(node, object) && object.type.kind === 'union' && object.type.types.some(isAbsentType);
+  }
+
   /**
    * a?.b of an array or a string that cannot be null: there is nothing to test, and C++ has
    * no test to make. (What is read out of an array may be past its end, so it is left be)
@@ -6552,9 +6565,10 @@ export class IRLowering {
       const args = this.lowerCallArguments(node, sourceFile);
 
       // A method every member of a union has: called on whichever one it holds
-      if (this.isVariantUnion(object.type) && !optional && !this.isLibraryCall(node)) {
-        const resultType = this.inferType(node);
-        const callee = expr.variable('gs_call', 0, types.function([object.type], resultType));
+      if (this.isVariantUnion(object.type) && !this.isLibraryCall(node)) {
+        const skipped = this.isSkippedUnion(node.expression, object);
+        const resultType = skipped ? optionalOf(this.inferType(node)) : this.inferType(node);
+        const callee = { ...expr.variable('gs_call', 0, types.function([object.type], resultType)), ...(skipped && { optional: true }) } as IRExpr;
         return expr.call(callee, [object, expr.literal(method, types.string()), ...args], resultType);
       }
 
@@ -7014,7 +7028,8 @@ export class IRLowering {
   private normalizeUnion(members: IRType[]): IRType {
     // ('up' | 'down' is a string, and so is string | 'up': each alternative is there once)
     const unionTypes: IRType[] = [];
-    for (const member of members) {
+    // (type Pet = Cat | Dog: a Pet | undefined is one of three)
+    for (const member of members.flatMap(m => this.isVariantUnion(m) ? m.types : [m])) {
       if (!unionTypes.some(t => typeKey(t) === typeKey(member))) unionTypes.push(member);
     }
     if (unionTypes.length === 1) return unionTypes[0];
@@ -7092,7 +7107,7 @@ export class IRLowering {
       // A number, string or boolean read through ?. may be absent
       if (this.strictNulls && ts.isOptionalChain(decl.initializer) &&
           this.mayBeAbsent(this.typeChecker.getTypeAtLocation(decl.initializer))) {
-        return optionalOf(presentType(inferred));
+        return optionalOf(this.isVariantUnion(inferred) ? inferred : presentType(inferred));
       }
       return inferred;
     }

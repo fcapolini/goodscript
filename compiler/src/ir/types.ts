@@ -350,6 +350,7 @@ export interface IRVariable {
   type: IRType;
   typeArgs?: IRType[]; // for a generic function being called
   tagged?: boolean; // that is declared inside another: it is told them by an argument for each
+  optional?: boolean; // Reads or calls a member of its first argument, and is skipped where that is absent
   nothing?: Nothing; // for gs::shown
   source?: SourceLocation;
 }
@@ -526,7 +527,7 @@ export enum UnaryOp {
 export type IRExpression =
   | { kind: 'literal'; value: number | string | boolean | null; type: IRType; location?: { line: number; column: number } }
   // (tagged: a generic function declared inside another, which is told its types by an argument for each)
-  | { kind: 'identifier'; name: string; ofModule?: boolean; typeArgs?: IRType[]; tagged?: boolean; nothing?: Nothing; type: IRType; location?: { line: number; column: number } }
+  | { kind: 'identifier'; name: string; ofModule?: boolean; typeArgs?: IRType[]; tagged?: boolean; optional?: boolean; nothing?: Nothing; type: IRType; location?: { line: number; column: number } }
   | { kind: 'binary'; operator: BinaryOp; left: IRExpression; right: IRExpression; ownWrites?: boolean; inDouble?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'unary'; operator: UnaryOp; operand: IRExpression; inDouble?: boolean; type: IRType; location?: { line: number; column: number } }
   | { kind: 'call'; callee: IRExpression; arguments: IRExpression[]; type: IRType; location?: { line: number; column: number } }
