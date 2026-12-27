@@ -3945,7 +3945,11 @@ export class IRLowering {
         fullType = contextualType ? this.convertTsTypeToIRType(contextualType) : this.inferType(node);
         // a context such as `any` says nothing about the elements: use the literal's own type
         if (!isOptionalType(fullType) && fullType.kind !== 'array' && fullType.kind !== 'tuple') {
-          fullType = this.inferType(node);
+          // (of a `string | string[]` it is the array, where the literal's own type isn't one of them: that of [])
+          const arrays = fullType.kind === 'union' ? fullType.types.filter(t => t.kind === 'array') : [];
+          const own = this.inferType(node);
+          fullType = arrays.length > 0 && !arrays.some(t => typeKey(t) === typeKey(own)) &&
+            (arrays.length === 1 || elements.length === 0) ? arrays[0] : own;
         }
       }
       
@@ -4043,7 +4047,7 @@ export class IRLowering {
       // (or as that and nothing: c ? { n: 1 } : undefined)
       // (one class or nothing is a pointer, unless what is wanted is one of several)
       const mayBeNothing = [whenTrue, whenFalse].some(side => isAbsentType(side.type) || side.kind === 'literal' && side.value === null);
-      const place = type.kind === 'union' || mayBeNothing ? this.typeChecker.getContextualType(node) : undefined;
+      const place = type.kind === 'union' || mayBeNothing || typeKey(whenTrue.type) !== typeKey(whenFalse.type) ? this.typeChecker.getContextualType(node) : undefined;
       const wanted = place?.isUnion() ? this.convertTsTypeToIRType(place) : undefined;
       const given = [whenTrue, whenFalse].flatMap(side => side.type.kind === 'union' ? side.type.types : [side.type]);
       if (wanted?.kind === 'union' && given.every(t =>
@@ -4812,7 +4816,10 @@ export class IRLowering {
           const callSignatures = this.typeChecker.getNonNullableType(contextualType).getCallSignatures();
           if (callSignatures.length > 0) {
             const sig = callSignatures[0];
-            if (paramIndex >= (this.restIndex(sig) ?? Infinity)) {
+            // (a callback of a method that string[] and number[] both have takes the elements of either)
+            const either = this.typeChecker.getTypeAtLocation(p);
+            if (paramIndex >= (this.restIndex(sig) ?? Infinity) ||
+                callSignatures.length > 1 && contextualType.flags & ts.TypeFlags.UnionOrIntersection && !(either.flags & ts.TypeFlags.Any)) {
               paramType = this.convertTsTypeToIRType(this.typeChecker.getTypeAtLocation(p));
             } else if (sig.parameters.length > paramIndex) {
               const lambdaParamSymbol = sig.parameters[paramIndex];
@@ -6572,12 +6579,23 @@ export class IRLowering {
       const args = this.lowerCallArguments(node, sourceFile);
 
       // A method every member of a union has: called on whichever one it holds
-      if (this.isVariantUnion(object.type) && !this.isLibraryCall(node)) {
-        const skipped = this.isSkippedUnion(node.expression, object);
-        const resultType = skipped ? optionalOf(this.inferType(node)) : this.inferType(node);
-        const callee = { ...expr.variable('gs_call', 0, types.function([object.type], resultType)), ...(skipped && { optional: true }) } as IRExpr;
-        return expr.call(callee, [object, expr.literal(method, types.string()), ...args], resultType);
+      const called = node.expression;
+      const callOfUnion = (name: string, type: IRType): IRExpr => {
+        const skipped = this.isSkippedUnion(called, object);
+        const resultType = skipped ? optionalOf(type) : type;
+        // (those of a built-in type are each called as one of that type is)
+        const builtIn = object.type.kind === 'union' ? object.type.types.filter(t => !isAbsentType(t) && !['class', 'interface', 'struct'].includes(t.kind)) : [];
+        const callee = { ...expr.variable('gs_call', 0, types.function([object.type], resultType)), ...(skipped && { optional: true }),
+          ...(builtIn.length > 0 && { typeArgs: builtIn }) } as IRExpr;
+        return expr.call(callee, [object, expr.literal(name, types.string()), ...args], resultType);
+      };
+      // An object of the program's that has no toString of its own
+      if (method === 'toString' && args.length === 0 && !optional && ['class', 'interface', 'struct'].includes(object.type.kind) && this.isLibraryCall(node) &&
+          this.typeChecker.getTypeAtLocation(node.expression.expression).symbol?.declarations?.every(d => !d.getSourceFile().isDeclarationFile)) {
+        return this.convertToString(object);
       }
+      const ofUnion = this.isVariantUnion(object.type);
+      if (ofUnion && !this.isLibraryCall(node)) return callOfUnion(method, this.inferType(node));
 
       let type = this.inferType(node);
       if (method === 'fill' && object.type.kind === 'array') type = object.type;
@@ -6593,6 +6611,7 @@ export class IRLowering {
         const canSayNothing =
           (object.type.kind === 'map' && method === 'get') ||
           (object.type.kind === 'array' && (method === 'pop' || method === 'shift')) ||
+          ofUnion && ['get', 'pop', 'shift'].includes(method) ||
           (method === 'at' && (object.type.kind === 'array' || object.type.kind === 'union' ||
             object.type.kind === 'primitive' && object.type.type === PrimitiveType.String));
         // (exec and match give the optional itself: the `!` takes the value out of it)
@@ -6603,6 +6622,7 @@ export class IRLowering {
           name = `try_${method}`;
         }
       }
+      if (ofUnion) return callOfUnion(name, type);
       
       // Convert to regular call with fieldAccess callee (preserves optional flag)
       const memberType = this.inferType(node.expression);
@@ -6760,7 +6780,8 @@ export class IRLowering {
     }
 
     // `v is string` says a function gives a boolean
-    if (ts.isTypePredicateNode(typeNode)) return types.boolean();
+    // (`asserts x is T` returns nothing: said to give a boolean, C++ takes it that it always throws)
+    if (ts.isTypePredicateNode(typeNode)) return typeNode.assertsModifier ? types.void() : types.boolean();
 
     // 'circle', 42 and true are a string, a number and a boolean that hold one value
     if (ts.isLiteralTypeNode(typeNode)) {

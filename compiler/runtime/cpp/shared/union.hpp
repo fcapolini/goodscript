@@ -237,6 +237,13 @@ template<typename F, typename First, typename... Rest> struct GivesOne<F, Union<
 };
 }  // namespace union_detail
 
+/** A value as an R that can hold it: a string[] made by a method of string[] | number[] that gives a (string | number)[] */
+template<typename R, typename S>
+R widen(S&& value) {
+  if constexpr (std::is_constructible_v<R, S>) return static_cast<R>(std::forward<S>(value));
+  else return value.map([](const auto& element) { return widen<typename R::value_type>(element); });
+}
+
 /** visit, where what f gives may be of another type for each that the union holds: they come to an R */
 template<typename R, typename U, typename F>
 decltype(auto) visitAs(const U& value, F&& f) {
@@ -245,7 +252,7 @@ decltype(auto) visitAs(const U& value, F&& f) {
   else if constexpr (std::is_void_v<R>) visit(value, [&](auto& held) { (void)f(held); });
   else return visit(value, [&](auto& held) -> R {
     if constexpr (std::is_void_v<decltype(f(held))>) { f(held); return R{}; }
-    else return static_cast<R>(f(held));
+    else return widen<R>(f(held));
   });
 }
 

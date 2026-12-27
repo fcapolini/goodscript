@@ -428,7 +428,9 @@ function createProgram(files: string[], options: CliOptions): ts.Program {
   // Only a native build takes a package's native source: JavaScript runs what was built
   if (options.gsTarget !== 'cpp') return ts.createProgram([...files, OWNERSHIP_TYPES], compilerOptions);
   // No browser globals: a native program has none, and one (FileSystem) would hide its own
-  const native: ts.CompilerOptions = { ...compilerOptions, lib: ['lib.es2023.d.ts'], types: [] };
+  // (noImplicitAny is for the types alone, and not reported: without it, what a callback of
+  // `string[] | number[]` is given is an `any`)
+  const native: ts.CompilerOptions = { ...compilerOptions, noImplicitAny: true, lib: ['lib.es2023.d.ts'], types: [] };
   return ts.createProgram([...files, OWNERSHIP_TYPES, NATIVE_TYPES], native, packageHost(native));
 }
 

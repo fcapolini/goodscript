@@ -43,6 +43,12 @@ public:
   explicit operator bool() const { return !isZero(); }
 
   String toString() const { return String(str()); }
+  /** As en-US writes it: thousands apart */
+  String toLocaleString() const {
+    std::string text = str();
+    for (int at = static_cast<int>(text.size()) - 3; at > (negative_ ? 1 : 0); at -= 3) text.insert(at, 1, ',');
+    return String(text);
+  }
 
   double toDouble() const {
     double result = 0;

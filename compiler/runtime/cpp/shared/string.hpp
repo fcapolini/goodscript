@@ -104,8 +104,10 @@ public:
 
   String& operator=(const String& other) = default;
   String& operator=(String&& other) noexcept = default;
-  String& operator=(const char* s) { return *this = String(s); }
-  String& operator=(const std::string& s) { return *this = String(s); }
+  // (a template, as `text = {}` would be a null `const char*` otherwise, and not the empty string)
+  template<typename S>
+    requires (std::is_convertible_v<const S&, const char*> || std::is_same_v<S, std::string>)
+  String& operator=(const S& s) { return *this = String(s); }
 
   // The text as the other runtimes and the outside world know it
 
@@ -357,7 +359,7 @@ public:
 
   // Taking parts
 
-  String slice(int begin, std::optional<int> end = std::nullopt) const {
+  String slice(int begin = 0, std::optional<int> end = std::nullopt) const {
     int len = length();
     int from = begin < 0 ? std::max(0, len + begin) : std::min(begin, len);
     int to = end.has_value() ? (*end < 0 ? std::max(0, len + *end) : std::min(*end, len)) : len;

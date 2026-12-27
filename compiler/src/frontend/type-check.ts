@@ -19,6 +19,7 @@ export function checkedProgram(program: ts.Program): ts.Program {
   const options: ts.CompilerOptions = {
     ...program.getCompilerOptions(),
     strictNullChecks: true,
+    noImplicitAny: false,
     lib: ['lib.es2023.d.ts'],
     types: [],
     skipLibCheck: true,

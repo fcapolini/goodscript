@@ -59,7 +59,7 @@ export class CppHarness {
       module: ts.ModuleKind.ES2022,
       moduleResolution: ts.ModuleResolutionKind.Node10,
       skipLibCheck: true,
-      strictNullChecks: true,
+      strictNullChecks: true, noImplicitAny: true,
       lib: ['lib.es2023.d.ts'],
       types: [],
     };

@@ -55,6 +55,14 @@ template<> struct MatchInfo<String> {
 }  // namespace detail
 
 namespace detail {
+/** What concat() would add the elements of: an array, or one of several types that may be one */
+template<typename E> constexpr bool mayBeArray = requires(const E& e) { e.get_or_default(0); };
+template<template<typename...> class Of, typename... Ts>
+  requires (!requires(const Of<Ts...>& e) { e.get_or_default(0); })
+constexpr bool mayBeArray<Of<Ts...>> = (mayBeArray<Ts> || ...);
+}  // namespace detail
+
+namespace detail {
 /** Throws the TypeError of reduce() of nothing (defined in shared/error.hpp, once Error is) */
 [[noreturn]] void throwEmptyReduce();
 /** Throws the RangeError of a length an array cannot have (defined there too) */
@@ -525,9 +533,19 @@ public:
    * Concatenates arrays and returns a new array
    * Equivalent to TypeScript: arr.concat(other)
    */
-  template <typename... Rest>
-  Array<T> concat(const Array<T>& first, const Array<T>& second, const Rest&... rest) const {
+  template <typename First, typename Second, typename... Rest>
+  Array<T> concat(const First& first, const Second& second, const Rest&... rest) const {
     return concat(first).concat(second, rest...);
+  }
+  Array<T> concat() const { return slice(); }
+
+  /** A value that is no array, and can't hold one, is added as it is */
+  template <typename E>
+    requires (!detail::mayBeArray<E> && std::is_constructible_v<T, const E&>)
+  Array<T> concat(const E& element) const {
+    Array<T> result = slice();
+    result.push(T(element));
+    return result;
   }
 
   Array<T> concat(const Array<T>& other) const {

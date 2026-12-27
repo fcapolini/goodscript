@@ -2923,17 +2923,30 @@ export class CppCodegen {
           return `std::get<${tuple.kind === 'tuple' ? tuple.elements.length - 1 : 0}>(${this.generateExpression(expr.arguments[0])})`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_call' && expr.arguments.length >= 2) {
-          const name = this.methodName(String((expr.arguments[1] as IRLiteral).value));
+          const written = String((expr.arguments[1] as IRLiteral).value);
+          const name = this.methodName(written.replace(/^try_/, ''));
+          const builtIn = expr.callee.typeArgs ?? [];
+          const { type } = expr.arguments[0];
+          const others = type.kind === 'union' && type.types.some(t => ['class', 'interface', 'struct'].includes(t.kind));
           const given = expr.arguments.slice(2);
-          const [object, ...args] = [expr.arguments[0], ...given].map(a => this.generateExpression(a));
-          const call = (object: string, args: string[]) =>
-            `gs::visitAs<${this.generateCppType(expr.type)}>(${object}, [${this.capture}](auto& gs_a) { return gs::deref(gs_a).${name}(${args.join(', ')}); })`;
-          if (!suspends(given)) return call(object, args);
+          const call = (object: string, args: IRExpression[]) => {
+            // (a number has functions for methods, an array takes its elements: each type is called in its own way)
+            const own = builtIn.map(t => {
+              const held: IRExpression = { kind: 'identifier', name: 'gs_a', type: t };
+              return `if constexpr (std::is_same_v<std::remove_cvref_t<decltype(gs_a)>, ${this.generateCppType(t)}>) return ${this.generateExpression({
+                ...expr, callee: { kind: 'memberAccess', object: held, member: written, type: (expr.callee as { type: IRType }).type }, arguments: args })}; else `;
+            }).join('');
+            const all = (name === 'toString' && args.length === 0 ? 'if constexpr (requires { gs::String::from(gs_a); }) return gs::String::from(gs_a); else ' : '') +
+              `return gs::deref(gs_a).${name}(${args.map(a => this.generateExpression(a)).join(', ')});`;
+            return `gs::visitAs<${this.generateCppType(expr.type)}>(${object}, [${this.capture}](auto& gs_a) { ${own}${others || own === '' ? all : 'return gs::never<void>();'} })`;
+          };
+          const object = this.generateExpression(expr.arguments[0]);
+          if (!suspends(given)) return call(object, given);
           // (the closure can't await: the arguments are worked out before it, each in its turn)
           const id = this.lockCount++;
           const early = given.map(a => a.kind !== 'literal' && a.kind !== 'lambda');
-          return `({ auto gs_on${id} = ${object}; ${args.map((a, i) => early[i] ? `auto gs_x${id}_${i} = ${a}; ` : '').join('')}` +
-            `${call(`gs_on${id}`, args.map((a, i) => early[i] ? `gs_x${id}_${i}` : a))}; })`;
+          return `({ auto gs_on${id} = ${object}; ${given.map((a, i) => early[i] ? `auto gs_x${id}_${i} = ${this.generateExpression(a)}; ` : '').join('')}` +
+            `${call(`gs_on${id}`, given.map((a, i) => early[i] ? { kind: 'identifier', name: `gs_x${id}_${i}`, type: a.type } : a))}; })`;
         }
         if (expr.callee.kind === 'identifier' && expr.callee.name === 'gs_newArray' && expr.arguments.length === 1) {
           const element = this.elementCppType(expr.callee.typeArgs![0]);
@@ -3078,9 +3091,16 @@ export class CppCodegen {
           
           // Check if this is a Number method
           const numberMethods = new Set(['toFixed', 'toExponential', 'toPrecision', 'toString', 'toLocaleString']);
-          if (objectType.kind === 'primitive' && objectType.type === PrimitiveType.Boolean &&
-              expr.callee.member === 'toString') {
+          const isBoolean = objectType.kind === 'primitive' && objectType.type === PrimitiveType.Boolean;
+          const isString = objectType.kind === 'primitive' && objectType.type === PrimitiveType.String;
+          if (expr.arguments.length === 0 && (expr.callee.member === 'toString' &&
+                (isBoolean || isString || ['array', 'tuple', 'map', 'set'].includes(objectType.kind)) ||
+              expr.callee.member === 'toLocaleString' && (isBoolean || isString))) {
             return `gs::String::from(${this.generateExpression(expr.callee.object)})`;
+          }
+          if (expr.callee.member === 'valueOf' && expr.arguments.length === 0 &&
+              (isNumber || isBoolean || isString || objectType.kind === 'bigint')) {
+            return `(${this.generateExpression(expr.callee.object)})`;
           }
           if (isNumber && numberMethods.has(expr.callee.member)) {
             const obj = this.generateExpression(expr.callee.object);
