@@ -112,8 +112,9 @@ npx vitest run --config vitest.equiv.config.ts --poolOptions.threads.maxThreads=
 - The real programs are skipped if they have not been downloaded. `npm run test:equiv:real` in the root downloads
   them if they are missing, and compares them with `expected.json`. Use `npm run test:equiv:real:update` when a fix
   changes their results on purpose.
-- Watch the disk: 5 GB were free on 30 December. Runs that are stopped or fail can leave `gsc-cpp-*` folders in
-  `$TMPDIR`.
+- Watch the disk. Zig never empties its build cache, `~/.cache/zig`: it reached 48 GB in five days of heavy
+  testing. It can be deleted whenever no build is running, and the next build is then slower, once (about 17
+  seconds). Runs that are stopped or fail can also leave `gsc-*`, `gs-*` and `goodscript-*` folders in `$TMPDIR`.
 
 ## Known gaps
 
