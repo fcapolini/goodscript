@@ -52,7 +52,7 @@ R operand(const V& value) {
 /** `v === null` or `v === undefined`, whatever TypeScript says v is */
 template<typename T>
 bool isNothing(const T& value) {
-  if constexpr (std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, std::monostate>) return true;
+  if constexpr (std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, std::nullopt_t> || std::is_same_v<T, std::monostate>) return true;
   else if constexpr (std::is_pointer_v<T>) return value == nullptr;
   else if constexpr (requires { value.has_value(); }) return !value.has_value() || isNothing(*value);
   // an `object` or an `unknown`

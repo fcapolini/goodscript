@@ -2679,13 +2679,17 @@ export class CppCodegen {
         // a ?? b: the value of a, or b when a is empty
         if (expr.operator === BinaryOp.Coalesce) {
           const left = this.generateExpression(expr.left);
-          const right = this.generateExpression(expr.right);
-          // (number | null ?? '-' comes to a number or a string, which neither side is by itself)
+          const isHeldMaybe = this.isOptionalField(expr.left) || !!expr.left.type && this.isUnionWithNull(expr.left.type);
+          const right = !isHeldMaybe && this.isRuledOut(expr.right.type, expr.type)
+            ? `gs::ruledOut<${this.generateCppType(expr.type)}>(${this.generateExpression(expr.right)})` : this.generateExpression(expr.right);
+          // (number | null ?? '-' comes to a number or a string, which neither side is by itself, and
+          // string | null ?? number | null to either or nothing)
           const whole = expr.type.kind === 'union' ? this.generateCppType(expr.type) : '';
-          if (whole.startsWith('gs::Union<') && (this.isOptionalField(expr.left) ||
-              this.isOptionalText(this.generateCppType(expr.left.type)))) {
-            if (suspends(expr)) return `({ auto gs_l = ${left}; !gs::isNothing(gs_l) ? ${whole}(gs::present(gs_l)) : ${whole}(${right}); })`;
-            return `[${this.capture}]() -> ${whole} { auto gs_l = ${left}; if (!gs::isNothing(gs_l)) return gs::present(gs_l); return ${right}; }()`;
+          if (/^(std::optional<)?gs::Union</.test(whole) &&
+              [expr.left, expr.right].some(side => this.isOptionalField(side) || side.type && this.generateCppType(side.type) !== whole)) {
+            const [a, b] = ['gs_l', right].map(side => `gs::eitherAs<${whole}>(${side})`);
+            if (suspends(expr)) return `({ auto gs_l = ${left}; !gs::isNothing(gs_l) ? ${a} : ${b}; })`;
+            return `[${this.capture}]() -> ${whole} { auto gs_l = ${left}; if (!gs::isNothing(gs_l)) return ${a}; return ${b}; }()`;
           }
           if (this.isOptionalField(expr.left) || this.isUnionWithNull(expr.left.type)) {
             // A std::optional. b is only evaluated when it is needed
@@ -2702,12 +2706,15 @@ export class CppCodegen {
           // A pointer, a counted or weak reference, or a value TypeScript takes to be there
           // (narrowed to a value, a ?? b may still come to the absent b)
           const absent = this.isOptionalField(expr.right) || this.isUnionWithNull(expr.right.type);
+          // (two classes, of which one extends the other: it comes to that one)
+          const [ofLeft, ofRight, ofBoth] = [expr.left.type, expr.right.type, expr.type].map(t => this.isPointed(this.unwrapType(t)) ? this.generateCppType(t) : '');
+          const related = ofLeft && ofRight && ofBoth && ofLeft !== ofRight ? ofBoth : undefined;
           if (suspends(expr)) {
-            const type = `std::type_identity_t<${absent ? this.generateCppType(expr.right.type) : 'std::decay_t<decltype(gs_l)>'}>`;
+            const type = `std::type_identity_t<${related ? related : absent ? this.generateCppType(expr.right.type) : 'std::decay_t<decltype(gs_l)>'}>`;
             return `({ auto gs_l = ${left}; !gs::isNothing(gs_l) ? static_cast<${type}>(gs_l) : static_cast<${type}>(${right}); })`;
           }
           const result = absent ? right : left;
-          return `[${this.capture}]() -> std::decay_t<decltype(${result})> { auto gs_l = ${left}; if (!gs::isNothing(gs_l)) return gs_l; return ${right}; }()`;
+          return `[${this.capture}]() -> ${related ?? `std::decay_t<decltype(${result})>`} { auto gs_l = ${left}; if (!gs::isNothing(gs_l)) return gs_l; return ${right}; }()`;
         }
 
         // Assigning null empties what is stored as a std::optional
@@ -4163,6 +4170,15 @@ export class CppCodegen {
     const type = this.toldTypes?.(param.type) ? `std::type_identity_t<${written}>` : written;
     if (param.caught && !param.cell || !param.settled && this.quiet?.isBorrowed(param)) return `const ${type}& ${name}`;
     return `${type === 'void' ? 'auto' : type} ${param.cell ? `gs_arg_${name}` : name}`;
+  }
+
+  /** Has TypeScript found that the b of `a ?? b` is never needed: it is no string, number or boolean, as the whole is said to be? */
+  private isRuledOut(right: IRType, whole: IRType): boolean {
+    const key = (type: IRType) => type.kind !== 'primitive' ? type.kind
+      : ([PrimitiveType.Integer, PrimitiveType.Integer53] as string[]).includes(type.type) ? PrimitiveType.Number : type.type;
+    const plain = [PrimitiveType.String, PrimitiveType.Number, PrimitiveType.Boolean] as string[];
+    const given = (right.kind === 'union' ? right.types : [right]).filter(t => !this.isNullType(t));
+    return plain.includes(key(whole)) && given.length > 0 && given.every(t => plain.includes(key(t)) && key(t) !== key(whole));
   }
 
   /** Generic functions declared inside others, where they are called */

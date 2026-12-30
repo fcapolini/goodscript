@@ -247,6 +247,24 @@ R widen(S&& value) {
   else return value.map([](const auto& element) { return widen<typename R::value_type>(element); });
 }
 
+/** One side of `a ?? b`, whichever way it may be absent, as the R that the whole comes to */
+template<typename R, typename S>
+R eitherAs(S&& value) {
+  using V = std::remove_cvref_t<S>;
+  if constexpr (std::is_same_v<V, R>) return std::forward<S>(value);
+  else if constexpr (std::is_same_v<V, std::nullptr_t> || std::is_same_v<V, std::nullopt_t> || std::is_same_v<V, Absent>) {
+    if constexpr (requires(R r) { r.has_value(); }) return R{};
+    else detail::throwChanged("nothing");
+  } else if constexpr (requires(R r) { r.has_value(); }) {
+    if (isNothing(value)) return R{};
+    return R(typename R::value_type(present(std::forward<S>(value))));
+  } else return R(present(std::forward<S>(value)));
+}
+
+/** The b of `a ?? b` where TypeScript has found a to be there, unless a function took it away since */
+template<typename R, typename S>
+R ruledOut(S&&) { detail::throwChanged("nothing"); }
+
 /** visit, where what f gives may be of another type for each that the union holds: they come to an R */
 template<typename R, typename U, typename F>
 decltype(auto) visitAs(const U& value, F&& f) {

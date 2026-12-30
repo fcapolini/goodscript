@@ -2938,10 +2938,23 @@ export class IRLowering {
       if (written) type = this.typeChecker.getTypeFromTypeNode(written);
     }
     const nothing = this.nothingOf(type);
+    // (words[i] ?? null comes to a string, says TypeScript, as if each element were there)
+    if (!nothing?.own && !this.mayBeAbsent(type) && this.comesToNull(node)) return { ...nothing, own: 'null' };
     if (nothing?.own || !type.isUnion()) return nothing;
     const has = (flag: ts.TypeFlags) => type.types.some(t => t.flags & flag);
     const own = has(ts.TypeFlags.Null) && has(ts.TypeFlags.Undefined) ? this.nothingFinder.find(node) : undefined;
     return own ? { ...nothing, own } : nothing;
+  }
+
+  /** Is it `a ?? null`, or a constant that was made so? */
+  private comesToNull(node: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    if (ts.isIdentifier(node)) {
+      const declaration = this.symbolOf(node)?.valueDeclaration;
+      return !!declaration && ts.isVariableDeclaration(declaration) && !declaration.type && !!declaration.initializer &&
+        !ts.isIdentifier(declaration.initializer) && !!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) && this.comesToNull(declaration.initializer);
+    }
+    return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && node.right.kind === ts.SyntaxKind.NullKeyword;
   }
 
   /** The same for a field: only where it is not what a field says anyway */
@@ -5395,7 +5408,9 @@ export class IRLowering {
         value.kind === 'binary' && value.op === BinaryOp.Coalesce) {
       this.checkKeptValue(node.right, value.right, sourceFile);
       const right = this.orMissing(node.right, value.right, sourceFile);
-      return right === value.right ? value : { ...value, right, type: right.type };
+      // (words[i] ?? counts[i] is either or nothing, and not only what counts holds)
+      const type = this.isVariantUnion(value.type) ? optionalOf(value.type) : right.type;
+      return right === value.right ? value : { ...value, right, type };
     }
     if (!ts.isElementAccessExpression(node) || node.questionDotToken || !this.elementsHeld(node)) return value;
     // (what may be absent already, and a null pointer, say so as they are)
@@ -5470,7 +5485,10 @@ export class IRLowering {
       }
     }
     const op = this.getBinaryOp(node, sourceFile);
-    const type = this.inferType(node);
+    const inferred = op === BinaryOp.Coalesce && this.fallbackOfMissing(node, left.type, right.type) || this.inferType(node);
+    // (TypeScript leaves out the null of words[i] ?? null, as it takes the element to be there)
+    const type = op === BinaryOp.Coalesce && (this.isVariantUnion(inferred) && (this.isOptionalValue(right.type) || isAbsentType(right.type)) ||
+        isOptionalType(left.type) && right.kind === 'literal' && right.value === null) ? optionalOf(inferred) : inferred;
     // (null has the type of all that it could be there, and TypeScript has seen that each takes it)
     const isNull = right.kind === 'literal' && right.value === null;
     if (op === BinaryOp.Assign && left.kind === 'index' && this.isVariantUnion(left.object.type) && !isNull) {
@@ -5483,6 +5501,24 @@ export class IRLowering {
     const held = left.kind === 'index' && left.object.type.kind === 'array' ? left.object.type.element : left.type;
     return isOptionalType(held) && !isOptionalType(right.type) && !isAbsentType(right.type)
       ? this.unwrap({ ...result, type: held } as IRExpr) : result;
+  }
+
+  /**
+   * What `words[i] ?? 0` comes to: a string or a number. TypeScript takes the element to be there, and so
+   * the whole to be a string and the 0 never to be needed, but it is where there is none
+   */
+  private fallbackOfMissing(node: ts.BinaryExpression, left: IRType, right: IRType): IRType | undefined {
+    // (an object that is not there is a null pointer)
+    const mayBeMissing = this.isOptionalValue(left) || ts.isElementAccessExpression(node.left) && ['class', 'interface'].includes(left.kind);
+    if (!mayBeMissing || this.mayBeAbsent(this.typeChecker.getTypeAtLocation(node.left))) return undefined;
+    const partsOf = (type: IRType) => (type.kind === 'union' ? type.types : [type]).filter(t => !isAbsentType(t));
+    // (objects are left to what TypeScript says: how they are written may differ where their type does not)
+    const sort = (type: IRType) => isNumeric(type) ? 'number' : type.kind === 'primitive' ? type.type
+      : ['bigint', 'array', 'function', 'typeParam', 'object'].includes(type.kind) ? type.kind : 'one of several';
+    const [first, second] = [partsOf(left), partsOf(right)];
+    if ([...first, ...second].some(t => t.kind === 'typeParam' || t.kind === 'object')) return undefined;
+    const others = second.filter(t => !first.some(f => sort(f) === sort(t)));
+    return others.length > 0 ? types.union([...first, ...others]) : undefined;
   }
 
   /**
